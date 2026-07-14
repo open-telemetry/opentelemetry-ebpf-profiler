@@ -10,8 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/process"
+	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
@@ -226,4 +230,98 @@ func TestAllocObjectsValue(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTraceHooksUseContextValues(t *testing.T) {
+	const pid libpf.PID = 42
+	hp := &Probe{
+		originAlloc: 1,
+		originFree:  2,
+		tracker:     NewTracker(),
+	}
+	hp.tracker.SetPIDLiveHeapSupport(pid, true)
+
+	alloc := &pm.TraceContext{
+		Origin:        hp.originAlloc,
+		PID:           pid,
+		ContextValues: []uint64{1000, 0xdeadbeef, 100},
+	}
+	assert.True(t, hp.PreHandleTrace(alloc))
+	hp.PostHandleTrace(alloc, &libpf.Trace{})
+	assert.Equal(t, 1, hp.tracker.LiveCount())
+
+	free := &pm.TraceContext{
+		Origin:        hp.originFree,
+		PID:           pid,
+		ContextValues: []uint64{1000, 0xdeadbeef},
+	}
+	assert.False(t, hp.PreHandleTrace(free))
+	assert.Equal(t, 0, hp.tracker.LiveCount())
+}
+
+func TestDeriveInuseValues(t *testing.T) {
+	meta := &samples.TraceEventMeta{ContextValues: []uint64{4096, 7}}
+	assert.Equal(t, []int64{3, 4096, 7}, appendInuseValues([]int64{3}, meta))
+	assert.Equal(t, []int64{0, 0}, appendInuseValues(nil, &samples.TraceEventMeta{}))
+}
+
+// TestProduceSnapshotsCarriesSpaceAndObjects pins the raw-value contract between
+// the tracker snapshot and inuseProfileType.
+func TestProduceSnapshotsCarriesSpaceAndObjects(t *testing.T) {
+	const pid = 42
+	hp := &Probe{tracker: NewTracker()}
+	hp.tracker.SetPIDLiveHeapSupport(pid, true)
+
+	hash := libpf.NewTraceHash(1, 2)
+	res := Resource{Key: samples.ResourceKey{PID: pid}}
+	hp.tracker.HandleAlloc(pid, 0x1000, hash, 1024, nil, res)
+	hp.tracker.HandleAlloc(pid, 0x2000, hash, 3072, nil, res)
+
+	profiles := hp.ProduceSnapshots()
+	require.Len(t, profiles, 1)
+	assert.Same(t, inuseProfileType, profiles[0].ProfileType)
+	require.Len(t, profiles[0].Samples, 1)
+
+	row := profiles[0].Samples[0]
+	assert.Equal(t, res.Key, row.ResourceKey)
+	assert.Equal(t, []uint64{4096, 2}, row.ContextValues)
+
+	meta := &samples.TraceEventMeta{ContextValues: row.ContextValues}
+	assert.Equal(t, []int64{4096, 2}, inuseProfileType.AppendValues(nil, meta))
+}
+
+func TestTraceHooksDisabledNoOp(t *testing.T) {
+	hp := &Probe{
+		originAlloc: 1,
+		originFree:  2,
+	}
+
+	alloc := &pm.TraceContext{
+		Origin:        hp.originAlloc,
+		PID:           42,
+		ContextValues: []uint64{1000, 0xdeadbeef, 100},
+	}
+	assert.True(t, hp.PreHandleTrace(alloc))
+	hp.PostHandleTrace(alloc, &libpf.Trace{})
+	assert.Empty(t, hp.ProduceSnapshots())
+
+	free := &pm.TraceContext{
+		Origin:        hp.originFree,
+		PID:           42,
+		ContextValues: []uint64{1000, 0xdeadbeef},
+	}
+	assert.False(t, hp.PreHandleTrace(free))
+}
+
+func TestDetachClearsTracker(t *testing.T) {
+	const pid libpf.PID = 42
+	hp := newTestProbe(t)
+	hp.tracker = NewTracker()
+	hp.tracker.SetPIDLiveHeapSupport(pid, true)
+	hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 1024, nil, Resource{})
+	require.Equal(t, 1, hp.tracker.LiveCount())
+
+	hp.Detach(pid)
+	assert.Equal(t, 0, hp.tracker.LiveCount())
+	assert.Empty(t, hp.ProduceSnapshots())
 }

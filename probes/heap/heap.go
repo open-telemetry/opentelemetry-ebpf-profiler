@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package heap implements a probe that discovers and attaches USDT heap
-// profiling probes on a per-process basis.
+// profiling probes (alloc/free) on a per-process basis.
 package heap // import "go.opentelemetry.io/ebpf-profiler/probes/heap"
 
 import (
@@ -34,6 +34,9 @@ const (
 	heapProbeProvider = "otel_memory"
 	allocProgName     = "uprobe_heap_alloc"
 	allocOriginVar    = "origin_id_heap_alloc"
+	freeProgName      = "uprobe_heap_free"
+	freeOriginVar     = "origin_id_heap_free"
+	allocLimitVar     = "heap_pid_alloc_limit"
 )
 
 // attachmentKey identifies one uprobe link within a single process. It is
@@ -63,27 +66,53 @@ type attachment struct {
 
 // Probe implements tracer.Probe and processmanager.ProbeAttacher for USDT heap profiling.
 type Probe struct {
-	discoverer     *usdt.Discoverer
-	programs       map[string]*cebpf.Program
-	usdtSpecs      *cebpf.Map
-	mapScaleFactor uint
+	cfg        Config
+	discoverer *usdt.Discoverer
+	programs   map[string]*cebpf.Program
+	usdtSpecs  *cebpf.Map
+	tracker    *Tracker
 
 	mu          sync.Mutex
 	unloaded    bool
 	attachments map[libpf.PID]map[attachmentKey]*attachment
+	// orphanPIDs tracks exited PIDs whose eBPF alloc count exceeded the
+	// pointers known to the userspace tracker (e.g. due to dropped alloc
+	// traces). Cleared in a single amortized sweep in ProduceSnapshots.
+	orphanPIDs map[libpf.PID]struct{}
 
-	// originAlloc is the dynamically-assigned origin ID for heap allocations.
+	// liveMapMu guards the live-heap eBPF map handles below against Unload
+	// closing them while Attach, Detach, or orphan sweeping is in flight.
+	// Never acquired while holding mu (and vice versa).
+	liveMapMu sync.RWMutex
+
+	// heapAllocLive is the eBPF hash map correlating alloc/free for live-heap.
+	heapAllocLive *cebpf.Map
+
+	// heapPIDAllocCount gates per-PID live tracking and holds each PID's
+	// current entry count in heap_alloc_live.
+	heapPIDAllocCount *cebpf.Map
+
+	// originAlloc and originFree are the dynamically-assigned origin IDs.
 	originAlloc uint16
+	originFree  uint16
 }
 
-// New creates a heap probe.
+// heapAllocKey mirrors the eBPF HeapAllocKey struct used as the key for
+// the heap_alloc_live map.
+type heapAllocKey struct {
+	PID uint32
+	_   uint32 // padding
+	Ptr uint64
+}
+
+// New creates a heap probe with the given configuration.
 func New(cfg Config) (*Probe, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return &Probe{
-		attachments:    make(map[libpf.PID]map[attachmentKey]*attachment),
-		mapScaleFactor: cfg.MapScaleFactor,
+		cfg:         cfg,
+		attachments: make(map[libpf.PID]map[attachmentKey]*attachment),
 	}, nil
 }
 
@@ -142,7 +171,7 @@ func appendAllocValues(dst []int64, meta *samples.TraceEventMeta) []int64 {
 func (hp *Probe) Load(_ context.Context, reg tracer.ProbeRegistrar,
 	pctx *tracer.ProbeContext,
 ) (err error) {
-	// Register origin ID. The eBPF program reads this from RODATA.
+	// Register origin IDs. The eBPF programs read these from RODATA.
 	hp.originAlloc, err = reg.Register(&pm.OriginEntry{
 		Meta: &samples.TypeMetadata{
 			SampleTypes: []samples.SampleType{
@@ -152,27 +181,66 @@ func (hp *Probe) Load(_ context.Context, reg tracer.ProbeRegistrar,
 			ReportValues: true,
 			AppendValues: appendAllocValues,
 		},
+		Hooks: hp,
 	})
 	if err != nil {
 		return fmt.Errorf("registering heap alloc origin: %w", err)
 	}
+	hp.originFree, err = reg.Register(&pm.OriginEntry{
+		Meta: &samples.TypeMetadata{
+			SampleTypes:  []samples.SampleType{{Type: "heap_free", Unit: "count"}},
+			AppendValues: samples.AppendFirstContextValue,
+		},
+		Hooks: hp,
+	})
+	if err != nil {
+		return fmt.Errorf("registering heap free origin: %w", err)
+	}
+
+	// Determine which programs to load.
+	progNames := []string{allocProgName}
+	if hp.cfg.LiveHeapProfiling {
+		progNames = append(progNames, freeProgName)
+	}
+
+	liveMapNames := []string{"heap_pid_alloc_count", "heap_alloc_live"}
+	allMapNames := append([]string{"usdt_specs"}, liveMapNames...)
 
 	// Load eBPF programs via ProbeContext.
 	coll, err := pctx.CollectionSpecWith(
-		[]string{"usdt_specs"},
-		[]string{allocProgName},
-		[]string{allocOriginVar},
+		allMapNames,
+		progNames,
+		[]string{allocOriginVar, freeOriginVar, allocLimitVar},
 	)
 	if err != nil {
 		return fmt.Errorf("building collection spec: %w", err)
 	}
 	// Probe-owned maps bypass the tracer's normal map-size adaptation.
-	coll.Maps["usdt_specs"].MaxEntries <<= uint32(hp.mapScaleFactor)
+	coll.Maps["usdt_specs"].MaxEntries <<= uint32(hp.cfg.MapScaleFactor)
+	for _, name := range liveMapNames {
+		if hp.cfg.LiveHeapProfiling {
+			coll.Maps[name].MaxEntries <<= uint32(hp.cfg.MapScaleFactor)
+		} else {
+			// uprobe_heap_alloc references these maps even when live-heap
+			// profiling is disabled; create 1-entry placeholders for RewriteMaps.
+			coll.Maps[name].MaxEntries = 1
+		}
+	}
 
-	// Set origin ID in RODATA so the eBPF program emits the correct value.
+	// Set origin IDs and per-PID alloc limit in RODATA.
 	if v, ok := coll.Variables[allocOriginVar]; ok {
 		if err := v.Set(hp.originAlloc); err != nil {
-			return fmt.Errorf("setting origin_id_heap_alloc: %w", err)
+			return fmt.Errorf("setting %s: %w", allocOriginVar, err)
+		}
+	}
+	if v, ok := coll.Variables[freeOriginVar]; ok {
+		if err := v.Set(hp.originFree); err != nil {
+			return fmt.Errorf("setting %s: %w", freeOriginVar, err)
+		}
+	}
+	if v, ok := coll.Variables[allocLimitVar]; ok {
+		if err := v.Set(uint32(hp.cfg.LiveHeapMaxEntriesPerPID)); err != nil {
+			return fmt.Errorf("setting %s: %w", allocLimitVar, err)
 		}
 	}
 
@@ -182,36 +250,48 @@ func (hp *Probe) Load(_ context.Context, reg tracer.ProbeRegistrar,
 	}
 	defer restoreRlimit()
 
-	specMap, err := cebpf.NewMap(coll.Maps["usdt_specs"])
-	if err != nil {
-		return fmt.Errorf("creating usdt_specs map: %w", err)
-	}
-
 	// Everything created from here on is owned by Load until it returns
 	// successfully, so release it on any error.
+	probeMaps := make(map[string]*cebpf.Map, len(allMapNames))
 	ebpfProgs := make(map[string]*cebpf.Program)
 	defer func() {
 		if err == nil {
 			return
 		}
 		hp.usdtSpecs = nil
+		hp.heapAllocLive = nil
+		hp.heapPIDAllocCount = nil
 		hp.programs = nil
 		hp.discoverer = nil
+		hp.tracker = nil
 		for _, p := range ebpfProgs {
 			_ = p.Close()
 		}
-		_ = specMap.Close()
+		for _, m := range probeMaps {
+			_ = m.Close()
+		}
 	}()
 
-	if err := pctx.RewriteMaps(coll, map[string]*cebpf.Map{"usdt_specs": specMap}); err != nil {
+	for _, name := range allMapNames {
+		m, mapErr := cebpf.NewMap(coll.Maps[name])
+		if mapErr != nil {
+			return fmt.Errorf("creating %s map: %w", name, mapErr)
+		}
+		probeMaps[name] = m
+	}
+
+	if err := pctx.RewriteMaps(coll, probeMaps); err != nil {
 		return fmt.Errorf("rewriting maps: %w", err)
 	}
 
-	progs := []tracer.ProgLoaderHelper{{
-		Name:             allocProgName,
-		NoTailCallTarget: true,
-		Enable:           true,
-	}}
+	progs := make([]tracer.ProgLoaderHelper, 0, len(progNames))
+	for _, name := range progNames {
+		progs = append(progs, tracer.ProgLoaderHelper{
+			Name:             name,
+			NoTailCallTarget: true,
+			Enable:           true,
+		})
+	}
 	if err := pctx.LoadProbeUnwinders(coll, ebpfProgs, progs, 0); err != nil {
 		return fmt.Errorf("loading heap eBPF programs: %w", err)
 	}
@@ -220,13 +300,27 @@ func (hp *Probe) Load(_ context.Context, reg tracer.ProbeRegistrar,
 	if p, ok := ebpfProgs[allocProgName]; ok {
 		hp.programs["alloc"] = p
 	}
+	if p, ok := ebpfProgs[freeProgName]; ok {
+		hp.programs["free"] = p
+	}
 	hp.discoverer, err = usdt.NewDiscoverer()
 	if err != nil {
 		return fmt.Errorf("creating USDT discoverer: %w", err)
 	}
 
+	if hp.cfg.LiveHeapProfiling {
+		hp.heapAllocLive = probeMaps["heap_alloc_live"]
+		hp.heapPIDAllocCount = probeMaps["heap_pid_alloc_count"]
+		hp.tracker = NewTracker()
+	} else {
+		for _, name := range liveMapNames {
+			_ = probeMaps[name].Close()
+			delete(probeMaps, name)
+		}
+	}
+
 	// Register for per-process callbacks via ProbeAttacher.
-	hp.usdtSpecs = specMap
+	hp.usdtSpecs = probeMaps["usdt_specs"]
 	if err := pctx.AddAttacher(hp); err != nil {
 		return err
 	}
@@ -282,7 +376,11 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 		if !contained {
 			continue
 		}
-		spec, err := parseAllocSpec(point)
+		parse := parseAllocSpec
+		if point.Name == "free" {
+			parse = parseFreeSpec
+		}
+		spec, err := parse(point)
 		if err != nil {
 			log.Warnf("heap probe: invalid arguments for %s:%s at offset %#x: %v",
 				point.Provider, point.Name, point.Location, err)
@@ -335,6 +433,7 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 	// Reserve each site and register its argument layout before attaching the
 	// uprobe. Multiple mappings of the same file share one PID-scoped link but
 	// each runtime address gets its own specification.
+	attachedFree := false
 	for _, candidate := range candidates {
 		hp.mu.Lock()
 		if hp.unloaded {
@@ -429,6 +528,11 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 		}
 		pending.lnk = lnk
 		hp.mu.Unlock()
+		attachedFree = attachedFree || candidate.point.Name == "free"
+	}
+
+	if attachedFree && hp.cfg.LiveHeapProfiling {
+		hp.enableHeapLivePID(pid)
 	}
 	return nil
 }
@@ -465,7 +569,6 @@ func (hp *Probe) Detach(pid libpf.PID) {
 	}
 
 	hp.mu.Lock()
-	defer hp.mu.Unlock()
 	for _, cleanup := range cleanups {
 		// Pointer identity prevents an old cleanup from deleting a replacement
 		// attachment and its specs if the same PID and key are reused.
@@ -487,13 +590,60 @@ func (hp *Probe) Detach(pid libpf.PID) {
 	if len(hp.attachments[pid]) == 0 {
 		delete(hp.attachments, pid)
 	}
+	hp.mu.Unlock()
+
+	// Purge userspace live-heap state and collect pointers for eBPF cleanup.
+	var ptrs []uint64
+	if hp.tracker != nil {
+		ptrs = hp.tracker.HandleProcessExit(pid)
+	}
+
+	var expected, deleted uint32
+	hp.liveMapMu.RLock()
+	pidKey := uint32(pid)
+	if hp.heapPIDAllocCount != nil {
+		if err := hp.heapPIDAllocCount.Lookup(pidKey, &expected); err != nil &&
+			!errors.Is(err, cebpf.ErrKeyNotExist) {
+			log.Warnf("heap probe: lookup heap_pid_alloc_count for PID %d: %v", pid, err)
+		}
+		if err := hp.heapPIDAllocCount.Delete(pidKey); err != nil &&
+			!errors.Is(err, cebpf.ErrKeyNotExist) {
+			log.Warnf("heap probe: delete heap_pid_alloc_count for PID %d: %v", pid, err)
+		}
+	}
+	if hp.heapAllocLive != nil {
+		for _, ptr := range ptrs {
+			key := heapAllocKey{PID: pidKey, Ptr: ptr}
+			if err := hp.heapAllocLive.Delete(key); err == nil {
+				deleted++
+			} else if !errors.Is(err, cebpf.ErrKeyNotExist) {
+				log.Warnf("heap probe: delete heap_alloc_live for PID %d ptr %#x: %v",
+					pid, ptr, err)
+			}
+		}
+	}
+	hp.liveMapMu.RUnlock()
+
+	if deleted < expected {
+		// Some allocs inserted into heap_alloc_live never reached userspace
+		// (e.g. ringbuf full). Defer cleanup to ProduceSnapshots so Detach
+		// never scans the global map under ProcessManager's lock.
+		hp.mu.Lock()
+		if !hp.unloaded {
+			if hp.orphanPIDs == nil {
+				hp.orphanPIDs = make(map[libpf.PID]struct{})
+			}
+			hp.orphanPIDs[pid] = struct{}{}
+		}
+		hp.mu.Unlock()
+	}
 }
 
 // Unload implements tracer.Probe. Uprobe links are fd-backed, so the runtime
 // releases them automatically when the profiler exits; per-PID cleanup also
-// happens via Detach. We close any remaining links explicitly here so the
-// lifecycle is clear and does not rely on Detach being called for every PID
-// during shutdown.
+// happens via Detach. We close any remaining links and probe-owned eBPF maps
+// explicitly here so the lifecycle is clear and does not rely on Detach being
+// called for every PID during shutdown.
 func (hp *Probe) Unload() error {
 	hp.mu.Lock()
 	if hp.unloaded {
@@ -504,8 +654,18 @@ func (hp *Probe) Unload() error {
 	attachments := hp.attachments
 	specMap := hp.usdtSpecs
 	hp.attachments = make(map[libpf.PID]map[attachmentKey]*attachment)
+	hp.orphanPIDs = nil
 	hp.usdtSpecs = nil
 	hp.mu.Unlock()
+
+	hp.liveMapMu.Lock()
+	liveMaps := []*cebpf.Map{
+		hp.heapAllocLive,
+		hp.heapPIDAllocCount,
+	}
+	hp.heapAllocLive = nil
+	hp.heapPIDAllocCount = nil
+	hp.liveMapMu.Unlock()
 
 	var errs error
 	for pid, byKey := range attachments {
@@ -530,5 +690,164 @@ func (hp *Probe) Unload() error {
 	if specMap != nil {
 		errs = errors.Join(errs, specMap.Close())
 	}
+	for _, m := range liveMaps {
+		if m != nil {
+			errs = errors.Join(errs, m.Close())
+		}
+	}
 	return errs
+}
+
+// PreHandleTrace implements pm.TraceHandlerHooks. Consumes free events and
+// lets alloc events continue through symbolization.
+func (hp *Probe) PreHandleTrace(ctx *pm.TraceContext) bool {
+	if ctx.Origin != hp.originFree {
+		return true
+	}
+	if hp.tracker != nil && len(ctx.ContextValues) > 1 {
+		hp.tracker.HandleFree(ctx.PID, ctx.ContextValues[1])
+	}
+	return false
+}
+
+// PostHandleTrace implements pm.TraceHandlerHooks. Records symbolized alloc
+// events in the live heap tracker.
+func (hp *Probe) PostHandleTrace(ctx *pm.TraceContext, trace *libpf.Trace) {
+	if hp.tracker == nil || len(ctx.ContextValues) < 2 {
+		return
+	}
+	hp.tracker.HandleAlloc(ctx.PID, ctx.ContextValues[1], trace.Hash(),
+		int64(ctx.ContextValues[0]), trace.Frames, Resource{
+			Key:     ctx.ResourceKey,
+			EnvVars: ctx.EnvVars,
+			Attrs:   ctx.ResourceAttrs,
+		})
+}
+
+// inuseProfileType describes the live-heap snapshot profile. The samples are
+// produced by ProduceSnapshots rather than by trace events, so they carry no
+// thread or CPU attribution.
+var inuseProfileType = &samples.TypeMetadata{
+	SampleTypes: []samples.SampleType{
+		{Type: "inuse_space", Unit: "bytes"},
+		{Type: "inuse_objects", Unit: "count"},
+	},
+	ReportValues:      true,
+	AppendValues:      appendInuseValues,
+	OmitThreadContext: true,
+}
+
+func appendInuseValues(dst []int64, meta *samples.TraceEventMeta) []int64 {
+	var space, objects int64
+	if len(meta.ContextValues) > 0 {
+		space = int64(meta.ContextValues[0])
+	}
+	if len(meta.ContextValues) > 1 {
+		objects = int64(meta.ContextValues[1])
+	}
+	return append(dst, space, objects)
+}
+
+// ProduceSnapshots implements samples.SnapshotSource. Returns inuse profiles
+// from the live heap tracker snapshot.
+func (hp *Probe) ProduceSnapshots() []samples.SnapshotProfile {
+	if hp.tracker == nil {
+		return nil
+	}
+	hp.sweepOrphanEntries()
+
+	entries := hp.tracker.Snapshot()
+	if len(entries) == 0 {
+		return nil
+	}
+
+	result := make([]samples.SnapshotSample, len(entries))
+	for i, e := range entries {
+		result[i] = samples.SnapshotSample{
+			ResourceKey:   e.Resource.Key,
+			EnvVars:       e.Resource.EnvVars,
+			ResourceAttrs: e.Resource.Attrs,
+			TraceHash:     e.TraceHash,
+			Frames:        e.Frames,
+			ContextValues: []uint64{uint64(e.Space), uint64(e.Objects)},
+		}
+	}
+
+	return []samples.SnapshotProfile{{
+		ProfileType: inuseProfileType,
+		Samples:     result,
+	}}
+}
+
+// sweepOrphanEntries removes heap_alloc_live entries left behind by exited
+// PIDs whose alloc traces were dropped before reaching userspace. Amortized
+// into a single pass per reporting interval, and a no-op when no drops occurred.
+func (hp *Probe) sweepOrphanEntries() {
+	hp.mu.Lock()
+	if hp.unloaded || len(hp.orphanPIDs) == 0 {
+		hp.mu.Unlock()
+		return
+	}
+	pids := hp.orphanPIDs
+	hp.orphanPIDs = nil
+	hp.mu.Unlock()
+
+	hp.liveMapMu.RLock()
+	defer hp.liveMapMu.RUnlock()
+	if hp.heapAllocLive == nil {
+		return
+	}
+
+	var stale []heapAllocKey
+	var key heapAllocKey
+	var val uint64
+	iter := hp.heapAllocLive.Iterate()
+	for iter.Next(&key, &val) {
+		if _, ok := pids[libpf.PID(key.PID)]; ok {
+			stale = append(stale, key)
+		}
+	}
+	if err := iter.Err(); err != nil {
+		log.Warnf("heap probe: iterate heap_alloc_live for orphan cleanup: %v", err)
+	}
+	for _, key := range stale {
+		if err := hp.heapAllocLive.Delete(key); err != nil &&
+			!errors.Is(err, cebpf.ErrKeyNotExist) {
+			log.Warnf("heap probe: delete orphan heap_alloc_live for PID %d ptr %#x: %v",
+				key.PID, key.Ptr, err)
+		}
+	}
+}
+
+// enableHeapLivePID registers pid in the userspace live heap tracker and the
+// heap_pid_alloc_count eBPF map. The tracker is enabled first so an early alloc
+// sample cannot arrive before the tracker starts accepting events for pid.
+func (hp *Probe) enableHeapLivePID(pid libpf.PID) {
+	hp.mu.Lock()
+	if hp.unloaded {
+		hp.mu.Unlock()
+		return
+	}
+	// If this PID was queued for orphan cleanup before being reused, drop it
+	// so a deferred sweep does not delete the new process's live entries.
+	delete(hp.orphanPIDs, pid)
+	hp.mu.Unlock()
+
+	if hp.tracker != nil {
+		log.Debugf("heap probe: SetPIDLiveHeapSupport PID %d enabled=true", pid)
+		hp.tracker.SetPIDLiveHeapSupport(pid, true)
+	}
+
+	hp.liveMapMu.RLock()
+	defer hp.liveMapMu.RUnlock()
+	if hp.heapPIDAllocCount == nil {
+		return
+	}
+
+	key := uint32(pid)
+	zero := uint32(0)
+	if err := hp.heapPIDAllocCount.Update(key, zero, cebpf.UpdateNoExist); err != nil &&
+		!errors.Is(err, cebpf.ErrKeyExist) {
+		log.Warnf("heap probe: init heap_pid_alloc_count for PID %d: %v (map full?)", pid, err)
+	}
 }
