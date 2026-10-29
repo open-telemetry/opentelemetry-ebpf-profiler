@@ -15,23 +15,25 @@ import (
 	"fmt"
 	"go/version"
 	"io"
+	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unsafe"
 
+	lru "github.com/elastic/go-freelru"
+
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/hash"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
+	"go.opentelemetry.io/ebpf-profiler/libpf/readatbuf"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
 const (
-	// maximum pclntab (or rodata segment) size to inspect. The .gopclntab is
-	// often huge. Host agent binaries have about 32M .rodata, so allow for more.
-	maxBytesGoPclntab = 128 * 1024 * 1024
-
 	// internally used gopclntab version
 	goInvalid = 0
 	go1_2     = 2
@@ -44,6 +46,17 @@ const (
 	textOffset = 22 * 8
 	// section name for the module data for Go 1.26+
 	moduleDataSectionName = ".go.module"
+
+	// sparseIndexStep is the interval of the function lookup map entries stored
+	// in the in-memory sparse index.
+	sparseIndexStep = 256
+
+	// funcDataCacheSize is the maximum number of cached function data entries.
+	funcDataCacheSize = 1024
+
+	// symbolizationCachePages is the number of pages that the page cache of
+	// the backing pfelf.File is grown to for the symbolization reads.
+	symbolizationCachePages = 64
 )
 
 // errNoPclntab is returned if the file has no locatable .gopclntab data.
@@ -65,8 +78,8 @@ func goMagicToVersion(magic uint32) uint8 {
 	}
 }
 
-// pclntabHeader is the Golang pclntab header structure for Go 1.16 and
-// newer, as defined in go/src/runtime/symtab.go (pcHeader).
+// pclntabHeader is the Golang pclntab header structure for Go 1.16 and newer
+// structural definition of this is found in go/src/runtime/symtab.go as pcHeader
 type pclntabHeader struct {
 	// magic is one of the magicGo1_xx constants identifying the version
 	magic uint32
@@ -82,8 +95,8 @@ type pclntabHeader struct {
 	nfiles uint
 }
 
-// pclntabHeaderOffset is the second part of the pclntab header with the
-// section offsets, as defined in go/src/runtime/symtab.go (pcHeader).
+// pclntabHeaderOffset is the second part of pclntab header with section offsets.
+// structural definition of this is found in go/src/runtime/symtab.go as pcHeader
 type pclntabHeaderOffsets struct {
 	funcnameOffset uintptr
 	cuOffset       uintptr
@@ -94,18 +107,6 @@ type pclntabHeaderOffsets struct {
 
 // pclntabHeaderSize is the minimum size of valid gopclntab that includes all headers.
 const pclntabHeaderSize = int(unsafe.Sizeof(pclntabHeader{}) + unsafe.Sizeof(pclntabHeaderOffsets{}) + unsafe.Sizeof([1]uintptr{}))
-
-// pclntabFuncMap is the Golang function symbol table map entry
-type pclntabFuncMap struct {
-	pc      uintptr
-	funcOff uintptr
-}
-
-// pclntabFuncMap118 is the Golang function symbol table map entry for Go 1.18+.
-type pclntabFuncMap118 struct {
-	pc      uint32
-	funcOff uint32
-}
 
 // pclntabFunc is the common portion of the Golang function definition.
 type pclntabFunc struct {
@@ -278,28 +279,8 @@ func (p *pcvalDecoder) step() (uint, int32, error) {
 	return pc, p.val, nil
 }
 
-// getInt32 gets a 32-bit integer from the data slice at offset with bounds checking
-func getInt32(data []byte, offset int) int {
-	if offset < 0 || offset+4 > len(data) {
-		return -1
-	}
-	return int(*(*int32)(unsafe.Pointer(&data[offset])))
-}
-
-// getString returns a string from the data slice at given offset.
-func getString(data []byte, offset int) string {
-	if offset < 0 || offset > len(data) {
-		return ""
-	}
-	zeroIdx := bytes.IndexByte(data[offset:], 0)
-	if zeroIdx < 0 {
-		return ""
-	}
-	return pfunsafe.ToString(data[offset : offset+zeroIdx])
-}
-
-// searchGoPclntab heuristically finds the gopclntab from the read-only data.
-// It is the final fallback when sections and the symbol table are unavailable.
+// searchGoPclntab uses heuristic to find the gopclntab from RO data. Final fallback path
+// when sections and symbol table are not present.
 func searchGoPclntab(ef *pfelf.File) (start, end libpf.SymbolValue) {
 	signature := pclntabHeaderSignature(ef.Machine)
 	sigEnd := 1 + len(signature)
@@ -345,14 +326,11 @@ func searchGoPclntab(ef *pfelf.File) (start, end libpf.SymbolValue) {
 	return 0, 0
 }
 
-// locateGoPclntab determines the location of the .gopclntab data from a given pfelf.File.
-func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, data []byte, err error) {
+// locateGoPclntab determine the location of .gopclntab data from a given pfelf.File.
+func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, err error) {
 	if s := ef.Section(".gopclntab"); s != nil {
 		// Load the .gopclntab via section if available.
-		if data, err = s.Data(maxBytesGoPclntab); err != nil {
-			return 0, 0, nil, fmt.Errorf("failed to load .gopclntab section: %v", err)
-		}
-		return int64(s.Offset), int64(s.Size), data, nil
+		return int64(s.Offset), int64(s.Size), nil
 	}
 
 	// Try the runtime.pclntab symbols, as the .gopclntab section is not available
@@ -372,42 +350,59 @@ func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, data []byte, err erro
 		// It seems the Go binary was stripped. So we use the heuristic approach.
 		start, end = searchGoPclntab(ef)
 		if start == 0 {
-			return 0, 0, nil, errNoPclntab
+			return 0, 0, errNoPclntab
 		}
 	} else if start >= end {
-		return 0, 0, nil, fmt.Errorf("invalid .gopclntab symbols: %v-%v", start, end)
+		return 0, 0, fmt.Errorf("invalid .gopclntab symbols: %v-%v", start, end)
 	}
 
-	data, err = ef.VirtualMemory(int64(start), int(end-start), maxBytesGoPclntab)
-	if err != nil {
-		return 0, 0, nil, fmt.Errorf("failed to load .gopclntab via symbols: %v", err)
-	}
 	p := ef.ProgByVirtualAddress(uint64(start))
 	if p == nil {
-		return 0, 0, nil, fmt.Errorf("failed to load .gopclntab via symbols: unmappable virtual address")
+		return 0, 0, errors.New(".gopclntab virtual address is unmappable")
 	}
-	offset := int64(p.Off) + int64(start) - int64(p.Vaddr)
-	return offset, int64(end - start), data, err
-
+	return int64(p.Off) + int64(start) - int64(p.Vaddr), int64(end - start), nil
 }
 
 // Gopclntab is the API for extracting data from .gopclntab
 type Gopclntab struct {
-	dataRef       io.Closer
-	readerAt      libpf.ViewAtReader
-	setDontNeed   func()
+	// dataRef holds a reference on the backing pfelf.File, keeping the
+	// underlying reader open (and readable) past the File's Close. It is
+	// released on Close.
+	dataRef  io.Closer
+	readerAt libpf.ViewAtReader
+
+	// funcDataCache is an LRU cache mapping the function descriptor offset
+	// to the symbolization data of a function.
+	funcDataCache *lru.LRU[uint64, functionData]
+	// scratch is the read buffer for symbolization: it holds one function
+	// lookup map window, or other small reads.
+	scratch []byte
+
+	// pcval decodes the pcval tables (source files and line numbers) of the
+	// cached functions directly from the file via the reader. Symbolize is
+	// not safe for concurrent use, so a single decoder is enough.
+	pcval pcvalDecoder
+
 	pclntabOffset int64
 	pclntabSize   int64
 
-	data      []byte
-	textStart uintptr
-	numFuncs  int
-	numFiles  uint
+	textStart uint64
+	// codeStart and codeEnd are the entry pc of the first function, and the
+	// end pc of the last function. They are set on symbolization init.
+	codeStart uint64
+	codeEnd   uint64
 
-	version     uint8
-	quantum     uint8
-	ptrSize     uint8
-	funSize     uint8
+	numFuncs int
+	numFiles uint
+
+	version uint8
+	quantum uint8
+	// pcSize is the size of the pc and offset values in the function lookup
+	// map and function descriptors: a pointer (pre-Go1.18), or fixed 32-bit
+	// offset from the text start (Go1.18+).
+	pcSize uint8
+	// funcMapSize is the size of a function lookup map entry: the function
+	// entry pc and its function descriptor offset.
 	funcMapSize uint8
 
 	funcnameOffset int64
@@ -416,14 +411,35 @@ type Gopclntab struct {
 	pctabOffset    int64
 	pclnOffset     int64
 
-	// These are read-only byte slices to various areas within .gopclntab
-	// (subslices of data []byte). Since 'data' a slice returned by pfelf.File
-	// it can be allocated or mmapped read-only data. To keep memory usage
-	// and GC stress minimal the returned strings (symbol and file names) refer
-	// to this data directly (via unsafe.String).
-	functab, funcnametab, filetab, cutab []byte
-	// Temporary pcval reader
-	pctab *libpf.BytesView
+	// sparseIndex holds the entry pc of every sparseIndexStep-th entry of
+	// the function lookup map, plus the end-of-code sentinel. The pcs are
+	// uint32 offsets from codeStart, and bound the file search to a single
+	// function map window.
+	sparseIndex []uint32
+	// initFailed records that the symbolization initialization was attempted
+	// and failed (e.g. corrupt function lookup map): it is not retried for
+	// every symbolization call.
+	initFailed bool
+}
+
+// funcDescSize returns the size of a function descriptor: the function entry
+// pc followed by the pclntabFunc.
+func (g *Gopclntab) funcDescSize() int {
+	return int(g.pcSize) + int(unsafe.Sizeof(pclntabFunc{}))
+}
+
+// decodeOffset decodes a pcSize sized value at the start of data.
+func (g *Gopclntab) decodeOffset(data []byte) uint64 {
+	if g.pcSize == 4 {
+		return uint64(binary.LittleEndian.Uint32(data))
+	}
+	return binary.LittleEndian.Uint64(data)
+}
+
+// decodePc decodes a pc at the start of data. The pre-Go1.18 pcs are
+// absolute, and their text start is zero.
+func (g *Gopclntab) decodePc(data []byte) uint64 {
+	return g.textStart + g.decodeOffset(data)
 }
 
 func (g *Gopclntab) walkFuncMap(visitor func(pc, endPc uint64, fun *pclntabFunc) error) (start, end uint64, err error) {
@@ -438,22 +454,12 @@ func (g *Gopclntab) walkFuncMap(visitor func(pc, endPc uint64, fun *pclntabFunc)
 	descRdr.InitSlideView(g.readerAt, g.pclntabOffset+g.pclnOffset, g.pclntabSize-g.pclnOffset)
 	defer descRdr.Release()
 
-	textStart := uint64(g.textStart)
-	pcSize := 8
-	decode := binary.LittleEndian.Uint64
-	if g.version >= go1_18 {
-		// 32-bit offsets
-		pcSize = 4
-		decode = func(data []byte) uint64 {
-			return uint64(binary.LittleEndian.Uint32(data))
-		}
-	}
-
+	pcSize := int(g.pcSize)
 	data, err := mapRdr.ReadN(pcSize)
 	if err != nil {
 		return 0, 0, fmt.Errorf("failed to read function map: %v", err)
 	}
-	startPc := decode(data) + textStart
+	startPc := g.decodePc(data)
 	pc := startPc
 	for i := 0; i < g.numFuncs; i++ {
 		// Read the function descriptor offset, and the end PC.
@@ -461,19 +467,19 @@ func (g *Gopclntab) walkFuncMap(visitor func(pc, endPc uint64, fun *pclntabFunc)
 		if err != nil {
 			return 0, 0, fmt.Errorf("failed to read function map: %v", err)
 		}
-		funcOff := decode(data)
-		endPc := decode(data[pcSize:]) + textStart
+		funcOff := g.decodeOffset(data)
+		endPc := g.decodePc(data[pcSize:])
 
 		// Seek to, and read the function descriptor: its entry PC, and the
 		// pclntabFunc structure.
 		if _, err = descRdr.Seek(int64(funcOff), io.SeekStart); err != nil {
 			return 0, 0, fmt.Errorf("func %v descriptor is invalid: %v", i, err)
 		}
-		data, err = descRdr.ReadN(pcSize + int(unsafe.Sizeof(pclntabFunc{})))
+		data, err = descRdr.ReadN(g.funcDescSize())
 		if err != nil {
 			return 0, 0, fmt.Errorf("func %v descriptor is invalid: %v", i, err)
 		}
-		funcPc := decode(data) + textStart
+		funcPc := g.decodePc(data)
 		fun := (*pclntabFunc)(unsafe.Pointer(&data[pcSize]))
 		if pc != funcPc {
 			return 0, 0, fmt.Errorf("func %v descriptor is invalid (pc %x/%x)",
@@ -541,23 +547,14 @@ func (g *Gopclntab) LookupSymbols(symbols []libpf.Symbol) error {
 
 // NewGopclntab parses and returns the parsed data for further operations.
 // Returns errNoPclntab when the file contains no gopclntab data.
+// It takes a reference on the backing pfelf.File, keeping the underlying
+// reader open (and readable) even after the File has been closed. This
+// reference is released on Gopclntab.Close.
 func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
-	pclntabOffset, pclntabSize, data, err := locateGoPclntab(ef)
+	pclntabOffset, pclntabSize, err := locateGoPclntab(ef)
 	if err != nil {
 		return nil, err
 	}
-	dataRef := ef.Take()
-	succeeded := false
-	setDontNeed := func() {}
-	if dn, ok := dataRef.(interface{ SetDontNeed() }); ok {
-		setDontNeed = dn.SetDontNeed
-	}
-	defer func() {
-		setDontNeed()
-		if !succeeded {
-			dataRef.Close()
-		}
-	}()
 
 	if pclntabSize < int64(pclntabHeaderSize) {
 		return nil, fmt.Errorf(".gopclntab is too short (%v)", pclntabSize)
@@ -571,13 +568,11 @@ func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 	hdr := (*pclntabHeader)(unsafe.Pointer(&headerData[0]))
 	pos := unsafe.Sizeof(pclntabHeader{})
 	g = &Gopclntab{
+		readerAt:      ef.Underlying(),
 		pclntabOffset: pclntabOffset,
 		pclntabSize:   pclntabSize,
-		readerAt:      ef.Underlying(),
 		version:       goMagicToVersion(hdr.magic),
 		quantum:       hdr.quantum,
-		ptrSize:       hdr.ptrSize,
-		funSize:       hdr.ptrSize + uint8(unsafe.Sizeof(pclntabFunc{})),
 		funcMapSize:   hdr.ptrSize * 2,
 		numFuncs:      int(hdr.numFuncs),
 		numFiles:      hdr.nfiles,
@@ -588,8 +583,10 @@ func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 
 	switch g.version {
 	case go1_16:
+		g.pcSize = 8
 	case go1_18, go1_20:
-		g.textStart = *(*uintptr)(unsafe.Pointer(&headerData[pos]))
+		g.pcSize = 4
+		g.textStart = uint64(*(*uintptr)(unsafe.Pointer(&headerData[pos])))
 		pos += uintptr(hdr.ptrSize)
 
 		if g.textStart == 0 {
@@ -608,7 +605,6 @@ func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 		//nolint:lll
 		// See https://github.com/golang/go/blob/6df0957060b1315db4fd6a359eefc3ee92fcc198/src/debug/gosym/pclntab.go#L376-L382
 		g.funcMapSize = 2 * 4
-		g.funSize = 4 + uint8(unsafe.Sizeof(pclntabFunc{}))
 	default:
 		return nil, fmt.Errorf("unsupported header: %x, %x, %x", hdr.magic, hdr.pad, hdr.ptrSize)
 	}
@@ -631,101 +627,259 @@ func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 			g.funcnameOffset, g.cuOffset, g.filetabOffset, g.pctabOffset, g.pclnOffset)
 	}
 
-	g.funcnametab = data[g.funcnameOffset:g.cuOffset]
-	g.cutab = data[g.cuOffset:g.filetabOffset]
-	g.filetab = data[g.filetabOffset:g.pctabOffset]
-	g.functab = data[g.pclnOffset:]
-	g.dataRef = dataRef
-	g.setDontNeed = setDontNeed
-	g.pctab = libpf.NewBytesView(data[g.pctabOffset:g.pclnOffset])
-	succeeded = true
+	g.pcval = newPcvalDecoder(g.readerAt, g.pclntabOffset+g.pctabOffset, g.pclntabOffset+g.pclnOffset, g.quantum)
 
+	// Take the reference only once the pclntab is known to be usable: on the
+	// error paths above there is no Gopclntab to release it on Close.
+	g.dataRef = ef.Take()
 	return g, nil
 }
 
-// SetDontNeed gives advice about further use of memory.
-func (g *Gopclntab) SetDontNeed() error {
-	g.setDontNeed()
+// Close releases the resources held for symbolization.
+func (g *Gopclntab) Close() error {
+	if g.dataRef != nil {
+		_ = g.dataRef.Close()
+		g.readerAt = nil
+		g.dataRef = nil
+	}
+	if g.funcDataCache != nil {
+		g.funcDataCache.Purge()
+		g.funcDataCache = nil
+	}
+	g.sparseIndex = nil
+	g.scratch = nil
+	g.initFailed = false
 	return nil
 }
 
-// Close releases the pfelf Data reference taken.
-func (g *Gopclntab) Close() error {
-	return g.dataRef.Close()
+// functionData caches the data needed for symbolization of one function:
+// the resolved function name from the function descriptor, and the offsets
+// of the associated pcval tables for source files and line numbers.
+type functionData struct {
+	funcName libpf.String
+	startPc  uint64
+	// npcData is the number of pc data entries of the function, needed to
+	// resolve the source file names from the cutab area.
+	npcData int32
+	// pcfileOff and pclnOff are the offsets of the pcval tables within the
+	// pctab area. Zero means the function has no such table.
+	pcfileOff int32
+	pclnOff   int32
 }
 
-// getFuncMapEntry returns the entry at 'index' from the gopclntab function lookup map.
-func (g *Gopclntab) getFuncMapEntry(index int) (pc, funcOff uintptr) {
-	if g.version >= go1_18 {
-		//nolint:lll
-		// See: https://github.com/golang/go/blob/6df0957060b1315db4fd6a359eefc3ee92fcc198/src/debug/gosym/pclntab.go#L401-L413
-		fmap := (*pclntabFuncMap118)(unsafe.Pointer(&g.functab[index*int(g.funcMapSize)]))
-		return g.textStart + uintptr(fmap.pc), uintptr(fmap.funcOff)
-	} else {
-		fmap := (*pclntabFuncMap)(unsafe.Pointer(&g.functab[index*int(g.funcMapSize)]))
-		return fmap.pc, fmap.funcOff
-	}
+// hashFuncOff hashes a function descriptor offset for the LRU cache.
+func hashFuncOff(v uint64) uint32 {
+	return uint32(hash.Uint64(v))
 }
 
-// getFunc returns the gopclntab function data and its start address.
-func (g *Gopclntab) getFunc(funcOff uintptr) (uintptr, *pclntabFunc) {
-	// Get the function data. Compare without overflowing, making sure
-	// funcOff+funSize does not wrap around.
-	if funcOff > uintptr(len(g.functab)) ||
-		uintptr(len(g.functab))-funcOff < uintptr(g.funSize) {
-		return 0, nil
+// readFuncMap reads count function lookup map entries starting at the given
+// index into the scratch buffer.
+func (g *Gopclntab) readFuncMap(index, count int) ([]byte, error) {
+	entrySize := int(g.funcMapSize)
+	buf := g.scratch[:count*entrySize]
+	off := g.pclntabOffset + g.pclnOffset + int64(index)*int64(entrySize)
+	if _, err := g.readerAt.ReadAt(buf, off); err != nil {
+		return nil, err
 	}
-	var pc uintptr
-	if g.version >= go1_18 {
-		pc = g.textStart + uintptr(*(*uint32)(unsafe.Pointer(&g.functab[funcOff])))
-		funcOff += 4
-	} else {
-		pc = *(*uintptr)(unsafe.Pointer(&g.functab[funcOff]))
-		funcOff += uintptr(g.ptrSize)
+	return buf, nil
+}
+
+// initSymbolization builds the in-memory sparse index of the function lookup
+// map, and allocates the read caches. It is called on the first symbolization
+// so that binaries that are only used for stack delta generation do not pay
+// for it.
+func (g *Gopclntab) initSymbolization() error {
+	g.scratch = make([]byte, sparseIndexStep*int(g.funcMapSize))
+	// The pfelf.File page cache is sized for the ELF loading. Symbolization
+	// reads several separate areas of the .gopclntab for each lookup: grow
+	// the cache for it. The File is typically closed by now, and this is the
+	// only user of the cache.
+	if cache, ok := g.readerAt.(*readatbuf.Reader); ok {
+		if err := cache.EnsureCachePages(symbolizationCachePages); err != nil {
+			return err
+		}
 	}
-	return pc, (*pclntabFunc)(unsafe.Pointer(&g.functab[funcOff]))
+
+	// Store the entry pc of every sparseIndexStep-th entry in the sparse
+	// index, relative to the entry pc of the first function. The function
+	// lookup map has one extra sentinel entry at the end to indicate the end
+	// of Go code: it holds the end pc of the last function, and is recorded
+	// to bound the last window. Only these entries are read here: the map
+	// entries used by a lookup are validated at the lookup time.
+	sparse := make([]uint32, 0, g.numFuncs/sparseIndexStep+2)
+	var start, prev uint64
+	for idx := 0; ; idx = min(idx+sparseIndexStep, g.numFuncs) {
+		data, err := g.readFuncMap(idx, 1)
+		if err != nil {
+			return fmt.Errorf("failed to read function map: %v", err)
+		}
+		pc := g.decodePc(data)
+		if idx == 0 {
+			start = pc
+		}
+		// The sparse index offsets are 32-bit: reject code that does not
+		// fit, or a function map that is not in ascending order.
+		if pc < prev || pc-start > math.MaxUint32 {
+			return fmt.Errorf("unsupported function map (pc %#x after %#x, start %#x)",
+				pc, prev, start)
+		}
+		prev = pc
+		sparse = append(sparse, uint32(pc-start))
+		if idx == g.numFuncs {
+			break
+		}
+	}
+
+	funcDataCache, err := lru.New[uint64, functionData](funcDataCacheSize, hashFuncOff)
+	if err != nil {
+		return err
+	}
+	g.funcDataCache = funcDataCache
+	g.sparseIndex = sparse
+	g.codeStart = start
+	g.codeEnd = prev
+	return nil
+}
+
+// lookupFuncMap returns the entry pc and the function descriptor offset of
+// the function containing the given pc. The pc must be within the Go code
+// range. It searches the function lookup map window delimited by the sparse
+// index, reading the window from the file with a single read.
+func (g *Gopclntab) lookupFuncMap(pc uint64) (funcPc, funcOff uint64, ok bool) {
+	// Binary search the sparse index for the function lookup map window
+	// that can contain the pc. As the pc is below the end of code, the
+	// sentinel is never selected and the window has at least one function.
+	pcRel := uint32(pc - g.codeStart)
+	sparseIdx, found := slices.BinarySearch(g.sparseIndex, pcRel)
+	if !found {
+		sparseIdx--
+	}
+	lo := sparseIdx * sparseIndexStep
+	if sparseIdx < 0 || lo >= g.numFuncs {
+		return 0, 0, false
+	}
+	count := min(sparseIndexStep, g.numFuncs-lo)
+	data, err := g.readFuncMap(lo, count)
+	if err != nil {
+		return 0, 0, false
+	}
+
+	// Find the last entry in the window whose pc is less than or equal to
+	// the given pc.
+	entrySize := int(g.funcMapSize)
+	idx := sort.Search(count, func(i int) bool {
+		return g.decodePc(data[i*entrySize:]) > pc
+	}) - 1
+	if idx < 0 {
+		return 0, 0, false
+	}
+	entry := data[idx*entrySize:]
+	return g.decodePc(entry), g.decodeOffset(entry[g.pcSize:]), true
+}
+
+// readFiletabName resolves the source file name for the given file index in
+// the cutab area, and reads the string at the resulting offset in the file
+// name table area. npcData is the number of pc data entries of the function.
+func (g *Gopclntab) readFiletabName(fileIndex, npcData int32) libpf.String {
+	cuIndex := int64(fileIndex) + int64(npcData)
+	if cuIndex < 0 || 4*cuIndex+4 > g.filetabOffset-g.cuOffset {
+		return libpf.NullString
+	}
+	buf := g.scratch[:4]
+	if _, err := g.readerAt.ReadAt(buf, g.pclntabOffset+g.cuOffset+4*cuIndex); err != nil {
+		return libpf.NullString
+	}
+	fileOff := int64(int32(binary.LittleEndian.Uint32(buf)))
+	if fileOff < 0 || fileOff >= g.pctabOffset-g.filetabOffset {
+		return libpf.NullString
+	}
+	str, _ := libpf.InternFromView(g.readerAt, g.pclntabOffset+g.filetabOffset+fileOff, g.pclntabOffset+g.pctabOffset)
+	return str
+}
+
+// getFuncData returns the symbolization data for the function descriptor at
+// the given offset in the functab area. On a cache miss the descriptor and
+// the function name are read from the file. Invalid descriptors, and ones
+// whose name cannot be read, are reported as missing and are not cached.
+func (g *Gopclntab) getFuncData(funcOff uint64) (functionData, bool) {
+	if fd, ok := g.funcDataCache.Get(funcOff); ok {
+		return fd, true
+	}
+
+	descSize := uint64(g.funcDescSize())
+	areaSize := uint64(g.pclntabSize - g.pclnOffset)
+	if funcOff > areaSize || descSize > areaSize-funcOff {
+		return functionData{}, false
+	}
+	buf := g.scratch[:descSize]
+	if _, err := g.readerAt.ReadAt(buf, g.pclntabOffset+g.pclnOffset+int64(funcOff)); err != nil {
+		return functionData{}, false
+	}
+	fun := (*pclntabFunc)(unsafe.Pointer(&buf[g.pcSize]))
+	fd := functionData{
+		startPc:   g.decodePc(buf),
+		npcData:   fun.npcData,
+		pcfileOff: fun.pcfileOff,
+		pclnOff:   fun.pclnOff,
+	}
+	nameOff := int64(fun.nameOff)
+	if nameOff < 0 || nameOff >= g.cuOffset-g.funcnameOffset {
+		return functionData{}, false
+	}
+	var err error
+	fd.funcName, err = libpf.InternFromView(g.readerAt, g.pclntabOffset+g.funcnameOffset+nameOff, g.pclntabOffset+g.cuOffset)
+	if err != nil {
+		return functionData{}, false
+	}
+	g.funcDataCache.Add(funcOff, fd)
+	return fd, true
 }
 
 // Symbolize returns the file, line and function information for given PC
-func (g *Gopclntab) Symbolize(pc uintptr) (sourceFile string, line uint, funcName string) {
-	// Binary search for the matching go function maps entry. The search
-	// lambda makes 'sort.Search' return the first entry that is larger
-	// than the pc. Thus -1 is needed to get index for the first entry
-	// which is equal or less than pc. The gopclntab has an extra entry in
-	// the end to indicate the end of Go code, use that to determine
-	// if the pc is higher than any Go function address.
-	index := sort.Search(g.numFuncs+1, func(i int) bool {
-		funcPc, _ := g.getFuncMapEntry(i)
-		return funcPc > pc
-	}) - 1
-	if index >= g.numFuncs || index < 0 {
-		return "", 0, ""
-	}
-
-	pcval := newPcvalDecoder(g.pctab, 0, int64(g.pctab.Len()), g.quantum)
-
-	mapPc, funcOff := g.getFuncMapEntry(index)
-	funcPc, fun := g.getFunc(funcOff)
-	if fun == nil || mapPc != funcPc {
-		return "", 0, ""
-	}
-	pcDiff := uint(pc - funcPc)
-
-	funcName = getString(g.funcnametab, int(fun.nameOff))
-	if fun.pcfileOff != 0 {
-		if fileIndex, err := pcval.mapValue(fun.pcfileOff, pcDiff); err == nil {
-			sourceFile = getString(g.filetab, getInt32(g.cutab, 4*int(fileIndex+fun.npcData)))
+func (g *Gopclntab) Symbolize(pc uint64) (sourceFile libpf.String, line uint, funcName libpf.String) {
+	if g.sparseIndex == nil {
+		if g.readerAt == nil || g.initFailed {
+			return libpf.NullString, 0, libpf.NullString
+		}
+		if g.initSymbolization() != nil {
+			// Initialization failed (e.g. corrupt function lookup map): do
+			// not retry it for every symbolization call.
+			g.initFailed = true
+			return libpf.NullString, 0, libpf.NullString
 		}
 	}
-	if fun.pclnOff != 0 {
-		if lineNo, err := pcval.mapValue(fun.pclnOff, pcDiff); err == nil {
+
+	// Fast check whether the pc is within the gopclntab code range
+	if pc < g.codeStart || pc >= g.codeEnd {
+		return libpf.NullString, 0, libpf.NullString
+	}
+
+	mapPc, funcOff, ok := g.lookupFuncMap(pc)
+	if !ok {
+		return libpf.NullString, 0, libpf.NullString
+	}
+	fd, ok := g.getFuncData(funcOff)
+	if !ok || fd.startPc != mapPc {
+		return libpf.NullString, 0, libpf.NullString
+	}
+	pcDiff := uint(pc - mapPc)
+
+	if fd.pcfileOff != 0 {
+		// Resolve the source file name from the pcfile table.
+		if fileIndex, err := g.pcval.mapValue(fd.pcfileOff, pcDiff); err == nil {
+			sourceFile = g.readFiletabName(fileIndex, fd.npcData)
+		}
+	}
+	if fd.pclnOff != 0 {
+		// Read the line number from the pcln table.
+		if lineNo, err := g.pcval.mapValue(fd.pclnOff, pcDiff); err == nil {
 			line = uint(lineNo)
 		}
 	}
-	return sourceFile, line, funcName
+	return sourceFile, line, fd.funcName
 }
 
-func findTextStart(ef *pfelf.File) (uintptr, error) {
+func findTextStart(ef *pfelf.File) (uint64, error) {
 	// Get textstart from the moduledata: only Go 1.26+ binaries get here
 	// (zero pclntab textStart), and they expose moduledata via `.go.module`.
 	moduleDataSection := ef.Section(moduleDataSectionName)
@@ -739,7 +893,7 @@ func findTextStart(ef *pfelf.File) (uintptr, error) {
 		return 0, fmt.Errorf("could not read .go.module section at offset %v: %w", textOffset, err)
 	}
 
-	return uintptr(binary.LittleEndian.Uint64(textBytes[:])), nil
+	return binary.LittleEndian.Uint64(textBytes[:]), nil
 }
 
 type strategy uint8
@@ -1007,11 +1161,6 @@ func (ee *elfExtractor) parseGoPclntab() error {
 	maxPcfileOff := int32(0)
 	firstFileIndex := make(map[int32]int32)
 
-	// reader for pctab
-	rdr := g.readerAt
-
-	pcvalDecoder := newPcvalDecoder(rdr, g.pclntabOffset+g.pctabOffset, g.pclntabOffset+g.pclnOffset, g.quantum)
-
 	start, end, err := g.walkFuncMap(func(pc, endPc uint64, fun *pclntabFunc) error {
 		bb := sdtypes.BasicBlock{
 			Start: pc,
@@ -1031,7 +1180,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		if fun.pcfileOff != 0 {
 			val, ok := firstFileIndex[fun.pcfileOff]
 			if !ok {
-				val, err = pcvalDecoder.getFirst(fun.pcfileOff)
+				val, err = g.pcval.getFirst(fun.pcfileOff)
 				if err != nil {
 					return fmt.Errorf("func %x pcfileOff: %w", pc, err)
 				}
@@ -1060,8 +1209,8 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		}
 
 		// Generate stack deltas as the information is available
-		pcvalDecoder.reset(fun.pcspOff, pcspMinimumValue)
-		if err := parsePcsp(&bb, &pcvalDecoder, fileStrategy); err != io.EOF {
+		g.pcval.reset(fun.pcspOff, pcspMinimumValue)
+		if err := parsePcsp(&bb, &g.pcval, fileStrategy); err != io.EOF {
 			return fmt.Errorf("func %x pcspOff: %w", pc, err)
 		}
 		if len(bb.Deltas) == 0 {

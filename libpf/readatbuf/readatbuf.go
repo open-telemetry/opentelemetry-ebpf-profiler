@@ -45,10 +45,11 @@ var ErrTooManyPins = errors.New("too many outstanding pins")
 
 // Reader implements buffering for random access reads via the `ReaderAt` interface.
 type Reader struct {
-	inner    io.ReaderAt
-	cache    *lru.LRU[uint64, []byte]
-	pageSize uint
-	stats    Statistics
+	inner     io.ReaderAt
+	cache     *lru.LRU[uint64, []byte]
+	pageSize  uint
+	cacheSize uint
+	stats     Statistics
 
 	// pins tracks the outstanding PinAt views, one record per slot.
 	// A pageIdx of ^uint(0) marks an unused slot.
@@ -76,9 +77,10 @@ func New(inner io.ReaderAt, pageSize, cacheSize uint) (*Reader, error) {
 	}
 
 	reader := &Reader{
-		inner:    inner,
-		cache:    cache,
-		pageSize: pageSize,
+		inner:     inner,
+		cache:     cache,
+		pageSize:  pageSize,
+		cacheSize: cacheSize,
 	}
 
 	// Mark all pin slots unused. The zero pageIdx would be a valid index.
@@ -86,26 +88,55 @@ func New(inner io.ReaderAt, pageSize, cacheSize uint) (*Reader, error) {
 		reader.pins[i].pageIdx = ^uint64(0)
 	}
 
-	reader.cache.SetOnEvict(func(pageIdx uint64, data []byte) {
-		reader.stats.Evictions++
-		pinned := false
-		for i := range reader.pins {
-			if reader.pins[i].pageIdx == pageIdx {
-				// The page is aliased by a pinned view: detach the
-				// record (the buffer is dropped to the GC, keeping
-				// the outstanding view valid) and mark the slot unused.
-				pinned = true
-				reader.pins[i].pageIdx = ^uint64(0)
-				reader.pins[i].gen++
-			}
-		}
-		if pinned {
-			return
-		}
-		libpf.PutBuffer(data)
-	})
+	reader.cache.SetOnEvict(reader.onEvict)
 
 	return reader, nil
+}
+
+// onEvict is called when the page pageIdx is evicted from the cache.
+func (reader *Reader) onEvict(pageIdx uint64, data []byte) {
+	reader.stats.Evictions++
+	pinned := false
+	for i := range reader.pins {
+		if reader.pins[i].pageIdx == pageIdx {
+			// The page is aliased by a pinned view: detach the
+			// record (the buffer is dropped to the GC, keeping
+			// the outstanding view valid) and mark the slot unused.
+			pinned = true
+			reader.pins[i].pageIdx = ^uint64(0)
+			reader.pins[i].gen++
+		}
+	}
+	if pinned {
+		return
+	}
+	libpf.PutBuffer(data)
+}
+
+// EnsureCachePages makes sure that the cache can hold at least cacheSize
+// pages, growing it if needed. The cache is never shrunk. The cached pages
+// are kept, and nothing is evicted.
+func (reader *Reader) EnsureCachePages(cacheSize uint) error {
+	if cacheSize <= reader.cacheSize {
+		return nil
+	}
+	cache, err := lru.New[uint64, []byte](uint32(cacheSize), hashUint64)
+	if err != nil {
+		return fmt.Errorf("failed to create internal cache: %w", err)
+	}
+	cache.SetOnEvict(reader.onEvict)
+
+	// Move the pages from the oldest to the newest to keep their order. The
+	// old cache is dropped without purging it: the pages are owned by the
+	// new cache now.
+	for _, pageIdx := range reader.cache.Keys() {
+		if data, ok := reader.cache.Peek(pageIdx); ok {
+			cache.Add(pageIdx, data)
+		}
+	}
+	reader.cache = cache
+	reader.cacheSize = cacheSize
+	return nil
 }
 
 // InvalidateCache flushes the internal cache. Resets the statistics.
