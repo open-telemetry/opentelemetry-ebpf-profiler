@@ -24,7 +24,7 @@ func prepareMapInMap(t *testing.T) *ebpf.Map {
 
 	coll, err := support.LoadCollectionSpec()
 	require.NoError(t, err)
-	outerMapSpec := coll.Maps["exe_id_to_8_stack_deltas"]
+	outerMapSpec := coll.Maps["exe_id_to_stack_deltas"]
 
 	restoreRlimit, err := rlimit.MaximizeMemlock()
 	require.NoError(t, err)

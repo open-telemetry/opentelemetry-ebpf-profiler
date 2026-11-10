@@ -20,30 +20,6 @@
   #define MACHINE_OPCODE_SZ_LOG2 1
 #endif
 
-// Get the outer map based on the number of stack delta entries.
-static EBPF_INLINE void *get_stack_delta_map(u32 mapID)
-{
-  switch (mapID) {
-  case 8: return &exe_id_to_8_stack_deltas;
-  case 9: return &exe_id_to_9_stack_deltas;
-  case 10: return &exe_id_to_10_stack_deltas;
-  case 11: return &exe_id_to_11_stack_deltas;
-  case 12: return &exe_id_to_12_stack_deltas;
-  case 13: return &exe_id_to_13_stack_deltas;
-  case 14: return &exe_id_to_14_stack_deltas;
-  case 15: return &exe_id_to_15_stack_deltas;
-  case 16: return &exe_id_to_16_stack_deltas;
-  case 17: return &exe_id_to_17_stack_deltas;
-  case 18: return &exe_id_to_18_stack_deltas;
-  case 19: return &exe_id_to_19_stack_deltas;
-  case 20: return &exe_id_to_20_stack_deltas;
-  case 21: return &exe_id_to_21_stack_deltas;
-  case 22: return &exe_id_to_22_stack_deltas;
-  case 23: return &exe_id_to_23_stack_deltas;
-  default: return NULL;
-  }
-}
-
 // Get the stack offset of the given instruction.
 static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, u32 *unwindInfo)
 {
@@ -60,15 +36,7 @@ static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, 
     return ERR_NATIVE_LOOKUP_TEXT_SECTION;
   }
 
-  void *outer_map = get_stack_delta_map(meta->mapID);
-  if (!outer_map) {
-    DEBUG_PRINT(
-      "Failure to look up outer map for text section %lx in mapID %d", exe_id, (int)meta->mapID);
-    state->error_metric = metricID_UnwindNativeErrLookupStackDeltaOuterMap;
-    return ERR_NATIVE_LOOKUP_STACK_DELTA_OUTER_MAP;
-  }
-
-  void *inner_map = bpf_map_lookup_elem(outer_map, &exe_id);
+  void *inner_map = bpf_map_lookup_elem(&exe_id_to_stack_deltas, &exe_id);
   if (!inner_map) {
     DEBUG_PRINT("Failure to look up inner map for text section %lx", exe_id);
     state->error_metric = metricID_UnwindNativeErrLookupStackDeltaInnerMap;

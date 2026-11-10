@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/features"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,7 +104,8 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 		Type:       cebpf.Array,
 		KeySize:    4,
 		ValueSize:  uint32(unsafe.Sizeof(support.StackDeltaPair{})),
-		MaxEntries: 1 << support.StackDeltaBucketSmallest,
+		MaxEntries: 1,
+		Flags:      features.BPF_F_INNER_MAP,
 	}
 	outerMap, err := cebpf.NewMap(&cebpf.MapSpec{
 		Type:       cebpf.HashOfMaps,
@@ -127,15 +129,13 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	numBuckets := support.StackDeltaBucketLargest - support.StackDeltaBucketSmallest + 1
 	impl := &ebpfMapsImpl{
-		ExeIDToStackDeltaMaps:      make([]*cebpf.Map, numBuckets),
+		ExeIDToStackDeltas:         outerMap,
 		ExeIDToStackDeltaMeta:      metaMap,
 		stackdeltaInnerMapTemplate: innerTemplate,
 		errCounter:                 make(map[metrics.MetricID]int64),
 		updateWorkers:              newAsyncMapUpdaterPool(ctx, 1, 8),
 	}
-	impl.ExeIDToStackDeltaMaps[0] = outerMap
 
 	// Five deltas on pages 1-5 (each slice padded to a pair boundary with a
 	// duplicate of its delta, except the last one), with a delta-free page 6
@@ -168,15 +168,14 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 	}
 
 	fileID := host.FileID(0x1234)
-	mapID, err := impl.UpdateExeIDToStackDeltas(fileID, deltas, pageDescs, firstPage)
+	numEntries, err := impl.UpdateExeIDToStackDeltas(fileID, deltas, pageDescs, firstPage)
 	require.NoError(t, err)
-	require.Equal(t, support.StackDeltaBucketSmallest, int(mapID))
+	require.NotZero(t, numEntries)
 
 	var meta support.StackDeltaMeta
 	metaKey := uint64(fileID)
 	require.NoError(t, metaMap.Lookup(unsafe.Pointer(&metaKey), unsafe.Pointer(&meta)))
 	assert.Equal(t, uint32(firstPage), meta.FirstPage)
-	assert.Equal(t, uint32(mapID), meta.MapID)
 	assert.Equal(t, uint32(len(pageDescs)), meta.NumPages)
 
 	// The outer map entry is created asynchronously by the updater pool.
@@ -195,6 +194,7 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 			innerMap.Close()
 		}
 	}()
+	assert.Equal(t, numEntries, innerMap.MaxEntries())
 
 	for index := 0; index < len(deltas); index += 2 {
 		var got support.StackDeltaPair
@@ -216,7 +216,7 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 		assert.Equal(t, want, got, "page descriptor %d", index)
 	}
 
-	require.NoError(t, impl.DeleteExeIDToStackDeltas(fileID, mapID))
+	require.NoError(t, impl.DeleteExeIDToStackDeltas(fileID))
 
 	// The meta entry is removed synchronously.
 	err = metaMap.Delete(unsafe.Pointer(&metaKey))

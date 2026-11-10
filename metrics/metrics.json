@@ -536,6 +536,7 @@
     "id": 70
   },
   {
+    "obsolete": true,
     "description": "Number of times that a lookup of the outer map for stack deltas failed",
     "type": "counter",
     "name": "UnwindNativeErrLookupStackDeltaOuterMap",

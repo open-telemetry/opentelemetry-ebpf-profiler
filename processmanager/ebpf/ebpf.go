@@ -38,6 +38,8 @@ const (
 	updatePoolWorkers = 16
 	// updatePoolQueueCap decides the work queue capacity of each worker.
 	updatePoolQueueCap = 8
+	// maxStackDeltaEntries limits the stack delta map size of an executable.
+	maxStackDeltaEntries = 1 << 23
 )
 
 type ebpfMapsImpl struct {
@@ -55,13 +57,13 @@ type ebpfMapsImpl struct {
 	ThreadContextProcs *cebpf.Map `name:"thread_context_procs"`
 
 	// Stackdelta and process related eBPF maps
-	ExeIDToStackDeltaMaps []*cebpf.Map
+	ExeIDToStackDeltas    *cebpf.Map `name:"exe_id_to_stack_deltas"`
 	ExeIDToStackDeltaMeta *cebpf.Map `name:"exe_id_to_stackdelta_meta"`
 	PidPageToMappingInfo  *cebpf.Map `name:"pid_page_to_mapping_info"`
 	UnwindInfoArray       *cebpf.Map `name:"unwind_info_array"`
 	ReportedPIDs          *cebpf.Map `name:"reported_pids"`
 
-	// Template used to update the inner maps of ExeIDToStackDeltaMaps
+	// Template used to create the inner maps of ExeIDToStackDeltas
 	stackdeltaInnerMapTemplate *cebpf.MapSpec
 
 	errCounterLock sync.Mutex
@@ -105,17 +107,6 @@ func LoadMaps(ctx context.Context, interpretersConfig interpreterconfig.Config,
 			return nil, fmt.Errorf("map %v is not available", nameTag)
 		}
 		implRefVal.Field(i).Set(reflect.ValueOf(mapVal))
-	}
-
-	numBuckets := support.StackDeltaBucketLargest - support.StackDeltaBucketSmallest + 1
-	impl.ExeIDToStackDeltaMaps = make([]*cebpf.Map, numBuckets)
-	for i := support.StackDeltaBucketSmallest; i <= support.StackDeltaBucketLargest; i++ {
-		deltasMapName := fmt.Sprintf("exe_id_to_%d_stack_deltas", i)
-		deltasMap, ok := maps[deltasMapName]
-		if !ok {
-			return nil, fmt.Errorf("map %v is not available", deltasMapName)
-		}
-		impl.ExeIDToStackDeltaMaps[i-support.StackDeltaBucketSmallest] = deltasMap
 	}
 
 	if err := probeBatchOperations(cebpf.LPMTrie); err == nil {
@@ -407,28 +398,6 @@ func (impl *ebpfMapsImpl) SupportsLPMTrieBatchOperations() bool {
 	return impl.hasLPMTrieBatchOperations
 }
 
-// getMapID returns the mapID number to use for given number of stack deltas.
-func getMapID(numDeltas uint32) (uint16, error) {
-	significantBits := 32 - bits.LeadingZeros32(numDeltas)
-	if significantBits <= support.StackDeltaBucketSmallest {
-		return support.StackDeltaBucketSmallest, nil
-	}
-	if significantBits > support.StackDeltaBucketLargest {
-		return 0, fmt.Errorf("no map available for %d stack deltas", numDeltas)
-	}
-	return uint16(significantBits), nil
-}
-
-// getOuterMap is a helper function to select the correct outer map for
-// storing the stack deltas based on the mapID.
-func (impl *ebpfMapsImpl) getOuterMap(mapID uint16) *cebpf.Map {
-	if mapID < support.StackDeltaBucketSmallest ||
-		mapID > support.StackDeltaBucketLargest {
-		return nil
-	}
-	return impl.ExeIDToStackDeltaMaps[mapID-support.StackDeltaBucketSmallest]
-}
-
 // RemoveReportedPID removes a PID from the reported_pids eBPF map. The kernel component will
 // place a PID in this map before it reports it to Go for further processing.
 func (impl *ebpfMapsImpl) RemoveReportedPID(pid libpf.PID) {
@@ -460,17 +429,18 @@ var (
 
 // UpdateExeIDToStackDeltas creates a nested map for fileID in the eBPF map exeIDTostack_deltas,
 // inserts the page descriptors followed by the stack delta pairs into it, and updates the
-// exe_id_to_stackdelta_meta map routing lookups to the nested map. Returns mapID or error.
+// exe_id_to_stackdelta_meta map routing lookups to the nested map. Returns the size of
+// the nested map or error.
 func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltas []ebpfapi.StackDelta, pageDescs []ebpfapi.StackDeltaPageDesc,
 	firstPage uint64,
-) (mapID uint16, err error) {
-	numEntries := len(pageDescs) + (len(deltas)+1)/2
-	mapID, err = getMapID(uint32(numEntries))
-	if err != nil {
-		return 0, err
+) (numEntries uint32, err error) {
+	n := len(pageDescs) + (len(deltas)+1)/2
+	if n > maxStackDeltaEntries {
+		return 0, fmt.Errorf("too many stack delta entries: %d > %d", n, maxStackDeltaEntries)
 	}
-	outerMap := impl.getOuterMap(mapID)
+	numEntries = uint32(n)
+	outerMap := impl.ExeIDToStackDeltas
 
 	restoreRlimit, err := rlimit.MaximizeMemlock()
 	if err != nil {
@@ -479,10 +449,8 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	defer restoreRlimit()
 
 	innerMapSpec := impl.stackdeltaInnerMapTemplate.Copy()
-	// Set the name of the inner map for easier debugging and
-	// set the MaxEntries depending on mapID.
-	innerMapSpec.Name = fmt.Sprintf("exe_id_to_%d_stack_deltas_inner", mapID)
-	innerMapSpec.MaxEntries = 1 << mapID
+	innerMapSpec.Name = "exe_id_to_stack_deltas_inner"
+	innerMapSpec.MaxEntries = numEntries
 
 	innerMap, err := cebpf.NewMap(innerMapSpec)
 	if err != nil {
@@ -566,7 +534,6 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	meta := support.StackDeltaMeta{
 		FirstPage: uint32(firstPage),
 		NumPages:  uint32(len(pageDescs)),
-		MapID:     uint32(mapID),
 	}
 	if err = impl.ExeIDToStackDeltaMeta.Update(unsafe.Pointer(&fileID), unsafe.Pointer(&meta),
 		cebpf.UpdateAny); err != nil {
@@ -574,16 +541,11 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 			fmt.Errorf("failed to insert stack delta meta for 0x%x: %v", fileID, err))
 	}
 
-	return mapID, nil
+	return numEntries, nil
 }
 
-// DeleteExeIDToStackDeltas removes all eBPF stack delta entries for given fileID and mapID number.
-func (impl *ebpfMapsImpl) DeleteExeIDToStackDeltas(fileID host.FileID, mapID uint16) error {
-	outerMap := impl.getOuterMap(mapID)
-	if outerMap == nil {
-		return fmt.Errorf("invalid mapID %d", mapID)
-	}
-
+// DeleteExeIDToStackDeltas removes all eBPF stack delta entries for given fileID.
+func (impl *ebpfMapsImpl) DeleteExeIDToStackDeltas(fileID host.FileID) error {
 	// Remove the metadata first so ebpf will not see an inconsistent state.
 	if err := impl.ExeIDToStackDeltaMeta.Delete(unsafe.Pointer(&fileID)); err != nil &&
 		!errors.Is(err, cebpf.ErrKeyNotExist) {
@@ -592,7 +554,7 @@ func (impl *ebpfMapsImpl) DeleteExeIDToStackDeltas(fileID host.FileID, mapID uin
 
 	// Deleting the entry from the outer maps deletes also the entries of the inner
 	// map associated with this outer key.
-	impl.updateWorkers.EnqueueUpdate(outerMap, fileID, nil)
+	impl.updateWorkers.EnqueueUpdate(impl.ExeIDToStackDeltas, fileID, nil)
 
 	return nil
 }

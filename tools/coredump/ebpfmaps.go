@@ -172,11 +172,11 @@ func (emc *ebpfMapsCoredump) UpdateUnwindInfo(index uint16, info sdtypes.UnwindI
 func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltaArrays []pmebpf.StackDelta, pageDescs []pmebpf.StackDeltaPageDesc,
 	firstPage uint64,
-) (uint16, error) {
+) (uint32, error) {
 	ctx := emc.ctx
 	entSize := int(C.sizeof_StackDeltaPair)
-	numPairs := (len(deltaArrays) + 1) / 2
-	deltas := C.malloc(C.size_t((len(pageDescs) + numPairs) * entSize))
+	numEntries := len(pageDescs) + (len(deltaArrays)+1)/2
+	deltas := C.malloc(C.size_t(numEntries * entSize))
 	// The page descriptors precede the stack delta pairs.
 	for index, desc := range pageDescs {
 		entry := (*C.StackDeltaPageDesc)(unsafe.Add(deltas, uintptr(index*entSize)))
@@ -201,22 +201,17 @@ func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 			}
 		}
 	}
-	// The coredump framework has only one map because we don't have the kernel limitation
-	// of requiring fixed size inner maps. Return StackDeltaBucketSmallest as fixed mapID.
-	mapID := uint16(support.StackDeltaBucketSmallest)
 	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = deltas
 	meta := C.malloc(C.sizeof_StackDeltaMeta)
 	*(*C.StackDeltaMeta)(meta) = C.StackDeltaMeta{
 		firstPage: C.u32(firstPage),
 		numPages:  C.u32(len(pageDescs)),
-		mapID:     C.u32(mapID),
 	}
 	ctx.exeIDToStackDeltaMeta[C.u64(fileID)] = meta
-	return mapID, nil
+	return uint32(numEntries), nil
 }
 
-func (emc *ebpfMapsCoredump) DeleteExeIDToStackDeltas(fileID host.FileID,
-	_ uint16) error {
+func (emc *ebpfMapsCoredump) DeleteExeIDToStackDeltas(fileID host.FileID) error {
 	ctx := emc.ctx
 	key := C.u64(fileID)
 	if value, ok := ctx.exeIDToStackDeltaMaps[key]; ok {

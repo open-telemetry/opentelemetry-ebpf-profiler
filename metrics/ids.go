@@ -122,9 +122,6 @@ const (
 	// Number of times that a lookup of a inner map for stack deltas failed
 	IDUnwindNativeErrLookupStackDeltaInnerMap = 70
 
-	// Number of times that a lookup of the outer map for stack deltas failed
-	IDUnwindNativeErrLookupStackDeltaOuterMap = 71
-
 	// Number of times the bpf helper failed to get the current comm of the task
 	IDErrBPFCurrentComm = 75
 

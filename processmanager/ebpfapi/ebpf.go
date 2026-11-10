@@ -29,13 +29,13 @@ type EbpfHandler interface {
 
 	// UpdateExeIDToStackDeltas defines a function that updates the eBPF maps for
 	// host.FileID with the given stack deltas and their page descriptors. firstPage
-	// is the page number of the first entry of pageDescs. It returns the mapID used.
+	// is the page number of the first entry of pageDescs. It returns the inner map size.
 	UpdateExeIDToStackDeltas(fileID host.FileID, deltas []StackDelta,
-		pageDescs []StackDeltaPageDesc, firstPage uint64) (uint16, error)
+		pageDescs []StackDeltaPageDesc, firstPage uint64) (uint32, error)
 
 	// DeleteExeIDToStackDeltas defines a function that removes the entries from the outer eBPF
 	// map exe_id_to_stack_deltas and its associated inner map entries.
-	DeleteExeIDToStackDeltas(fileID host.FileID, mapID uint16) error
+	DeleteExeIDToStackDeltas(fileID host.FileID) error
 
 	// UpdatePidPageMappingInfo defines a function that updates the eBPF map
 	// pid_page_to_mapping_info with the given pidAndPage and fileIDAndOffset encoded values

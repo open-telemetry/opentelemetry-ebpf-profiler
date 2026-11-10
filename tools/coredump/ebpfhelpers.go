@@ -128,14 +128,7 @@ func __bpf_map_lookup_elem(id C.u64, mapdef unsafe.Pointer, keyptr unsafe.Pointe
 		}
 	case unsafe.Pointer(&C.exe_id_to_stackdelta_meta):
 		return ctx.exeIDToStackDeltaMeta[*(*C.u64)(keyptr)]
-	case unsafe.Pointer(&C.exe_id_to_8_stack_deltas), unsafe.Pointer(&C.exe_id_to_9_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_10_stack_deltas), unsafe.Pointer(&C.exe_id_to_11_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_12_stack_deltas), unsafe.Pointer(&C.exe_id_to_13_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_14_stack_deltas), unsafe.Pointer(&C.exe_id_to_15_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_16_stack_deltas), unsafe.Pointer(&C.exe_id_to_17_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_18_stack_deltas), unsafe.Pointer(&C.exe_id_to_19_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_20_stack_deltas), unsafe.Pointer(&C.exe_id_to_21_stack_deltas),
-		unsafe.Pointer(&C.exe_id_to_22_stack_deltas), unsafe.Pointer(&C.exe_id_to_23_stack_deltas):
+	case unsafe.Pointer(&C.exe_id_to_stack_deltas):
 		ctx.stackDeltaFileID = *(*C.u64)(keyptr)
 		return stackDeltaInnerMap
 	case unsafe.Pointer(&C.unwind_info_array):
