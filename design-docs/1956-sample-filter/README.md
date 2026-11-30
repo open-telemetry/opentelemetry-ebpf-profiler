@@ -35,8 +35,30 @@ profiler. See #1956, #1891 and #1009.
 ## Scope
 
 Not in scope: faster interpreter memory access (separate work), unloading maps
-already loaded when a skip arrives late, binding several filter extensions
-directly, and attach-time gating (follow-up).
+already loaded when a skip arrives late, and binding several filter extensions
+directly.
+
+The work is split into two stages:
+
+1. **User space: filtering at attach and in `HandleTrace`.** Stage 1 skips work
+   that runs in the profiler process: mapping reads, interpreter attach, and probe
+   attach for a skipped process, and symbolization of its samples. Unwinding still
+   runs in the kernel in this stage. Stage 1 comes first because it needs no change
+   to the eBPF programs, and it has the higher return for the first version.
+2. **Kernel space: filtering unwinding.** Stage 2 stops the eBPF unwinder for a
+   skipped process by removing its entry from the eBPF map, so its samples are not
+   unwound at all.
+
+**Why stage 1 first.** The costs in the problem statement are mostly interpreter
+costs, not unwinding costs. Attaching to and symbolizing JVM or Python processes
+reads remote memory, and for some interpreters this is far more expensive than
+native unwinding and can cause high CPU usage and OOM in the profiler. Stage 1
+removes that work, and only that work, without touching the eBPF programs. It
+leaves the kernel unwinding skipped processes, which is the smaller cost.
+
+**Why stage 2 later.** Stage 2 recovers the remaining unwinding cost, but it
+changes how the kernel treats a PID and carries the open questions listed under
+it. It is worth doing only after stage 1 has shown how much cost is left.
 
 # Proposed Solution
 
