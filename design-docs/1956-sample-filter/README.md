@@ -10,11 +10,19 @@ Sample Filter Extension
 
 # Problem
 
-Profiling every process on nodes with many JVM or Python services is costly:
-interpreter symbolization reads remote memory, and per-executable eBPF maps grow
-with every discovered binary. Operators want to exclude irrelevant workloads, but
-the criteria (image, labels, workload name) live outside the profiler.
-See #1956 and #1891.
+Profiling every process on a node is not always wanted, for two reasons:
+
+- **Cost**: on nodes with many JVM or Python services, interpreter
+  symbolization reads remote memory, and per-executable eBPF maps grow with
+  every discovered binary. Large native binaries are expensive to process as
+  well (#1009).
+- **Targeting**: operators often want profiles only for a subset of workloads
+  (e.g. the pods of a namespace or with a given label), selected the same way
+  as for other signals. Profiling everything and dropping samples later in the
+  pipeline still pays the full cost on the node.
+
+In both cases the criteria (image, labels, workload name) live outside the
+profiler. See #1956, #1891 and #1009.
 
 # Success Criteria
 
