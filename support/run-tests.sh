@@ -77,6 +77,7 @@ download_kernel() (
 output="$(mktemp -d --suffix=-output)"
 readonly output
 trap '$sudo rm -rf "$output"' EXIT
+trap 'exit 130' INT
 
 additionalQemuArgs=""
 kernelCmdline="quiet"
@@ -139,6 +140,7 @@ do
   echo Testing on "${kernel_version}"
   test_log="$output/$kernel_version.log"
   qemu_status=0
+  # Detach stdin so QEMU doesn't put the terminal in raw mode (blocking Ctrl+C).
   $sudo qemu-system-${qemu_arch} ${additionalQemuArgs} \
 	-nographic \
 	-monitor none \
@@ -150,7 +152,7 @@ do
 	-m 4G \
 	-kernel "${kern_dir}/${kernel_version}/vmlinuz" \
 	-initrd "${initramfs_path}" \
-	-append "${kernelCmdline}" || qemu_status=$?
+	-append "${kernelCmdline}" </dev/null || qemu_status=$?
 
   # Qemu disables terminal line-wrapping; restore it after each run.
   if [[ -t 1 && -n "${TERM:-}" ]]; then
