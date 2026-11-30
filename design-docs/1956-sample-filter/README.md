@@ -24,6 +24,46 @@ Profiling every process on a node is not always wanted, for two reasons:
 In both cases the criteria (image, labels, workload name) live outside the
 profiler. See #1956, #1891 and #1009.
 
+# Prior Art
+
+This section collects earlier decisions and related efforts, mostly from the
+review of #2036, and states what this proposal does differently or still has to
+answer.
+
+## Earlier requests in this repository
+
+| Reference | Ask | Outcome |
+|---|---|---|
+| #95, #351 | Regex or name filter on processes | Closed. The position was that this is a whole-system profiler and selection belongs in the pipeline. |
+| #358 | Profile selected pods by label | Closed, same position. |
+| #955 | Process allowlist (PR) | Closed unmerged. |
+| #1249 | Dynamic target PIDs and `target_pids_file` (PR) | Closed unmerged. Closest to this proposal. Tearing processes down early does not fit the process model (@christos68k). |
+| #1009 | Allowlist interface, driven by memory limits on cluster-wide profiling | Open. Filtering by name does not scale; size limits were suggested instead (@fabled). |
+| #1501 | Minimum process age (`filter_min_process_age`) | Merged. Opt-in, decided in eBPF from data the kernel already has, no external state, no races. |
+
+What landed (#1501) bounds overhead from short-lived processes. It decides by
+time only, not by what the process is, and every long-running process passes
+once it is old enough, so it does not bias the statistics in the long run. It
+does not select workloads.
+
+### What is different now
+
+The earlier requests were declined as selection by name or PID inside a
+whole-system profiler. This proposal keeps the profiler whole-system by default
+and differs in three ways:
+
+- It takes no selection rules into the profiler. Criteria come from an external
+  component and the profiler only applies a `(containerID, pid)` decision.
+- The default is unchanged. Unconfigured, nothing is filtered.
+- The cost it targets is interpreter attach and symbolization, which the
+  earlier requests did not address.
+
+### Why a filter processor after `k8sattributes` is not enough
+
+A processor runs after the profiler has paid for unwinding, symbolization and
+reporting. Interpreter symbolization reads remote process memory, which is the
+cost this proposal avoids.
+
 # Success Criteria
 
 - No extension code runs on the per-sample hot path, and no sample waits for it.
