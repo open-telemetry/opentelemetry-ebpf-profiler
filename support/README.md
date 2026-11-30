@@ -20,8 +20,10 @@ make integration-tests TARGET_ARCH=arm64
 `TARGET_ARCH` defaults to the host architecture. If `KERNEL_VERSIONS` is omitted,
 the target reads kernel versions from `.github/workflows/unit-test-on-pull-request.yml`.
 To select several kernels, use `KERNEL_VERSIONS="5.10.217 6.12.16"`. The target
-builds the test binaries and initramfs once, runs every selected kernel, and
-fails if any kernel fails, with a summary of the failed kernels.
+builds the test binaries and initramfs once, then runs the selected kernels in
+parallel (using make's `-j` limit, `nproc` by default). Output is grouped per
+kernel, and make reports each failed kernel. Pass `-jN` to cap concurrency (each
+VM is allocated 4 GiB of RAM) or `-j1` for live output.
 
 `run-tests.sh` always reads test binaries from the repository's `support/`
 directory, regardless of the working directory, and accepts one or more kernel
