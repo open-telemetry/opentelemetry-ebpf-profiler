@@ -196,8 +196,14 @@ func (t *Tracer) startTraceEventMonitor(ctx context.Context) (func() []metrics.M
 
 			// Clock is read before the buffer position, so records committed
 			// up to ckptTime are all accounted in the unread bytes.
+			//
+			// The 100us trim covers records that get their ktime at trace start
+			// but are committed to the ring buffer only after unwinding:
+			// such a record can be older than the snapshot/ instant yet missing
+			// from ckptBytes. That is the order of magnitude of unwinding plus
+			// possible higher-priority interrupts.
 			if !ckptPending {
-				ckptTime = times.GetKTime()
+				ckptTime = times.GetKTime() - times.KTime(100*time.Microsecond)
 				ckptBytes = eventReader.AvailableBytes()
 				ckptPending = true
 			}
