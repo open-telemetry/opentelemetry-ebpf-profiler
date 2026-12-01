@@ -1094,9 +1094,11 @@ func TestGenerate_ProcessContextResource(t *testing.T) {
 			map[string]any{"k": "v"},
 			[]any{"inner"},
 		},
-		string(semconv.ProcessPIDKey):            int64(42),
-		string(semconv.ProcessExecutablePathKey): "/bin/svc",
-		string(semconv.ProcessExecutableNameKey): "svc",
+		string(semconv.ProcessPIDKey):             int64(42),
+		string(semconv.ProcessExecutablePathKey):  "/bin/svc",
+		string(semconv.ProcessExecutableNameKey):  "svc",
+		string(semconv.TelemetryDistroNameKey):    "agent",
+		string(semconv.TelemetryDistroVersionKey): "v1",
 	}
 	assert.Equal(t, expected, attrs.AsRaw())
 }
@@ -1129,6 +1131,8 @@ func TestGenerate_ProcessContextResource_EmptyValues(t *testing.T) {
 		string(semconv.ProcessPIDKey):            int64(42),
 		string(semconv.ProcessExecutablePathKey): "/bin/svc",
 		string(semconv.ProcessExecutableNameKey): "svc",
+		string(semconv.TelemetryDistroNameKey):   "agent",
+		string(semconv.TelemetryDistroVersionKey): "v1",
 	}
 	assert.Equal(t, expected, attrs.AsRaw())
 }
@@ -1148,9 +1152,11 @@ func TestGenerate_ProcessContextResource_NoAttrs(t *testing.T) {
 	attrs := profiles.ResourceProfiles().At(0).Resource().Attributes()
 
 	expected := map[string]any{
-		string(semconv.ProcessPIDKey):            int64(99),
-		string(semconv.ProcessExecutablePathKey): "/bin/svc",
-		string(semconv.ProcessExecutableNameKey): "svc",
+		string(semconv.ProcessPIDKey):             int64(99),
+		string(semconv.ProcessExecutablePathKey):  "/bin/svc",
+		string(semconv.ProcessExecutableNameKey):  "svc",
+		string(semconv.TelemetryDistroNameKey):    "agent",
+		string(semconv.TelemetryDistroVersionKey): "v1",
 	}
 	assert.Equal(t, expected, attrs.AsRaw())
 }

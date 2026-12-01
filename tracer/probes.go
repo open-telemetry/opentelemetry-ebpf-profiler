@@ -377,7 +377,8 @@ type Probe interface {
 
 // Enable builds a ProbeContext from the tracer's current state and calls p.Load.
 // Attachers registered via AddAttacher receive per-process lifecycle callbacks
-// from the ProcessManager.
+// from the ProcessManager. Probes that register attachers must be enabled
+// before StartPIDEventProcessor.
 //
 // Trace handler hooks are attached via the ProbeRegistrar.
 //
