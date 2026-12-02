@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // Defines types and constants that would usually come from kernel headers.
 //
 // Configuring include paths for kernel headers in a fashion that works across

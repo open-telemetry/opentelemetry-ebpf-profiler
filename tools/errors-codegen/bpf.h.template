@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
 /* WARNING: this file is auto-generated, DO NOT CHANGE MANUALLY */
 
 #pragma once

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // Provides functionality for adding frames to traces and updating trace counts
 
 #pragma once

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains the code and map definitions for the Perl tracer
 
 // Read the interpreterperl.go for generic discussion of the Perl VM.

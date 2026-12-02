@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // Provides type definitions shared by the eBPF and Go components
 
 #pragma once

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 #pragma once
 
 // The host agent sets the upper 32 bits of the text_section_id

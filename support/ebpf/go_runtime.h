@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains helpers for reading Go runtime structures from eBPF programs.
 
 #pragma once

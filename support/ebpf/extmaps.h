@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // References to the map definitions in the BPF C code.
 
 #pragma once

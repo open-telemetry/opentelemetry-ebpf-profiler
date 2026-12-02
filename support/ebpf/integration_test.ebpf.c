@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains the code and map definitions that are used in integration tests only.
 
 #include "bpfdefs.h"
