@@ -177,7 +177,9 @@ CI_KERNELS = $(shell sed -nE 's/^ *- \{ target_arch: $(TARGET_ARCH), kernel: ([^
 KERNEL_VERSIONS ?= $(CI_KERNELS)
 
 integration-tests: integration-test-binaries
-	@$(MAKE) --no-print-directory -O -k $(addprefix kernel-test-,$(KERNEL_VERSIONS))
+	@$(if $(strip $(KERNEL_VERSIONS)), \
+		$(MAKE) --no-print-directory -O -k $(addprefix kernel-test-,$(KERNEL_VERSIONS)), \
+		$(error KERNEL_VERSIONS is empty))
 
 kernel-test-%:
 	QEMU_ARCH=$(ARCH_PREFIX) ./support/run-tests.sh --initramfs support/initramfs-$(TARGET_ARCH).cpio $*

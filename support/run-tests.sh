@@ -155,7 +155,9 @@ do
 	-append "${kernelCmdline}" </dev/null || qemu_status=$?
 
   # Qemu disables terminal line-wrapping; restore it after each run.
-  if [[ -t 1 && -n "${TERM:-}" ]]; then
+  # Under make -O, stdout is a temp file even when make writes to a terminal
+  # (in which case GNU Make sets MAKE_TERMOUT).
+  if [[ ( -t 1 || -n "${MAKE_TERMOUT:-}" ) && -n "${TERM:-}" ]]; then
     tput smam || true
   fi
 
