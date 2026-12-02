@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -19,6 +20,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/process"
 	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
+	"go.opentelemetry.io/ebpf-profiler/times"
 )
 
 // #include <stdlib.h>
@@ -226,11 +228,17 @@ func ExtractTraces(pr process.Process, debug bool,
 	// Exit the process and unload its executables to catch entries keyed by
 	// file ID that are never removed.
 	manager.SynchronizeProcess(exitedProcess{pr})
+	manager.BatchSubmitted(times.GetKTime())
+	manager.Close()
 	if err := manager.UnloadUnusedExecutables(); err != nil {
 		return nil, fmt.Errorf("failed to unload executables: %v", err)
 	}
 	if n := ebpfCtx.leftoverInterpreterOffsets(); n > 0 {
 		return nil, fmt.Errorf("%d interpreter_offsets entries left after process exit", n)
+	}
+	if leftovers := ebpfCtx.leftoverPIDState(pid); len(leftovers) > 0 {
+		return nil, fmt.Errorf("per-PID eBPF map entries not cleaned up after process exit:\n%s",
+			strings.Join(leftovers, "\n"))
 	}
 
 	return info, nil
