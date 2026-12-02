@@ -145,6 +145,15 @@ func (impl *ebpfMapsImpl) UpdateInterpreterOffsets(ebpfProgIndex uint16, fileID 
 	return nil
 }
 
+// DeleteInterpreterOffsets removes the entry of fileID from the eBPF map interpreterOffsets.
+func (impl *ebpfMapsImpl) DeleteInterpreterOffsets(fileID host.FileID) error {
+	key := uint64(fileID)
+	if err := impl.InterpreterOffsets.Delete(unsafe.Pointer(&key)); err != nil {
+		return fmt.Errorf("failed to remove interpreter range from map: %w", err)
+	}
+	return nil
+}
+
 // getInterpreterTypeMap returns the eBPF map for the given typ
 // or an error if typ is not supported.
 func (impl *ebpfMapsImpl) getInterpreterTypeMap(typ libpf.InterpreterType) (*cebpf.Map, error) {

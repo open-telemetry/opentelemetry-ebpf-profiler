@@ -164,6 +164,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 
 	"github.com/elastic/go-freelru"
@@ -237,6 +238,9 @@ var (
 
 //nolint:lll
 type v8Data struct {
+	// fileID keys the interpreter_offsets entry owned by this data.
+	fileID host.FileID
+
 	// vmStructs reflects the V8 internal class names and the offsets of named fields.
 	// The V8 name is in the tag 'name' if it differs from our Go name.
 	vmStructs struct {
@@ -1864,7 +1868,13 @@ func (d *v8Data) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf.
 	}, nil
 }
 
-func (d *v8Data) Unload(_ interpreter.EbpfHandler) {
+func (d *v8Data) Unload(ebpf interpreter.EbpfHandler) {
+	if d.snapshotRange.Start == 0 {
+		return
+	}
+	if err := ebpf.DeleteInterpreterOffsets(d.fileID); err != nil {
+		log.Warnf("Failed to unload V8 interpreter offsets: %v", err)
+	}
 }
 
 func (i *v8Instance) UsesAnonymousMappings() bool {
@@ -2341,6 +2351,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		return nil, err
 	}
 	d := &v8Data{
+		fileID:        info.FileID(),
 		version:       version,
 		snapshotRange: locateSnapshotArea(info, syms),
 		leaptiering:   syms.JSDispatchTableAddress != nil && syms.DefaultIsolateGroup != nil,
