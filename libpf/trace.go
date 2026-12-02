@@ -138,23 +138,37 @@ type Trace struct {
 
 var customLabelHashSeed = maphash.MakeSeed()
 
+// frameHashLen is the size of the fixed-width per-frame record hashed by Hash.
+const frameHashLen = 45
+
 // Hash returns a cached hash of the frames and custom labels for internal use.
 // Mutations after the first call are not reflected.
 func (t *Trace) Hash() TraceHash {
 	if t.cachedHash != InvalidTraceHash {
 		return t.cachedHash
 	}
-	var buf [24]byte
+	var buf [frameHashLen]byte
 	h := xxh3.New128()
 	for _, uniqueFrame := range t.Frames {
+		// Hash content, not the handle pointer, so the hash survives the
+		// frame being collected and re-interned.
 		frame := uniqueFrame.Value()
 		fileID := FileID{}
 		if frame.Mapping.Valid() {
 			fileID = frame.Mapping.Value().File.Value().FileID
 		}
-		_, _ = h.Write(fileID.Bytes())
-		n := putUint64(buf[:], uint64(frame.AddressOrLineno))
-		_, _ = h.Write(buf[:n])
+		binary.LittleEndian.PutUint64(buf[0:], fileID.Hi())
+		binary.LittleEndian.PutUint64(buf[8:], fileID.Lo())
+		binary.LittleEndian.PutUint64(buf[16:], uint64(frame.AddressOrLineno))
+		binary.LittleEndian.PutUint64(buf[24:], uint64(frame.SourceLine))
+		binary.LittleEndian.PutUint64(buf[32:], uint64(frame.SourceColumn))
+		binary.LittleEndian.PutUint32(buf[40:], frame.FunctionOffset)
+		buf[44] = byte(frame.Type)
+		_, _ = h.Write(buf[:])
+		_, _ = h.WriteString(frame.FunctionName.String())
+		// NUL keeps the boundary between the two strings in the hash input.
+		_, _ = h.Write([]byte{0})
+		_, _ = h.WriteString(frame.SourceFile.String())
 	}
 	if len(t.CustomLabels) > 0 {
 		var labelsHash uint64
@@ -169,41 +183,6 @@ func (t *Trace) Hash() TraceHash {
 	traceHash, _ := TraceHashFromBytes(h.Sum(buf[:0]))
 	t.cachedHash = traceHash
 	return traceHash
-}
-
-func putUint64(b []byte, v uint64) int {
-	for i := range 8 {
-		b[i] = byte(v)
-		v >>= 8
-		if v == 0 {
-			return i + 1
-		}
-	}
-	return 8
-}
-
-// EbpfTrace holds data sourced from eBPF.
-type EbpfTrace struct {
-	CustomLabels map[String]String
-	Comm         Comm
-	// ContextValues contains the raw origin-specific values carried with the
-	// stack. It may be empty. The first entry, if any, is the primary profile
-	// value; later entries may hold data such as pointers or allocation sizes.
-	// It aliases the leading portion of FrameDataBuf and is valid for the
-	// lifetime of this pooled trace.
-	ContextValues []uint64
-	KernelFrames  []uint64
-	FrameData     []uint64
-	FrameDataBuf  [3072]uint64
-	// KTime is the capture time in CLOCK_BOOTTIME nanoseconds, see times.KTime.
-	KTime     int64
-	CpuID     uint32
-	TID       PID
-	PID       PID
-	NumFrames uint16
-	Origin    uint16
-	TraceID   TraceID
-	SpanID    SpanID
 }
 
 type EbpfFrame []uint64
