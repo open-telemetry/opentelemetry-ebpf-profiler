@@ -402,6 +402,13 @@ func (pm *ProcessManager) HandleTraceSync(raw []byte) error {
 	return nil
 }
 
+// UnloadUnusedExecutables removes all executables no longer mapped by any
+// process, without waiting for ExecutableUnloadDelay. For the coredump test
+// harness only.
+func (pm *ProcessManager) UnloadUnusedExecutables() error {
+	return pm.eim.CleanupUnused(0)
+}
+
 // copyAndValidateTrace copies a raw record into a pooled trace event and
 // validates it; a returned error indicates a layout-breaking record.
 func (pm *ProcessManager) copyAndValidateTrace(raw []byte) (*traceEvent, error) {

@@ -223,5 +223,24 @@ func ExtractTraces(pr process.Process, debug bool,
 		})
 	}
 
+	// Exit the process and unload its executables to catch entries keyed by
+	// file ID that are never removed.
+	manager.SynchronizeProcess(exitedProcess{pr})
+	if err := manager.UnloadUnusedExecutables(); err != nil {
+		return nil, fmt.Errorf("failed to unload executables: %v", err)
+	}
+	if n := ebpfCtx.leftoverInterpreterOffsets(); n > 0 {
+		return nil, fmt.Errorf("%d interpreter_offsets entries left after process exit", n)
+	}
+
 	return info, nil
+}
+
+// exitedProcess reports the process as gone to trigger the PID exit handling.
+type exitedProcess struct {
+	process.Process
+}
+
+func (exitedProcess) IterateMappings(func(m process.RawMapping) bool) (uint32, error) {
+	return 0, os.ErrNotExist
 }
