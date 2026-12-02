@@ -584,8 +584,15 @@ func (c *interpreterMappingCollector) mappings() []process.RawMapping {
 // RefreshProcessContext reads the context at an announced address without scanning mappings.
 // Must not run concurrently with SynchronizeProcess: both read-modify-write processContext.
 func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint64) {
+	pid := pr.PID()
 	pm.mu.RLock()
-	info := pm.pidToProcessInfo[pr.PID()]
+	if _, exiting := pm.exitEvents[pid]; exiting {
+		pm.mu.RUnlock()
+		log.Debugf("PID %v waiting for cleanup, aborting RefreshProcessContext", pid)
+		pm.ebpf.RemoveReportedPID(pid)
+		return
+	}
+	info := pm.pidToProcessInfo[pid]
 	if info == nil {
 		// A pending initial synchronization reads the context.
 		pm.mu.RUnlock()
@@ -594,7 +601,7 @@ func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint
 	old, envVars := info.processContext, info.meta.InternalEnvVariables
 	pm.mu.RUnlock()
 
-	updated := processcontext.Resolve(address, pr.PID(), pr.GetRemoteMemory(), old, envVars)
+	updated := processcontext.Resolve(address, pid, pr.GetRemoteMemory(), old, envVars)
 
 	pm.mu.Lock()
 	info.processContext = updated
