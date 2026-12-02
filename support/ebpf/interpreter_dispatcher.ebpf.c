@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains the code and map definitions that are shared between
 // the tracers, as well as a dispatcher program that can be attached to a
 // perf event and will call the appropriate tracer for a given process

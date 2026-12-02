@@ -176,8 +176,12 @@ repo](https://github.com/open-telemetry/community/blob/main/guides/contributor/m
 This project is licensed under the Apache License 2.0 (Apache-2.0).
 [Apache License 2.0](LICENSE)
 
-The eBPF source code is licensed under the GPL 2.0 license.
-[GPL 2.0](support/ebpf/LICENSE)
+The eBPF source code in `support/ebpf` is dual licensed under either the
+GPL 2.0 license or the Apache License 2.0, at your option.
+[GPL 2.0](support/ebpf/LICENSE), [Apache License 2.0](LICENSE)
+
+The compiled eBPF programs declare the `GPL` license to the kernel, which is
+required for using GPL-only BPF helpers.
 
 ## Licenses of dependencies
 

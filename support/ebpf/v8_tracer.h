@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains definitions for the V8 tracer
 
 // V8 constants for the tags. Hard coded to optimize code size and speed.

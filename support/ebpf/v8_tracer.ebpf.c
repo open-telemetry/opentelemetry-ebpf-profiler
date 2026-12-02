@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains the code and map definitions for the V8 tracer
 //
 // Core unwinding of frames is simple, as all the generated code uses frame pointers,

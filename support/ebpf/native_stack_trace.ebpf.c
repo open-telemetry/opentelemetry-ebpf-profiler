@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 #include "bpfdefs.h"
 #include "frametypes.h"
 #include "tracemgmt.h"
