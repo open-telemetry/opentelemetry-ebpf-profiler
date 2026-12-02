@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"unsafe"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 
 	"github.com/elastic/go-freelru"
@@ -49,6 +50,9 @@ func phpVersion(major, minor, release uint32) uint32 {
 }
 
 type phpData struct {
+	// fileID keys the interpreter_offsets entry owned by this data.
+	fileID host.FileID
+
 	version uint32
 
 	// egAddr is the `executor_globals` symbol value which is needed by the eBPF
@@ -142,7 +146,10 @@ func (d *phpData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf
 	return instance, nil
 }
 
-func (d *phpData) Unload(_ interpreter.EbpfHandler) {
+func (d *phpData) Unload(ebpf interpreter.EbpfHandler) {
+	if err := ebpf.DeleteInterpreterOffsets(d.fileID); err != nil {
+		log.Warnf("Failed to unload PHP interpreter offsets: %v", err)
+	}
 }
 
 func versionExtract(rodata string) (uint32, error) {
@@ -319,6 +326,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		}
 	}
 	pid := &phpData{
+		fileID:  info.FileID(),
 		version: version,
 		egAddr:  libpf.Address(egAddr),
 		rtAddr:  libpf.Address(rtAddr),

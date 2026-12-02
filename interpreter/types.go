@@ -94,6 +94,9 @@ type EbpfHandler interface {
 	UpdateInterpreterOffsets(ebpfProgIndex uint16, fileID host.FileID,
 		offsetRanges []util.Range) error
 
+	// DeleteInterpreterOffsets removes the entry of fileID from the eBPF map interpreter_offsets.
+	DeleteInterpreterOffsets(fileID host.FileID) error
+
 	// UpdateProcData adds the given interpreter data to the named eBPF map.
 	UpdateProcData(typ libpf.InterpreterType, pid libpf.PID, data unsafe.Pointer) error
 

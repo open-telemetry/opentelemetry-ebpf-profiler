@@ -53,6 +53,11 @@ func (emc *ebpfMapsCoredump) UpdateInterpreterOffsets(ebpfProgIndex uint16,
 	return nil
 }
 
+func (emc *ebpfMapsCoredump) DeleteInterpreterOffsets(fileID host.FileID) error {
+	emc.ctx.delMap(unsafe.Pointer(&C.interpreter_offsets), C.u64(fileID))
+	return nil
+}
+
 func (emc *ebpfMapsCoredump) UpdateProcData(t libpf.InterpreterType, pid libpf.PID,
 	ptr unsafe.Pointer) error {
 	switch t {
