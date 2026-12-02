@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"time"
+	"unsafe"
 
 	lru "github.com/elastic/go-freelru"
 
@@ -34,6 +35,10 @@ const (
 	deferredFileIDSize = 8192
 	// TTL of entries in the deferredFileIDs LRU cache.
 	deferredFileIDTimeout = 90 * time.Second
+
+	// stackDeltaPairSize is the element size of the per-executable stack delta inner
+	// arrays. Each element is a StackDeltaPair (two packed StackDeltas, 8 bytes).
+	stackDeltaPairSize = unsafe.Sizeof(support.StackDeltaPair{})
 )
 
 // ErrDeferredFileID indicates that handling of stack deltas for a file ID failed
@@ -271,7 +276,16 @@ func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 	state := mgr.state.RLock()
 	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
 	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
-	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(state.stackDeltaInnerBytes)
+	// Each per-executable stack delta inner map is an array of 2^mapID StackDeltaPair
+	// elements. Array maps are fully allocated on creation, so this is the payload size.
+	var innerBytes uint64
+	for _, info := range state.executables {
+		if info.mapID == 0 {
+			continue // no stack delta data was inserted for this executable
+		}
+		innerBytes += uint64(stackDeltaPairSize) << info.mapID
+	}
+	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(innerBytes)
 	mgr.state.RUnlock(&state)
 
 	deltaProviderStatistics := mgr.sdp.GetAndResetStatistics()
@@ -302,29 +316,6 @@ type executableInfoManagerState struct {
 	// BPF map. This serves for de-duplication purposes. Elements are never removed. Entries are
 	// synchronized with the unwind_info_array eBPF map.
 	unwindInfoIndex map[sdtypes.UnwindInfo]uint16
-
-	// stackDeltaInnerBytes is the memory of the per-executable stack delta inner
-	// arrays, summed over all loaded executables.
-	stackDeltaInnerBytes uint64
-}
-
-// stackDeltaInnerMapBytes returns the payload size of one per-executable stack
-// delta inner map. The inner map is a BPF_MAP_TYPE_ARRAY with 2^mapID entries of
-// StackDelta; array maps are fully allocated when created, so this is exact for the
-// payload. The kernel object overhead is not included.
-func stackDeltaInnerMapBytes(mapID uint16) uint64 {
-	return uint64(support.Sizeof_StackDelta) << mapID
-}
-
-// addStackDeltaInnerBytes accounts for a newly created inner map of the given bucket.
-func (state *executableInfoManagerState) addStackDeltaInnerBytes(mapID uint16) {
-	state.stackDeltaInnerBytes += stackDeltaInnerMapBytes(mapID)
-}
-
-// subStackDeltaInnerBytes accounts for a destroyed inner map. It clamps at zero so a
-// mismatched unload can never underflow the counter.
-func (state *executableInfoManagerState) subStackDeltaInnerBytes(mapID uint16) {
-	state.stackDeltaInnerBytes -= min(state.stackDeltaInnerBytes, stackDeltaInnerMapBytes(mapID))
 }
 
 // detectAndLoadInterpData attempts to detect the given executable as an interpreter. If detection
@@ -525,7 +516,6 @@ func (state *executableInfoManagerState) loadDeltas(
 			fmt.Errorf("failed UpdateExeIDToStackDeltas for FileID %x: %v", fileID, err)
 	}
 
-	state.addStackDeltaInnerBytes(mapID)
 	return mapID, nil
 }
 
@@ -582,8 +572,6 @@ func (state *executableInfoManagerState) unloadDeltas(fileID host.FileID, mapID 
 		// Nothing to do: no data was inserted in the first place.
 		return nil
 	}
-
-	state.subStackDeltaInnerBytes(mapID)
 
 	// DeleteExeIDToStackDeltas removes first the stack delta meta entry that
 	// references the stack delta data, and then the stack delta data itself.
