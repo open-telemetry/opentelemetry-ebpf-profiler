@@ -199,7 +199,7 @@ func (t *Tracer) startTraceEventMonitor(ctx context.Context) (func() []metrics.M
 			//
 			// The 100us trim covers records that get their ktime at trace start
 			// but are committed to the ring buffer only after unwinding:
-			// such a record can be older than the snapshot/ instant yet missing
+			// such a record can be older than the snapshot/instant yet missing
 			// from ckptBytes. That is the order of magnitude of unwinding plus
 			// possible higher-priority interrupts.
 			if !ckptPending {
