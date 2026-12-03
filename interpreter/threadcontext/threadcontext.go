@@ -47,8 +47,8 @@ var (
 	exportConflict atomic.Int64
 
 	attachedMu sync.Mutex
-	// attached is the ELF whose export thread_context_procs holds for a PID.
-	attached = map[libpf.PID]*threadcontextData{}
+	// attached is the Instance whose export thread_context_procs holds for a PID.
+	attached = map[libpf.PID]*Instance{}
 )
 
 // GetAndResetMetrics returns the thread context counters and resets them to zero.
@@ -153,31 +153,34 @@ func (d *threadcontextData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	if err != nil {
 		return nil, fmt.Errorf("failed to locate %s: %w", d.export.name, err)
 	}
-
-	procInfo := support.ThreadContextProcInfo{Tls: tlsInfo, Schema: d.export.schema}
-	if err = ebpf.UpdateProcData(libpf.ThreadContext, pid, unsafe.Pointer(&procInfo)); err != nil {
+	i, err := d.attach(ebpf, pid, tlsInfo, pendingTLS)
+	if err != nil {
 		return nil, err
 	}
-	d.trackAttach(pid)
-
-	log.Debugf("PID %d: thread context TLS %+v, pending %v", pid, tlsInfo, pendingTLS)
-
-	return &Instance{pendingTLS: pendingTLS, schema: d.export.schema}, nil
+	return i, nil
 }
 
-// trackAttach records d as the owner of the PID entry and reports a replaced owner.
-func (d *threadcontextData) trackAttach(pid libpf.PID) {
-	attachedMu.Lock()
-	prev := attached[pid]
-	attached[pid] = d
-	attachedMu.Unlock()
+// attach publishes the located thread-local for pid and takes its entry over.
+func (d *threadcontextData) attach(ebpf interpreter.EbpfHandler, pid libpf.PID,
+	tlsInfo support.TLSVarInfo, pendingTLS *tls.VarLocation,
+) (*Instance, error) {
+	i := &Instance{data: d, pendingTLS: pendingTLS}
 
+	attachedMu.Lock()
+	defer attachedMu.Unlock()
+	if err := i.update(ebpf, pid, tlsInfo); err != nil {
+		return nil, err
+	}
 	// The eBPF map holds one entry per PID, so the last ELF attached wins.
-	if prev != nil && prev != d {
+	if prev := attached[pid]; prev != nil {
 		exportConflict.Add(1)
 		log.Warnf("PID %d: thread context %s in %s replaces %s in %s",
-			pid, d.export.name, d.fileName, prev.export.name, prev.fileName)
+			pid, d.export.name, d.fileName, prev.data.export.name, prev.data.fileName)
 	}
+	attached[pid] = i
+
+	log.Debugf("PID %d: thread context TLS %+v, pending %v", pid, tlsInfo, pendingTLS)
+	return i, nil
 }
 
 func (d *threadcontextData) Unload(_ interpreter.EbpfHandler) {}
@@ -185,10 +188,9 @@ func (d *threadcontextData) Unload(_ interpreter.EbpfHandler) {}
 type Instance struct {
 	interpreter.InstanceStubs
 
+	data *threadcontextData
 	// pendingTLS is non-nil while the DTV layout is awaited.
 	pendingTLS *tls.VarLocation
-	// schema is the THREAD_CTX_SCHEMA_* value of the located thread-local.
-	schema uint8
 }
 
 var _ interpreter.Instance = &Instance{}
@@ -209,8 +211,15 @@ func (i *Instance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	if err != nil {
 		return err
 	}
-	procInfo := support.ThreadContextProcInfo{Tls: tlsInfo, Schema: i.schema}
-	if err = ebpf.UpdateProcData(libpf.ThreadContext, pid, unsafe.Pointer(&procInfo)); err != nil {
+
+	attachedMu.Lock()
+	defer attachedMu.Unlock()
+	// Another ELF took the entry over, which this location must not overwrite.
+	if attached[pid] != i {
+		i.pendingTLS = nil
+		return nil
+	}
+	if err = i.update(ebpf, pid, tlsInfo); err != nil {
 		return err
 	}
 	i.pendingTLS = nil
@@ -218,9 +227,21 @@ func (i *Instance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	return nil
 }
 
+// update writes the thread_context_procs entry for pid.
+func (i *Instance) update(ebpf interpreter.EbpfHandler, pid libpf.PID,
+	tlsInfo support.TLSVarInfo,
+) error {
+	procInfo := support.ThreadContextProcInfo{Tls: tlsInfo, Schema: i.data.export.schema}
+	return ebpf.UpdateProcData(libpf.ThreadContext, pid, unsafe.Pointer(&procInfo))
+}
+
 func (i *Instance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
 	attachedMu.Lock()
+	defer attachedMu.Unlock()
+	// The entry belongs to the ELF that took it over.
+	if attached[pid] != i {
+		return nil
+	}
 	delete(attached, pid)
-	attachedMu.Unlock()
 	return ebpf.DeleteProcData(libpf.ThreadContext, pid)
 }
