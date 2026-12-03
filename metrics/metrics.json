@@ -2309,5 +2309,13 @@
     "name": "ExeIDToStackDeltaMetaDelete",
     "field": "agent.errors.exe_id_to_stackdelta_meta_delete",
     "id": 315
+  },
+  {
+    "description": "Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included",
+    "type": "gauge",
+    "name": "StackDeltaInnerBytes",
+    "field": "agent.stack_delta_inner_bytes",
+    "unit": "By",
+    "id": 316
   }
 ]

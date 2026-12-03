@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/kallsyms"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/pacmask"
+	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/rlimit"
 	"go.opentelemetry.io/ebpf-profiler/support"
@@ -339,7 +341,24 @@ func executeSystemAnalysisBpfCode(progSpec *cebpf.ProgramSpec, maps map[string]*
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to configure tracepoint: %v", err)
 	}
+	// The tracepoint services the request on entry of the next syscall of this
+	// pinned thread, which is the lookup below.
 	err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
+	if err == nil && data.Tid != 0 {
+		// We've seen occasional CI failures where this is missed: the
+		// multi-vCPU QEMU TCG emulation can be late in propagating the
+		// freshly patched tracepoint to the requesting vCPU, so back-to-back
+		// syscalls all execute inside the stale window. Retry the lookups for
+		// a bounded wall-clock time so at least one attempt runs after the
+		// propagation has landed.
+		start := time.Now()
+		for ; time.Since(start) < 250*time.Millisecond; time.Sleep(5 * time.Millisecond) {
+			if err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data)); err != nil || data.Tid == 0 {
+				break
+			}
+		}
+		log.Infof("System analysis needed retries, waited %v", time.Since(start))
+	}
 	_ = progLink.Close()
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get analysis data: %v", err)
@@ -699,7 +718,7 @@ func stripProgramExtInfos(insns asm.Instructions) {
 
 // loadRodataVars initializes RODATA variables for the eBPF programs.
 func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Config,
-	major, minor uint32, origins *originRegistry, out *SysConfigVars,
+	major, minor uint32, origins *pm.OriginRegistry, out *SysConfigVars,
 ) error {
 	if cfg.FilterMinProcessAge < 0 {
 		return fmt.Errorf("filter minimum process age must be non-negative: %s", cfg.FilterMinProcessAge)
@@ -854,8 +873,8 @@ func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Conf
 // setOriginIDs assigns an origin ID to every kind of sample the tracer's
 // eBPF programs can produce and writes each ID into the corresponding
 // RODATA variable.
-func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *originRegistry) error {
-	sampling, err := origins.Register(&OriginEntry{
+func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *pm.OriginRegistry) error {
+	sampling, err := origins.Register(&pm.OriginEntry{
 		Meta: &samples.TypeMetadata{
 			SampleTypes: []samples.SampleType{{
 				Type: "samples",
@@ -868,6 +887,7 @@ func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *originRegist
 			}},
 			AppendValues: samples.AppendFirstContextValue,
 		},
+		Hooks: cfg.SamplingTraceHooks,
 	})
 	if err != nil {
 		return err
