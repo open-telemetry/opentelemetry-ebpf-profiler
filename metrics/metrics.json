@@ -2340,7 +2340,7 @@
     "id": 319
   },
   {
-    "description": "Number of thread context attaches replacing a different export in the same process",
+    "description": "Number of thread context attaches replacing the export of another ELF file in the same process, whether or not of the same name",
     "type": "counter",
     "name": "ThreadContextExportConflict",
     "field": "agent.threadctx.errors.export_conflict",

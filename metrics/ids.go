@@ -719,7 +719,7 @@ const (
 	// Number of ELF files rejected for defining more than one thread context export
 	IDThreadContextExportAmbiguous = 319
 
-	// Number of thread context attaches replacing a different export in the same process
+	// Number of thread context attaches replacing the export of another ELF file in the same process, whether or not of the same name
 	IDThreadContextExportConflict = 320
 
 	// max number of ID values, keep this as *last entry*
