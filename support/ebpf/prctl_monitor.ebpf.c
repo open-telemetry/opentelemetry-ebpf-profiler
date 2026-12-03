@@ -110,7 +110,7 @@ int tracepoint__sys_exit_prctl(void *ctx)
   }
 
   // OTEP 4719 fixes the address once published, so a pending refresh never goes stale.
-  if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_PRIORITY, value)) {
+  if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_DEFAULT, value)) {
     increment_metric(metricID_NumSyncsFromPrctl);
   }
 

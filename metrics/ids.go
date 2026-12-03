@@ -665,7 +665,7 @@ const (
 	// Number of process context refresh notifications from the prctl monitor
 	IDNumSyncsFromPrctl = 301
 
-	// Number of priority PID events deferred (recorded but not signalled) due to rate limiting
+	// Number of context refreshes deferred (recorded but not signalled) due to rate limiting
 	IDNumPriorityEventDeferred = 302
 
 	// Number of attempted Go asmcgocall stack-switch unwinds

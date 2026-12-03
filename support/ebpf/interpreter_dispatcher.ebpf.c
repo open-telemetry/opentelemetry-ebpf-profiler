@@ -63,7 +63,8 @@ struct report_events_t {
 // reported_pids is a map that holds PIDs recently reported to user space.
 //
 // We use this map to avoid sending multiple notifications for the same PID to user space.
-// As key, we use the PID and value is a rate limit token (see pid_event_ratelimit()).
+// As key, we use the PID for full synchronizations, or pid | REPORTED_PID_REFRESH_FLAG
+// for context refreshes, and value is a rate limit token (see pid_event_ratelimit()).
 // When sizing this map, we are thinking about the maximum number of unique PIDs that could
 // be stored, without immediately being removed, that we would like to support. PIDs are
 // either left to expire from the LRU or updated based on the rate limit token. Note that
