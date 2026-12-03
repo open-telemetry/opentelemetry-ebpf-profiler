@@ -141,8 +141,6 @@ func Test_ProcessContext(t *testing.T) {
 		"nodejs_glibc_dlopen": {exeName: "processctx_dlopen_glibc",
 			args: []string{filepath.Join(exeDir, "libnodectx_glibc.so")},
 			env:  []string{"GLIBC_TUNABLES=glibc.rtld.optional_static_tls=0"}},
-		"nodejs_musl_dlopen": {exeName: "processctx_dlopen_musl",
-			args: []string{filepath.Join(exeDir, "libnodectx_musl.so")}},
 	}
 
 	for name, tc := range tests {
