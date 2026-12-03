@@ -192,11 +192,15 @@ static EBPF_INLINE int walk_php_stack(PerCPURecord *record, PHPProcInfo *phpinfo
   }
 
   if (!execute_data) {
-  err:
     unwinder_mark_done(record, PROG_UNWIND_PHP);
   }
   record->phpUnwindState.zend_execute_data = execute_data;
   return unwinder;
+
+err:
+  unwinder_mark_done(record, PROG_UNWIND_PHP);
+  record->phpUnwindState.zend_execute_data = NULL;
+  return get_next_unwinder_after_interpreter();
 }
 
 // unwind_php is the tail call destination for PROG_UNWIND_PHP.
