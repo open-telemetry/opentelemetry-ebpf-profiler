@@ -234,6 +234,11 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
     DEBUG_PRINT("Thread context unpublished: no record");
     return;
   }
+  // OTEP #4947 requires the record to be 2-byte aligned.
+  if ((u64)thread_context_buf_ptr & 1) {
+    DEBUG_PRINT("Thread context buffer misaligned, skipping");
+    return;
+  }
 
   // Per OTEP #4947 only the owning thread writes the buffer, and that is the
   // thread we interrupted, so no write races these reads. valid flags a write
