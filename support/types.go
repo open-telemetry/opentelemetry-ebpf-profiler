@@ -395,6 +395,7 @@ const (
 	Sizeof_TraceHeader   = 0x50
 	Sizeof_TraceWithData = 0x50 + 0x6280
 	Sizeof_GolangLabel   = 0x40
+	Sizeof_NodeThreadCtx = 0x20
 
 	sizeof_PHPProcInfo           = 0x18
 	sizeof_RubyProcInfo          = 0x40

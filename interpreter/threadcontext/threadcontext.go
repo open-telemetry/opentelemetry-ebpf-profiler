@@ -37,7 +37,7 @@ var tlsExports = [...]tlsExport{
 	// OTEP 4947 pointer to the thread context record.
 	{name: "otel_thread_ctx_v1", size: 8, schema: support.ThreadCtxSchemaTLSDesc},
 	// Node.js discovery struct, per design-docs/01861-nodejs-thread-context.
-	{name: "otel_thread_ctx_nodejs_v1", size: 32, schema: support.ThreadCtxSchemaNodeJS},
+	{name: "otel_thread_ctx_nodejs_v1", size: support.Sizeof_NodeThreadCtx, schema: support.ThreadCtxSchemaNodeJS},
 }
 
 var (

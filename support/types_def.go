@@ -166,6 +166,7 @@ const (
 	Sizeof_TraceHeader   = C.sizeof_Trace
 	Sizeof_TraceWithData = C.sizeof_Trace + C.sizeof_TraceData
 	Sizeof_GolangLabel   = C.sizeof_GolangLabel
+	Sizeof_NodeThreadCtx = C.sizeof_NodeThreadCtx
 
 	sizeof_PHPProcInfo           = C.sizeof_PHPProcInfo
 	sizeof_RubyProcInfo          = C.sizeof_RubyProcInfo
