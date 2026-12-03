@@ -103,6 +103,7 @@ func loader(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interprete
 	if found == nil {
 		return nil, nil
 	}
+	found.fileName = info.FileName()
 	log.Debugf("%s: %s is %v", info.FileName(), found.export.name, found.tlsVar)
 	return found, nil
 }
@@ -133,8 +134,9 @@ func loadExport(ef *pfelf.File, export tlsExport) (*threadcontextData, error) {
 }
 
 type threadcontextData struct {
-	tlsVar tls.Var
-	export tlsExport
+	fileName string
+	tlsVar   tls.Var
+	export   tlsExport
 }
 
 var _ interpreter.Data = &threadcontextData{}
@@ -173,8 +175,8 @@ func (d *threadcontextData) trackAttach(pid libpf.PID) {
 	// The eBPF map holds one entry per PID, so the last ELF attached wins.
 	if prev != nil && prev != d {
 		exportConflict.Add(1)
-		log.Warnf("PID %d: thread context %s replaces %s from another ELF",
-			pid, d.export.name, prev.export.name)
+		log.Warnf("PID %d: thread context %s in %s replaces %s in %s",
+			pid, d.export.name, d.fileName, prev.export.name, prev.fileName)
 	}
 }
 
