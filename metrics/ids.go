@@ -713,7 +713,7 @@ const (
 	// Number of failures to read V8 heap objects on the Node.js thread context walk
 	IDUnwindThreadContextNodeErrRead = 317
 
-	// Number of Node.js thread context walks stopped at an inconsistent V8 object
+	// Number of Node.js thread context walks stopped at an inconsistent V8 object. A low rate is expected from races with V8 updating or moving the objects. A sustained rate indicates a V8 layout mismatch
 	IDUnwindThreadContextNodeErrInvalid = 318
 
 	// Number of ELF files rejected for defining more than one thread context export

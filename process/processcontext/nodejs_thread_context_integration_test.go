@@ -402,34 +402,15 @@ func TestNodeThreadContextRecord(t *testing.T) {
 			want:   none,
 		},
 
-		// A rehash clobbers bucket heads with indexes of deleted entries:
-		// the lookup misses rather than fails.
-		"bucket head not a Smi": {
-			// Read as a Smi, it would lead straight to the published entry.
-			mutate: func(img *nodeImage) { img.table[tableHeads] = notSmi(0) },
-			want:   none,
-		},
-		"bucket head past the used entries": {
-			mutate: func(img *nodeImage) { img.setHead(nodeHash, 2) },
-			want:   none,
-		},
-		"chain link past the used entries": {
+		// A rehash clobbers bucket heads with indexes of deleted entries. The
+		// lookup misses rather than fails.
+		"bucket head clobbered by a rehash": {
+			// The head holds a deleted entry of another bucket, decoys
+			// standing in for its holes.
 			mutate: func(img *nodeImage) {
-				img.setEntry(1, img.decoy(), img.undefinedAddr, 3)
-			},
-			want: none,
-		},
-		"chain link not a Smi": {
-			mutate: func(img *nodeImage) {
-				// Read as a Smi, it would lead on to the published entry.
-				img.table[img.entryIndex(1)+2] = notSmi(0)
-			},
-			want: none,
-		},
-		"cyclic chain": {
-			mutate: func(img *nodeImage) {
-				img.setEntry(0, img.decoy(), img.undefinedAddr, 1)
-				img.setEntry(1, img.decoy(), img.undefinedAddr, 0)
+				img.table[tableElements] = smi(1)
+				img.table[tableDeleted] = smi(1)
+				img.setEntry(1, img.decoy(), img.decoy(), -1)
 			},
 			want: none,
 		},
@@ -535,6 +516,40 @@ func TestNodeThreadContextRecord(t *testing.T) {
 			mutate: func(img *nodeImage) {
 				img.table[tableElements] = smi(3)
 				img.table[tableDeleted] = smi(2)
+			},
+			want: invalid,
+		},
+		"bucket head not a Smi": {
+			// Read as a Smi, it would lead straight to the published entry.
+			mutate: func(img *nodeImage) { img.table[tableHeads] = notSmi(0) },
+			want:   invalid,
+		},
+		"bucket head past the used entries": {
+			mutate: func(img *nodeImage) { img.setHead(nodeHash, 2) },
+			want:   invalid,
+		},
+		"bucket head below the chain end": {
+			mutate: func(img *nodeImage) { img.setHead(nodeHash, -2) },
+			want:   invalid,
+		},
+		"chain link past the used entries": {
+			mutate: func(img *nodeImage) {
+				img.setEntry(1, img.decoy(), img.undefinedAddr, 3)
+			},
+			want: invalid,
+		},
+		"chain link not a Smi": {
+			mutate: func(img *nodeImage) {
+				// Read as a Smi, it would lead on to the published entry.
+				img.table[img.entryIndex(1)+2] = notSmi(0)
+			},
+			want: invalid,
+		},
+		"cyclic chain": {
+			// Runs into NODE_TC_MAX_CHAIN.
+			mutate: func(img *nodeImage) {
+				img.setEntry(0, img.decoy(), img.undefinedAddr, 1)
+				img.setEntry(1, img.decoy(), img.undefinedAddr, 0)
 			},
 			want: invalid,
 		},

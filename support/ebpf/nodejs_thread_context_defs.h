@@ -20,6 +20,8 @@
 #define NODE_TC_HASH_ENTRY_SIZE    3
 // NODE_TC_HASH_LOAD_FACTOR defines the entries per bucket V8 allocates.
 #define NODE_TC_HASH_LOAD_FACTOR   2
+// NODE_TC_HASH_NOT_FOUND defines the chain index that ends a bucket chain.
+#define NODE_TC_HASH_NOT_FOUND     -1
 // NODE_TC_MAX_CHAIN defines the bucket chain length walked before giving up.
 #define NODE_TC_MAX_CHAIN          16
 

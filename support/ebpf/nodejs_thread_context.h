@@ -105,13 +105,23 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
     goto read_err;
   }
 
+  // V8 links each chain through Smi indexes ending at NODE_TC_HASH_NOT_FOUND.
   // Entries fill in insertion order, so any index at or past used is garbage.
-  s64 entry  = node_tc_is_smi(head) ? node_tc_smi(head) : -1;
+  u64 link   = head;
   u64 value  = 0;
   bool found = false;
+  bool ended = false;
   for (u32 i = 0; i < NODE_TC_MAX_CHAIN; i++) {
-    if (entry < 0 || entry >= used) {
+    if (!node_tc_is_smi(link)) {
+      goto invalid;
+    }
+    s64 entry = node_tc_smi(link);
+    if (entry == NODE_TC_HASH_NOT_FOUND) {
+      ended = true;
       break;
+    }
+    if (entry < 0 || entry >= used) {
+      goto invalid;
     }
     u64 slot[NODE_TC_HASH_ENTRY_SIZE];
     u64 off = (u64)(NODE_TC_HASH_COUNTS + buckets + entry * NODE_TC_HASH_ENTRY_SIZE);
@@ -123,10 +133,18 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
       found = true;
       break;
     }
-    entry = node_tc_is_smi(slot[2]) ? node_tc_smi(slot[2]) : -1;
+    link = slot[2];
   }
-  // Absent from this frame, or explicitly detached.
-  if (!found || value == ctx.undefined_addr) {
+  // Absent from this frame.
+  if (ended) {
+    return NULL;
+  }
+  // A chain this long is almost certainly a cycle.
+  if (!found) {
+    goto invalid;
+  }
+  // Explicitly detached.
+  if (value == ctx.undefined_addr) {
     return NULL;
   }
   if (!node_tc_is_heap_object(value)) {
