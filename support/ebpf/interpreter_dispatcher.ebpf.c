@@ -246,8 +246,10 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
     return;
   }
 
-  if (!thread_context_buf.valid) {
-    DEBUG_PRINT("Thread context buffer mid-update, skipping");
+  // OTEP #4947 reserves every value but 1. Rejecting them also guards the
+  // Node.js walk against reporting IDs from memory it mis-stepped into.
+  if (thread_context_buf.valid != 1) {
+    DEBUG_PRINT("Thread context buffer invalid, skipping");
     return;
   }
 

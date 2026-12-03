@@ -623,7 +623,7 @@ typedef struct __attribute__((packed)) SpanTraceInfo {
 typedef struct __attribute__((packed)) ThreadContextBuf {
   TraceID trace_id;
   SpanID span_id;
-  // 0 while the writer is mid-update.
+  // 1 when the record is complete. Any other value is invalid.
   u8 valid;
   u8 _reserved;
   // Payload length in bytes.
