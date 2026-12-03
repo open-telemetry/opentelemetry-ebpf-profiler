@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 
 	"github.com/elastic/go-freelru"
@@ -125,6 +126,9 @@ var (
 
 //nolint:lll
 type rubyData struct {
+	// fileID keys the interpreter_offsets entry owned by this data.
+	fileID host.FileID
+
 	// currentCtxPtr is the `ruby_current_execution_context_ptr` symbol value which is needed by the
 	// eBPF program to build ruby backtraces.
 	currentCtxPtr libpf.Address
@@ -374,7 +378,10 @@ func (r *rubyData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libp
 	}, nil
 }
 
-func (r *rubyData) Unload(_ interpreter.EbpfHandler) {
+func (r *rubyData) Unload(ebpf interpreter.EbpfHandler) {
+	if err := ebpf.DeleteInterpreterOffsets(r.fileID); err != nil {
+		log.Warnf("Failed to unload Ruby interpreter offsets: %v", err)
+	}
 }
 
 // rubyIseq stores information extracted from a iseq_constant_body struct.
@@ -1590,6 +1597,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 		tlsEC, currentCtxPtr, interpRanges, globalSymbols)
 
 	rid := &rubyData{
+		fileID:            info.FileID(),
 		version:           version,
 		tlsEC:             tlsEC,
 		currentCtxPtr:     libpf.Address(currentCtxPtr),

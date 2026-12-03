@@ -128,7 +128,7 @@ struct interpreter_offsets_t {
   __uint(type, BPF_MAP_TYPE_HASH);
   __type(key, u64);
   __type(value, OffsetRange);
-  __uint(max_entries, 32);
+  __uint(max_entries, 256);
 } interpreter_offsets SEC(".maps");
 
 // Maps fileID to the location of the stack delta data of the executable in the
