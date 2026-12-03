@@ -6,7 +6,6 @@ package main
 import (
 	"fmt"
 	"math/bits"
-	"sort"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/host"
@@ -261,25 +260,25 @@ func (emc *ebpfMapsCoredump) SupportsLPMTrieBatchOperations() bool {
 	return false
 }
 
-func (ec *ebpfContext) leftoverPIDState(pid libpf.PID) []string {
-	var out []string
+func (ec *ebpfContext) checkPIDEntriesRemoved() error {
+	n := len(ec.pidToPageMapping)
 	for key, value := range ec.pidToPageMapping {
-		if libpf.PID(bits.ReverseBytes32(uint32(key.pid))) != pid {
-			continue
-		}
 		info := (*C.PIDPageMappingInfo)(value)
 		bias, prog := support.DecodeBiasAndUnwindProgram(uint64(info.bias_and_unwind_program))
-		out = append(out, fmt.Sprintf(
-			"pid_page_to_mapping_info: page=0x%x/%d prog=%d(%s) file_id=0x%x bias=0x%x",
+		log.Infof("pid_page_to_mapping_info entry left: page=0x%x/%d prog=%d(%s) "+
+			"file_id=0x%x bias=0x%x",
 			bits.ReverseBytes64(uint64(key.page)),
 			uint32(key.prefixLen)-support.BitWidthPID,
-			prog, support.ProgName(prog), uint64(info.file_id), bias))
+			prog, support.ProgName(prog), uint64(info.file_id), bias)
 	}
 	for _, m := range procDataMaps {
-		if _, ok := ec.maps[m.ptr][C.u32(pid)]; ok {
-			out = append(out, m.name+": entry present")
+		for key := range ec.maps[m.ptr] {
+			log.Infof("%s entry left for PID %v", m.name, key)
 		}
+		n += len(ec.maps[m.ptr])
 	}
-	sort.Strings(out)
-	return out
+	if n > 0 {
+		return fmt.Errorf("%d per-PID eBPF map entries left after process exit", n)
+	}
+	return nil
 }

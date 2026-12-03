@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -236,9 +235,8 @@ func ExtractTraces(pr process.Process, debug bool,
 	if n := ebpfCtx.leftoverInterpreterOffsets(); n > 0 {
 		return nil, fmt.Errorf("%d interpreter_offsets entries left after process exit", n)
 	}
-	if leftovers := ebpfCtx.leftoverPIDState(pid); len(leftovers) > 0 {
-		return nil, fmt.Errorf("per-PID eBPF map entries not cleaned up after process exit:\n%s",
-			strings.Join(leftovers, "\n"))
+	if err := ebpfCtx.checkPIDEntriesRemoved(); err != nil {
+		return nil, err
 	}
 
 	return info, nil

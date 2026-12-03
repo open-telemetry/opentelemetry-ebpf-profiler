@@ -280,19 +280,21 @@ func (i *dotnetInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) err
 	i.mu.Lock()
 	defer i.mu.Unlock()
 
-	var err error
+	failed := 0
 	for addr, rs := range i.ranges {
 		for _, prefix := range rs.prefixes {
-			if err2 := ebpf.DeletePidInterpreterMapping(pid, prefix); err2 != nil &&
-				!errors.Is(err2, cebpf.ErrKeyNotExist) {
-				err = errors.Join(err, fmt.Errorf("failed to remove page 0x%x/%d: %w",
-					prefix.Key, prefix.Length, err2))
+			if err := ebpf.DeletePidInterpreterMapping(pid, prefix); err != nil &&
+				!errors.Is(err, cebpf.ErrKeyNotExist) {
+				log.Debugf("Failed to remove page 0x%x/%d for PID %d: %v",
+					prefix.Key, prefix.Length, pid, err)
+				failed++
 			}
 		}
 		delete(i.ranges, addr)
 	}
-	if err != nil {
-		return fmt.Errorf("failed to detach dotnetInstance from PID %d: %w", pid, err)
+	if failed > 0 {
+		return fmt.Errorf("failed to remove %d pages of dotnetInstance from PID %d",
+			failed, pid)
 	}
 	return nil
 }
