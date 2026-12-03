@@ -105,8 +105,7 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
     goto read_err;
   }
 
-  // Entries fill in insertion order, so any index at or past used is a
-  // terminator or garbage.
+  // Entries fill in insertion order, so any index at or past used is garbage.
   s64 entry  = node_tc_is_smi(head) ? node_tc_smi(head) : -1;
   u64 value  = 0;
   bool found = false;
