@@ -707,18 +707,21 @@ const (
 	// Number of times deleting an element from exeIDToStackDeltaMeta failed
 	IDExeIDToStackDeltaMetaDelete = 315
 
+	// Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included
+	IDStackDeltaInnerBytes = 316
+
 	// Number of failures to read V8 heap objects on the Node.js thread context walk
-	IDUnwindThreadContextNodeErrRead = 316
+	IDUnwindThreadContextNodeErrRead = 317
 
 	// Number of Node.js thread context walks stopped at an inconsistent V8 object
-	IDUnwindThreadContextNodeErrInvalid = 317
+	IDUnwindThreadContextNodeErrInvalid = 318
 
 	// Number of ELF files rejected for defining more than one thread context export
-	IDThreadContextExportAmbiguous = 318
+	IDThreadContextExportAmbiguous = 319
 
 	// Number of thread context attaches replacing a different export in the same process
-	IDThreadContextExportConflict = 319
+	IDThreadContextExportConflict = 320
 
 	// max number of ID values, keep this as *last entry*
-	IDMax = 320
+	IDMax = 321
 )

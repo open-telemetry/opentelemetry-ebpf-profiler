@@ -2311,31 +2311,39 @@
     "id": 315
   },
   {
+    "description": "Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included",
+    "type": "gauge",
+    "name": "StackDeltaInnerBytes",
+    "field": "agent.stack_delta_inner_bytes",
+    "unit": "By",
+    "id": 316
+  },
+  {
     "description": "Number of failures to read V8 heap objects on the Node.js thread context walk",
     "type": "counter",
     "name": "UnwindThreadContextNodeErrRead",
     "field": "bpf.threadctx.nodejs.errors.read",
-    "id": 316
+    "id": 317
   },
   {
     "description": "Number of Node.js thread context walks stopped at an inconsistent V8 object",
     "type": "counter",
     "name": "UnwindThreadContextNodeErrInvalid",
     "field": "bpf.threadctx.nodejs.errors.invalid",
-    "id": 317
+    "id": 318
   },
   {
     "description": "Number of ELF files rejected for defining more than one thread context export",
     "type": "counter",
     "name": "ThreadContextExportAmbiguous",
     "field": "agent.threadctx.errors.export_ambiguous",
-    "id": 318
+    "id": 319
   },
   {
     "description": "Number of thread context attaches replacing a different export in the same process",
     "type": "counter",
     "name": "ThreadContextExportConflict",
     "field": "agent.threadctx.errors.export_conflict",
-    "id": 319
+    "id": 320
   }
 ]

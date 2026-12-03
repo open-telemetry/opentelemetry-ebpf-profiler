@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/host"
+	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
@@ -51,6 +52,21 @@ func (emc *ebpfMapsCoredump) UpdateInterpreterOffsets(ebpfProgIndex uint16,
 	}
 	emc.ctx.addMap(unsafe.Pointer(&C.interpreter_offsets), C.u64(key), pfunsafe.FromPointer(&value))
 	return nil
+}
+
+func (emc *ebpfMapsCoredump) DeleteInterpreterOffsets(fileID host.FileID) error {
+	emc.ctx.delMap(unsafe.Pointer(&C.interpreter_offsets), C.u64(fileID))
+	return nil
+}
+
+// leftoverInterpreterOffsets logs the entries left in interpreter_offsets and
+// returns their count.
+func (ec *ebpfContext) leftoverInterpreterOffsets() int {
+	entries := ec.maps[unsafe.Pointer(&C.interpreter_offsets)]
+	for key := range entries {
+		log.Infof("interpreter_offsets entry left for file ID 0x%x", key)
+	}
+	return len(entries)
 }
 
 func (emc *ebpfMapsCoredump) UpdateProcData(t libpf.InterpreterType, pid libpf.PID,
