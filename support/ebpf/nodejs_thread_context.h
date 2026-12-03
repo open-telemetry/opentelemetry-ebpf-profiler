@@ -24,31 +24,25 @@ static EBPF_INLINE bool node_tc_is_heap_object(u64 word)
   return (word & V8_HeapObjectTagMask) == V8_HeapObjectTag;
 }
 
-// node_tc_record walks from the discovery struct at tls_addr to the record the
-// active async context frame holds for the published AsyncLocalStorage.
+// node_tc_record walks from the discovery struct ctx to the record the active
+// async context frame holds for the published AsyncLocalStorage.
 // Returns NULL when there is none, counting the failures among them.
-static EBPF_INLINE void *node_tc_record(const void *tls_addr)
+static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
 {
-  NodeThreadCtx ctx;
-  if (bpf_probe_read_user(&ctx, sizeof(ctx), tls_addr)) {
-    increment_metric(metricID_UnwindThreadContextErrReadTlsPtr);
-    return NULL;
-  }
-
   // Zero until the SDK publishes on this thread, and again from teardown on.
-  if (!ctx.cped_slot) {
+  if (!ctx->cped_slot) {
     return NULL;
   }
-  if (ctx.record_slot_offset % NODE_TC_TAGGED_SIZE) {
+  if (ctx->record_slot_offset % NODE_TC_TAGGED_SIZE) {
     goto invalid;
   }
 
   u64 frame;
-  if (bpf_probe_read_user(&frame, sizeof(frame), (void *)ctx.cped_slot)) {
+  if (bpf_probe_read_user(&frame, sizeof(frame), (void *)ctx->cped_slot)) {
     goto read_err;
   }
   // The common case of a thread not serving a request.
-  if (frame == ctx.undefined_addr) {
+  if (frame == ctx->undefined_addr) {
     return NULL;
   }
   if (!node_tc_is_heap_object(frame)) {
@@ -56,7 +50,7 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
   }
 
   u64 key;
-  if (bpf_probe_read_user(&key, sizeof(key), (void *)ctx.als_handle)) {
+  if (bpf_probe_read_user(&key, sizeof(key), (void *)ctx->als_handle)) {
     goto read_err;
   }
 
@@ -96,7 +90,7 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
     goto invalid;
   }
 
-  u64 bucket = (u64)(u32)ctx.als_identity_hash & (u64)(buckets - 1);
+  u64 bucket = (u64)(u32)ctx->als_identity_hash & (u64)(buckets - 1);
   u64 head;
   if (bpf_probe_read_user(
         &head,
@@ -144,7 +138,7 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
     goto invalid;
   }
   // Explicitly detached.
-  if (value == ctx.undefined_addr) {
+  if (value == ctx->undefined_addr) {
     return NULL;
   }
   if (!node_tc_is_heap_object(value)) {
@@ -153,7 +147,7 @@ static EBPF_INLINE void *node_tc_record(const void *tls_addr)
 
   void *record;
   if (bpf_probe_read_user(
-        &record, sizeof(record), (void *)(value - V8_HeapObjectTag + ctx.record_slot_offset))) {
+        &record, sizeof(record), (void *)(value - V8_HeapObjectTag + ctx->record_slot_offset))) {
     goto read_err;
   }
   return record;

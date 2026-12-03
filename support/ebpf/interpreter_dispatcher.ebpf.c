@@ -203,16 +203,17 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
   }
 
   void *thread_context_buf_ptr = NULL;
-  const void *tls_addr;
+  NodeThreadCtx node_ctx;
   TLSReadResult rc;
   switch (proc->schema) {
   case THREAD_CTX_SCHEMA_TLSDESC:
-    rc = tls_read_var(&proc->tls, (void *)tsd_base, &thread_context_buf_ptr);
+    rc = tls_read_var(
+      &proc->tls, (void *)tsd_base, &thread_context_buf_ptr, sizeof(thread_context_buf_ptr));
     break;
   case THREAD_CTX_SCHEMA_NODEJS:
-    rc = tls_var_addr(&proc->tls, (void *)tsd_base, &tls_addr);
+    rc = tls_read_var(&proc->tls, (void *)tsd_base, &node_ctx, sizeof(node_ctx));
     if (rc == TLS_READ_OK) {
-      thread_context_buf_ptr = node_tc_record(tls_addr);
+      thread_context_buf_ptr = node_tc_record(&node_ctx);
     }
     break;
   default: return;
@@ -224,7 +225,7 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
       // On top of the metricID_UnwindErrBadDTVRead tls_read_var counts on the
       // DTV arm, to attribute the failure to its consumer.
       increment_metric(metricID_UnwindThreadContextErrReadTlsPtr);
-      DEBUG_PRINT("Failed to read the thread context pointer");
+      DEBUG_PRINT("Failed to read the thread context thread-local");
     }
     return;
   }

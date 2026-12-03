@@ -558,7 +558,10 @@ static EBPF_INLINE int unwind_ruby(struct pt_regs *ctx)
       goto exit;
     }
 
-    if (tls_read_var(&rubyinfo->tls_ec, (void *)tsd_base, &current_ctx_addr) != TLS_READ_OK) {
+    if (
+      tls_read_var(
+        &rubyinfo->tls_ec, (void *)tsd_base, &current_ctx_addr, sizeof(current_ctx_addr)) !=
+      TLS_READ_OK) {
       DEBUG_PRINT("ruby: failed to read EC from TLS");
       goto exit;
     }

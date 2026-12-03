@@ -67,7 +67,11 @@ int tracepoint_integration__sched_switch(void *ctx)
 SEC("raw_tracepoint/integration_node_tc_record")
 int raw_tracepoint_integration__node_tc_record(struct bpf_raw_tracepoint_args *ctx)
 {
-  const void *record = node_tc_record((const void *)ctx->args[0]);
+  NodeThreadCtx tc;
+  if (bpf_probe_read_user(&tc, sizeof(tc), (const void *)ctx->args[0])) {
+    return NODE_TC_TEST_NONE;
+  }
+  const void *record = node_tc_record(&tc);
   if (!record) {
     return NODE_TC_TEST_NONE;
   }

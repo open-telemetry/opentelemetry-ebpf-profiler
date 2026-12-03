@@ -284,14 +284,13 @@ type nodeTCResult struct {
 	// ret is one of support.NodeTCTest*.
 	ret uint32
 	// The failure counters the walk incremented.
-	errReadTLS, errRead, errInvalid uint64
+	errRead, errInvalid uint64
 }
 
 // counters returns the current values of the failure counters.
 func (n *nodeTCRecord) counters(t *testing.T) nodeTCResult {
 	t.Helper()
 	return nodeTCResult{
-		errReadTLS: n.metric(t, metrics.IDUnwindThreadContextErrReadTlsPtr),
 		errRead:    n.metric(t, metrics.IDUnwindThreadContextNodeErrRead),
 		errInvalid: n.metric(t, metrics.IDUnwindThreadContextNodeErrInvalid),
 	}
@@ -307,7 +306,6 @@ func (n *nodeTCRecord) run(t *testing.T, img *nodeImage) nodeTCResult {
 	after := n.counters(t)
 	return nodeTCResult{
 		ret:        ret,
-		errReadTLS: after.errReadTLS - before.errReadTLS,
 		errRead:    after.errRead - before.errRead,
 		errInvalid: after.errInvalid - before.errInvalid,
 	}
@@ -320,7 +318,6 @@ func TestNodeThreadContextRecord(t *testing.T) {
 	var (
 		found   = nodeTCResult{ret: support.NodeTCTestExpected}
 		none    = nodeTCResult{ret: support.NodeTCTestNone}
-		readTLS = nodeTCResult{errReadTLS: 1} // the discovery struct is unreadable
 		readErr = nodeTCResult{errRead: 1}    // a V8 object is unreadable
 		invalid = nodeTCResult{errInvalid: 1} // a V8 object is inconsistent
 	)
@@ -416,10 +413,6 @@ func TestNodeThreadContextRecord(t *testing.T) {
 		},
 
 		// Unreadable memory anywhere on the walk.
-		"discovery struct unreadable": {
-			mutate: func(img *nodeImage) { img.unreadable = []int{pageTLS} },
-			want:   readTLS,
-		},
 		"CPED slot unreadable": {
 			mutate: func(img *nodeImage) { img.unreadable = []int{pageCPEDSlot} },
 			want:   readErr,
