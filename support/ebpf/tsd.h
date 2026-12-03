@@ -61,17 +61,17 @@ static inline EBPF_INLINE bool tls_var_valid(const TLSVarInfo *var)
   return var->valid;
 }
 
-// tls_read_var reads the pointer-sized value of the thread-local variable var
-// locates, in static or dynamic TLS. tsd_base comes from tsd_get_base, whose
-// failure each caller reports its own way.
+// tls_read_var reads size bytes of the thread-local variable var locates, in
+// static or dynamic TLS. tsd_base comes from tsd_get_base, whose failure each
+// caller reports its own way.
 // The caller must verify tls_var_valid(var) before calling this function.
 static inline EBPF_INLINE TLSReadResult
-tls_read_var(const TLSVarInfo *var, const void *tsd_base, void **out)
+tls_read_var(const TLSVarInfo *var, const void *tsd_base, void *out, u32 size)
 {
   if (var->dtv_pos == 0) {
     const void *tls_addr = tsd_base + var->tls_offset;
     DEBUG_PRINT("readTLS static at 0x%lx", (u64)tls_addr);
-    if (bpf_probe_read_user(out, sizeof(*out), tls_addr)) {
+    if (bpf_probe_read_user(out, size, tls_addr)) {
       return TLS_READ_ERR;
     }
     return TLS_READ_OK;
@@ -104,7 +104,7 @@ tls_read_var(const TLSVarInfo *var, const void *tsd_base, void **out)
     return TLS_READ_ABSENT;
   }
 
-  if (bpf_probe_read_user(out, sizeof(*out), tls_block + var->tls_offset)) {
+  if (bpf_probe_read_user(out, size, tls_block + var->tls_offset)) {
     goto err;
   }
 
