@@ -1183,6 +1183,11 @@ typedef struct PIDPageMappingInfo {
 // Stored in file_id for the per-PID dummy pid_page_to_mapping_info entry.
 #define PID_PAGE_MAPPING_INFO_FLAG_USES_ANONYMOUS_MAPPINGS (1ULL << 0)
 
+// Flags packed into the low page-offset bits of a nonzero pid_events value
+// (a page-aligned OTEL_CTX header address).
+#define PID_EVENT_ADDR_MASK       (~0xfffULL)
+#define PID_EVENT_FLAG_THREAD_CTX (1ULL << 0)
+
 // UNKNOWN_FILE indicates for unknown files.
 #define UNKNOWN_FILE      0x0
 // FUNC_TYPE_UNKNOWN indicates an unknown interpreted function.

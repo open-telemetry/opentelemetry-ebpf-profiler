@@ -49,7 +49,9 @@ int tracepoint__sys_exit_prctl(void *ctx)
   #error unsupported architecture
 #endif
 
-  if (option != PR_SET_VMA || arg2 != PR_SET_VMA_ANON_NAME || !address) {
+  if (
+    option != PR_SET_VMA || arg2 != PR_SET_VMA_ANON_NAME || !address ||
+    (address & ~PID_EVENT_ADDR_MASK) != 0) {
     goto exit;
   }
 
@@ -83,8 +85,14 @@ int tracepoint__sys_exit_prctl(void *ctx)
     goto exit;
   }
 
+  // Lets user space skip the mapping scan when thread context is already attached.
+  u64 value = address;
+  if (bpf_map_lookup_elem(&thread_context_procs, &pid)) {
+    value |= PID_EVENT_FLAG_THREAD_CTX;
+  }
+
   // OTEP 4719 fixes the address once published, so a pending refresh never goes stale.
-  if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_PRIORITY, address)) {
+  if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_PRIORITY, value)) {
     increment_metric(metricID_NumSyncsFromPrctl);
   }
 

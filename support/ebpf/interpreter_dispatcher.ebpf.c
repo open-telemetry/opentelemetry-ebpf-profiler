@@ -80,11 +80,11 @@ struct reported_pids_t {
 // User space code will periodically iterate through the map and process each entry.
 // Additionally, each time eBPF code writes a value into the map, user space is notified
 // through event_send_trigger (which uses maps/report_events). As key we use the PID/TID
-// of the process/thread. The value is 0 for a full synchronization, or the announced
-// OTEL_CTX header address for a context refresh. When sizing this map, we are thinking
-// about the maximum number of unique PIDs that could generate events we're interested in
-// (process new, thread group exit, unknown PC) within a map monitor/processing interval,
-// that we would like to support.
+// of the process/thread. The value is 0 for a full synchronization, or the page-aligned
+// OTEL_CTX header address for a context refresh (with PID_EVENT_FLAG_* in the low bits).
+// When sizing this map, we are thinking about the maximum number of unique PIDs that could
+// generate events we're interested in (process new, thread group exit, unknown PC) within a
+// map monitor/processing interval, that we would like to support.
 struct pid_events_t {
   __uint(type, BPF_MAP_TYPE_HASH);
   __type(key, u64);

@@ -582,8 +582,12 @@ func (c *interpreterMappingCollector) mappings() []process.RawMapping {
 }
 
 // RefreshProcessContext reads the context at an announced address without scanning mappings.
+// Low page-offset bits carry support.PIDEventFlag* flags from eBPF.
 // Must not run concurrently with SynchronizeProcess: both read-modify-write processContext.
 func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint64) {
+	hasThreadContext := address&support.PIDEventFlagThreadCtx != 0
+	address &= support.PIDEventAddrMask
+
 	pid := pr.PID()
 	pm.mu.RLock()
 	if _, exiting := pm.exitEvents[pid]; exiting {
@@ -606,6 +610,13 @@ func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint
 	pm.mu.Lock()
 	info.processContext = updated
 	pm.mu.Unlock()
+
+	// A schema without an attached TLS variable means the publisher was dlopen'd
+	// after the initial sync.
+	if !hasThreadContext &&
+		old.ThreadLabelDecoder() == nil && updated.ThreadLabelDecoder() != nil {
+		pm.SynchronizeProcess(pr)
+	}
 }
 
 // SynchronizeProcess triggers ProcessManager to update its internal information

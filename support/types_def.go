@@ -64,6 +64,9 @@ const (
 
 const (
 	EventTypeGenericPID = C.EVENT_TYPE_GENERIC_PID
+
+	PIDEventAddrMask      uint64 = C.PID_EVENT_ADDR_MASK
+	PIDEventFlagThreadCtx uint64 = C.PID_EVENT_FLAG_THREAD_CTX
 )
 
 const UnwindInfoMaxEntries = C.UNWIND_INFO_MAX_ENTRIES
