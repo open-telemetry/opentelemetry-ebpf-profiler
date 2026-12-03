@@ -509,13 +509,10 @@ func (g *Gopclntab) LookupSymbols(symbols []libpf.Symbol) error {
 		return nil
 	})
 	rdr.Release()
-	if err != nil {
+	if err != nil || len(offsets) == 0 {
 		return err
 	}
 
-    if len(offsets) == 0 {
-         return nil
-    }
 	// Then, walk the function map to resolve each recorded offset into a symbol.
 	_, _, err = g.walkFuncMap(func(pc, endPc uint64, fun *pclntabFunc) error {
 		if idx, ok := offsets[fun.nameOff]; ok {
