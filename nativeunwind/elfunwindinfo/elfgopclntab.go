@@ -152,7 +152,7 @@ func pclntabHeaderSignature(arch elf.Machine) []byte {
 	return []byte{0xff, 0xff, 0xff, 0x00, 0x00, quantum, 0x08}
 }
 
-// newPcval returns a pcval decoder that reads the tables via the given
+// newPcvalDecoder returns a pcval decoder that reads the tables via the given
 // reader. Call reset() to position the decoder at the start of a table, and
 // to set the minimum valid decoded value for the table type.
 func newPcvalDecoder(rdr libpf.ViewAtReader, start, end int64, quantum uint8) pcvalDecoder {
@@ -366,7 +366,7 @@ func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, data []byte, err erro
 		// It seems the Go binary was stripped. So we use the heuristic approach.
 		start, end = searchGoPclntab(ef)
 		if start == 0 {
-			return 0, 0, nil, errors.New("failed to search gocpclntab")
+			return 0, 0, nil, errors.New("failed to search gopclntab")
 		}
 	} else if start >= end {
 		return 0, 0, nil, fmt.Errorf("invalid .gopclntab symbols: %v-%v", start, end)
@@ -513,6 +513,9 @@ func (g *Gopclntab) LookupSymbols(symbols []libpf.Symbol) error {
 		return err
 	}
 
+    if len(offsets) == 0 {
+         return nil
+    }
 	// Then, walk the function map to resolve each recorded offset into a symbol.
 	_, _, err = g.walkFuncMap(func(pc, endPc uint64, fun *pclntabFunc) error {
 		if idx, ok := offsets[fun.nameOff]; ok {
