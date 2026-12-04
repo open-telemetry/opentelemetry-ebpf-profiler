@@ -503,6 +503,16 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent, profileType *samples
 	}
 
 	for frames := libpf.EbpfFrame(e.FrameData); len(frames) > 0; frames = frames[frames.Length():] {
+		if frameLen := int(frames.Length()); frameLen == 0 || frameLen > len(frames) {
+			log.Errorf("Corrupt frame header 0x%x: length %d with %d words left",
+				frames[0], frameLen, len(frames))
+			if !pm.filterErrorFrames {
+				trace.Frames.Append(&libpf.Frame{
+					Type: libpf.UnknownFrame.Error(),
+				})
+			}
+			break
+		}
 		frame := frames[:frames.Length()]
 		if frame.Flags().Error() {
 			if !pm.filterErrorFrames {

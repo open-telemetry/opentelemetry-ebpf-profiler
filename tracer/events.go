@@ -74,6 +74,10 @@ func (t *Tracer) handleGenericPID() {
 // C structure in the received data is transformed to a Go structure and the event
 // handler is invoked.
 func (t *Tracer) triggerReportEvent(data []byte) {
+	if len(data) < int(unsafe.Sizeof(support.Event{})) {
+		log.Warnf("Dropping truncated report event of %d bytes", len(data))
+		return
+	}
 	event := (*support.Event)(unsafe.Pointer(&data[0]))
 	switch event.Type {
 	case support.EventTypeGenericPID:

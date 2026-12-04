@@ -223,6 +223,9 @@ func (f EbpfFrame) Data() uint64 {
 }
 
 func (f EbpfFrame) Variable(ndx int) uint64 {
+	if ndx < 0 || ndx+1 >= len(f) {
+		return 0
+	}
 	return f[ndx+1]
 }
 
