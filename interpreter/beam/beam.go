@@ -245,7 +245,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 
 	vms := &d.vmStructs
 
-	// These values are the same on OTP releases 27.2.4 and 28.0.2.
+	// These values are the same on OTP releases 27.2.4, 28.0.2 and 29.1.3.
 	vms.ranges.sizeOf = 32
 	vms.beamCodeHeader.numFunctions = 0
 	vms.beamCodeHeader.lineTable = 72
@@ -269,7 +269,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		vms.beamCodeHeader.sizeOf = 144
 		vms.beamCodeHeader.functions = 136
 		vms.atom.name = 32
-	case 28:
+	case 28, 29:
 		vms.beamCodeHeader.sizeOf = 160
 		vms.beamCodeHeader.functions = 152
 		vms.atom.u.bin = 32
@@ -580,7 +580,7 @@ func (i *beamInstance) lookupAtom(index uint32) (libpf.String, error) {
 		if err != nil {
 			return libpf.NullString, fmt.Errorf("BEAM Unable to lookup atom with index %d: %v", index, err)
 		}
-	case 28:
+	case 28, 29:
 		// Implementation based on https://github.com/erlang/otp/blob/OTP-28.0.2/erts/etc/unix/etp-commands.in#L657-L674
 		unboxed := i.rm.Ptr(entry+libpf.Address(vms.atom.u.bin)) & libpf.Address(i.data.etpPtrMask)
 
