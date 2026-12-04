@@ -198,7 +198,8 @@ func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMe
 // [OTEP 4719], a successful read is already the SDK's resolved resource, so
 // it publishes as-is. OTEL_SERVICE_NAME/OTEL_RESOURCE_ATTRIBUTES are only a
 // fallback when no context is available.
-// Returns old when nothing new was read, so the result is always safe to store.
+// Returns old when nothing new was read, or when the read fails and old is
+// valid, so the result is always safe to store.
 //
 // mappingAddr=0 means the mapping was not observed this sync. Pass a zero old
 // to force a rebuild, which is what an exec requires so that new env vars take
@@ -223,13 +224,15 @@ func Resolve(
 			return info
 		case errors.Is(err, errNoUpdate):
 			return old
-		case errors.Is(err, errConcurrentUpdate):
-			// Retries are exhausted, so prefer the previous context over dropping it.
+		default:
+			if !errors.Is(err, errConcurrentUpdate) {
+				log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
+			}
+			// Prefer the previous snapshot over dropping it on a failed read
+			// (e.g. ESRCH after exit, transient fault, or exhausted retries).
 			if old.valid {
 				return old
 			}
-		default:
-			log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
 		}
 	}
 

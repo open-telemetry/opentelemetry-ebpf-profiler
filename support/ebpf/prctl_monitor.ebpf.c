@@ -15,12 +15,10 @@
 #define OTEL_CTX_SIGNATURE   (*(u64 *)"OTEL_CTX")
 
 // tracepoint__sys_exit_prctl detects when a process names an anonymous VMA
-// "OTEL_CTX" and triggers a PID resynchronization so the profiler can discover
-// the newly published process context mapping.
+// "OTEL_CTX" and requests a refresh from the announced process context address.
 //
-// We hook syscall exit, not entry, so the resync runs after the kernel has applied
-// the rename; otherwise user space could re-read /proc/<pid>/maps before
-// "[anon:OTEL_CTX]" is visible and miss the freshly published context.
+// We hook syscall exit so a pending full synchronization sees the renamed mapping
+// when it takes precedence over this refresh.
 //
 // The exit tracepoint only carries the return value, so the prctl arguments are
 // recovered from the task's entry pt_regs (preserved across the syscall).
@@ -64,14 +62,14 @@ int tracepoint__sys_exit_prctl(void *ctx)
 
   // A context header must start a mapping large enough to hold it. A NULL name
   // removes the mapping's name, rather than announcing a context.
-  if (!name_ptr || !addr || (addr & 0xfff) != 0 || len < OTEL_CTX_HEADER_SIZE) {
+  if (!name_ptr || !addr || (addr & ~PID_EVENT_ADDR_MASK) != 0 || len < OTEL_CTX_HEADER_SIZE) {
     goto exit;
   }
 
   // The prctl return value is intentionally ignored. Per OTEP 4719, naming the
   // mapping is best-effort and fails on kernels without CONFIG_ANON_VMA_NAME.
   // A memfd-backed context is still discoverable as "/memfd:OTEL_CTX" in that
-  // case, so the attempt itself is the signal to resynchronize.
+  // case, so the attempt itself is the signal to refresh.
 
   u32 pid = 0;
   u32 tid = 0;
@@ -105,7 +103,14 @@ int tracepoint__sys_exit_prctl(void *ctx)
     }
   }
 
-  if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_PRIORITY)) {
+  // Lets user space skip the mapping scan when thread context is already attached.
+  u64 value = addr;
+  if (bpf_map_lookup_elem(&thread_context_procs, &pid)) {
+    value |= PID_EVENT_FLAG_THREAD_CTX;
+  }
+
+  // OTEP 4719 fixes the address once published, so a pending refresh never goes stale.
+  if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_DEFAULT, value)) {
     increment_metric(metricID_NumSyncsFromPrctl);
   }
 

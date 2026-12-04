@@ -85,7 +85,7 @@ int main(int argc, char *argv[]) {
   signal(SIGTERM, handle_sigterm);
 
   // Keep sampling until the test has observed a frame from this executable and
-  // created the release file, so publication must trigger a resync through the
+  // created the release file, so publication must trigger a refresh through the
   // prctl monitor.
   const char *publish_file = getenv("OTEL_PROCESS_CTX_PUBLISH_FILE");
   if (publish_file != NULL) {

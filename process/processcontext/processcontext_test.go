@@ -805,12 +805,26 @@ func TestResolve(t *testing.T) {
 		assert.Equal(t, "svc", serviceName(t, info))
 	})
 
-	t.Run("read failure falls back to env vars", func(t *testing.T) {
+	t.Run("read failure falls back to env vars on a zero Info", func(t *testing.T) {
 		mock := newMockReader()
 		mock.setError(errors.New("read error"))
 		info := resolve(t, 0x1000,
 			remotememory.RemoteMemory{ReaderAt: mock}, Info{}, envVars)
 		assert.Equal(t, "svc", serviceName(t, info))
+	})
+
+	t.Run("read failure preserves a resolved context", func(t *testing.T) {
+		old := Info{
+			ResourceAttrs: attribute.NewSet(attribute.String("service.name", "from-sdk")),
+			threadCtx:     &threadContextInfo{attributeKeyMap: []libpf.String{libpf.Intern("k")}},
+			publishedAtNs: 7,
+			valid:         true,
+		}
+		mock := newMockReader()
+		mock.setError(unix.ESRCH)
+		info := resolve(t, 0x1000,
+			remotememory.RemoteMemory{ReaderAt: mock}, old, envVars)
+		assert.Equal(t, old, info, "read failure must not overwrite a resolved snapshot")
 	})
 
 	t.Run("successfully read context is published as-is, env vars ignored", func(t *testing.T) {

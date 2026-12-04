@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
@@ -19,6 +20,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/process"
+	"go.opentelemetry.io/ebpf-profiler/process/processcontext"
 	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/reporter"
@@ -145,6 +147,7 @@ type testProcess struct {
 	pid      libpf.PID
 	exe      libpf.String
 	mappings []process.RawMapping
+	rm       remotememory.RemoteMemory
 }
 
 func (tp *testProcess) PID() libpf.PID {
@@ -181,7 +184,7 @@ func (tp *testProcess) GetThreads() ([]process.ThreadInfo, error) {
 }
 
 func (tp *testProcess) GetRemoteMemory() remotememory.RemoteMemory {
-	return remotememory.RemoteMemory{}
+	return tp.rm
 }
 
 func (tp *testProcess) OpenMappingFile(*process.RawMapping) (fs.File, error) {
@@ -594,4 +597,40 @@ func TestSynchronizeProcessRunEnrichers(t *testing.T) {
 	require.Equal(2, enricherCalls)
 	meta, _ = pm.metaForPID(pid)
 	require.Equal("foobarbaz", meta.ExtraMeta[key])
+}
+
+type countingReaderAt struct {
+	calls int
+}
+
+func (r *countingReaderAt) ReadAt([]byte, int64) (int, error) {
+	r.calls++
+	return 0, unix.ESRCH
+}
+
+func TestRefreshProcessContextAbortsOnExit(t *testing.T) {
+	const pid = libpf.PID(42)
+	envVars := map[libpf.String]libpf.String{
+		libpf.Intern("OTEL_SERVICE_NAME"): libpf.Intern("svc"),
+	}
+	initialCtx := processcontext.Resolve(0, pid, remotememory.RemoteMemory{},
+		processcontext.Info{}, envVars)
+	info := &processInfo{
+		meta:           process.Meta{InternalEnvVariables: envVars},
+		processContext: initialCtx,
+	}
+	pm := &ProcessManager{
+		ebpf:             &testEbpfHandler{},
+		pidToProcessInfo: map[libpf.PID]*processInfo{pid: info},
+		exitEvents:       map[libpf.PID]times.KTime{pid: 1},
+	}
+	reader := &countingReaderAt{}
+
+	pm.RefreshProcessContext(&testProcess{
+		pid: pid,
+		rm:  remotememory.RemoteMemory{ReaderAt: reader},
+	}, 0x1000)
+
+	require.Zero(t, reader.calls, "exiting PID must not read remote memory")
+	require.Equal(t, initialCtx, info.processContext)
 }

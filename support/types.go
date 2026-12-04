@@ -56,6 +56,9 @@ const (
 
 const (
 	EventTypeGenericPID = 0x1
+
+	PIDEventAddrMask      uint64 = 0xfffffffffffff000
+	PIDEventFlagThreadCtx uint64 = 0x1
 )
 
 const UnwindInfoMaxEntries = 0x8000
