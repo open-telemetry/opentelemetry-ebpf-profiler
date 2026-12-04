@@ -4,6 +4,8 @@
 package elfunwindinfo
 
 import (
+	"bytes"
+	"debug/gosym"
 	"fmt"
 	"math"
 	"testing"
@@ -35,7 +37,7 @@ func TestPcval(t *testing.T) {
 	data := []byte{
 		0x02, 0x19, 0x40, 0x52, 0x10, 0x02, 0x10, 0x06,
 		0x0f, 0x01, 0x0f, 0x27, 0x3f, 0x01, 0x00}
-	p, ok := newPcval(data, 0x2000, 1)
+	p, ok := newPcval(bytes.NewReader(data), 0, int64(len(data)), 0x2000, 1)
 	require.True(t, ok)
 	i := 0
 	for ; ok; ok = p.step() {
@@ -55,7 +57,7 @@ func TestPcval(t *testing.T) {
 // leave val at its -1 sentinel while reporting success.
 func TestPcvalInvalid(t *testing.T) {
 	data := []byte{0x81}
-	p, ok := newPcval(data, 0x2000, 1)
+	p, ok := newPcval(bytes.NewReader(data), 0, int64(len(data)), 0x2000, 1)
 	assert.False(t, ok)
 	assert.Equal(t, int32(-1), p.val)
 	assert.False(t, p.step())
@@ -79,7 +81,7 @@ func TestNewPcvalEmpty(t *testing.T) {
 		{"truncatedContinuation", []byte{0x02, 0x81}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			p, ok := newPcval(test.data, 0x2000, 1)
+			p, ok := newPcval(bytes.NewReader(test.data), 0, int64(len(test.data)), 0x2000, 1)
 			assert.False(t, ok)
 			assert.Equal(t, int32(-1), p.val)
 		})
@@ -175,10 +177,8 @@ func TestTextStart(t *testing.T) {
 // slicing out of bounds. The negative cases must not panic with "slice bounds
 // out of range".
 func TestGetPcvalBounds(t *testing.T) {
-	g := &Gopclntab{
-		pctab:   []byte{0x02, 0x19, 0x00},
-		quantum: 1,
-	}
+	pctab := []byte{0x02, 0x19, 0x00}
+	g := newTestPctab(pctab)
 	for _, test := range []struct {
 		name    string
 		offs    int32
@@ -186,12 +186,12 @@ func TestGetPcvalBounds(t *testing.T) {
 	}{
 		{"negative", -1, "out of bounds"},
 		{"minInt32", math.MinInt32, "out of bounds"},
-		{"pastEnd", int32(len(g.pctab) + 1), "out of bounds"},
+		{"pastEnd", int32(len(pctab) + 1), "out of bounds"},
 		{"maxInt32", math.MaxInt32, "out of bounds"},
 		// An offset of exactly len(pctab) yields an empty table rather than an
 		// out of range slice, so it has to be caught by the bounds check and
 		// not by the empty table check further down.
-		{"atEnd", int32(len(g.pctab)), "out of bounds"},
+		{"atEnd", int32(len(pctab)), "out of bounds"},
 		// In bounds, but pointing at the end-of-table marker.
 		{"terminator", 2, "has no valid first entry"},
 	} {
@@ -244,7 +244,7 @@ func TestGetPcvalSentinel(t *testing.T) {
 			"has no valid first entry"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			g := &Gopclntab{pctab: test.pctab, quantum: 1}
+			g := newTestPctab(test.pctab)
 			_, err := g.getPcval(0, 0x2000)
 			require.ErrorContains(t, err, test.wantErr)
 		})
@@ -254,8 +254,6 @@ func TestGetPcvalSentinel(t *testing.T) {
 // TestGetFuncOverflow verifies that a function offset near the top of the
 // address space does not wrap around the bounds check in getFunc. funcOff is
 // read verbatim from the file as a 64-bit value for pre-Go1.18 pclntab.
-// Check that these cases don't panic with "index out of range", and that the
-// accepted ones return a pclntabFunc that fits in the table.
 //
 // go1_2 is not covered because NewGopclntab rejects it as an unsupported
 // header, so getFunc is unreachable for it.
@@ -265,10 +263,12 @@ func TestGetFuncOverflow(t *testing.T) {
 	// funSize has to account for both parts. This mirrors how NewGopclntab
 	// sets funSize; the test builds the struct directly, so it covers getFunc
 	// rather than that assignment, which real binaries exercise.
+	const functabLen = 128
 	for _, version := range []uint8{go1_16, go1_18, go1_20} {
 		t.Run(fmt.Sprintf("version%d", version), func(t *testing.T) {
 			g := &Gopclntab{
-				functab: make([]byte, 128),
+				r:       libpf.NewBytesView(make([]byte, functabLen)),
+				size:    functabLen,
 				version: version,
 				ptrSize: 8,
 			}
@@ -277,8 +277,6 @@ func TestGetFuncOverflow(t *testing.T) {
 			} else {
 				g.funSize = g.ptrSize + uint8(unsafe.Sizeof(pclntabFunc{}))
 			}
-			tabStart := uintptr(unsafe.Pointer(&g.functab[0]))
-			tabEnd := tabStart + uintptr(len(g.functab))
 
 			for _, test := range []struct {
 				name    string
@@ -286,32 +284,70 @@ func TestGetFuncOverflow(t *testing.T) {
 			}{
 				{"maxUintptr", ^uintptr(0)},
 				{"wrapsToZero", ^uintptr(0) - uintptr(g.funSize) + 1},
-				{"justPastEnd", uintptr(len(g.functab))},
-				{"lastByte", uintptr(len(g.functab) - 1)},
-				{"oneTooFar", uintptr(len(g.functab)) - uintptr(g.funSize) + 1},
+				{"justPastEnd", functabLen},
+				{"lastByte", functabLen - 1},
+				{"oneTooFar", functabLen - uintptr(g.funSize) + 1},
 			} {
 				t.Run(test.name, func(t *testing.T) {
-					pc, fun := g.getFunc(test.funcOff)
-					assert.Zero(t, pc)
-					assert.Nil(t, fun)
+					_, _, ok := g.getFunc(test.funcOff)
+					assert.False(t, ok)
 				})
 			}
 
-			// The last offset that still fits a full function descriptor is
-			// accepted, and the descriptor ends exactly at the end of the
-			// table: the bound is tight, and never returns a pclntabFunc
-			// reaching past the mapping.
-			lastValid := uintptr(len(g.functab)) - uintptr(g.funSize)
-			_, fun := g.getFunc(lastValid)
-			require.NotNil(t, fun)
-			funEnd := uintptr(unsafe.Pointer(fun)) + unsafe.Sizeof(pclntabFunc{})
-			assert.Equal(t, tabEnd, funEnd)
+			// The bound is tight: the last offset that still fits a full
+			// function descriptor is accepted.
+			_, _, ok := g.getFunc(functabLen - uintptr(g.funSize))
+			assert.True(t, ok)
+			_, _, ok = g.getFunc(0)
+			assert.True(t, ok)
+		})
+	}
+}
 
-			// An in-range offset is still accepted, and stays in bounds.
-			_, fun = g.getFunc(0)
-			require.NotNil(t, fun)
-			funEnd = uintptr(unsafe.Pointer(fun)) + unsafe.Sizeof(pclntabFunc{})
-			assert.GreaterOrEqual(t, tabEnd, funEnd)
+// newTestPctab returns a Gopclntab holding only the given pctab.
+func newTestPctab(pctab []byte) *Gopclntab {
+	return &Gopclntab{
+		r:          libpf.NewBytesView(pctab),
+		size:       uintptr(len(pctab)),
+		pclnOffset: uintptr(len(pctab)),
+		quantum:    1,
+	}
+}
+
+// TestSymbolize checks every function against debug/gosym, also after the
+// pfelf.File is closed.
+func TestSymbolize(t *testing.T) {
+	for _, elfFile := range []string{"testdata/helloworld", "testdata/helloworld.arm64"} {
+		t.Run(elfFile, func(t *testing.T) {
+			testsupport.RequireGeneratedTestFile(t, elfFile)
+			ef, err := pfelf.Open(elfFile)
+			require.NoError(t, err)
+			g, err := NewGopclntab(ef)
+			require.NoError(t, err)
+			defer g.Close()
+
+			s := ef.Section(".gopclntab")
+			require.NotNil(t, s)
+			data, err := s.Data(maxBytesGoPclntab)
+			require.NoError(t, err)
+			table, err := gosym.NewTable(nil, gosym.NewLineTable(data, uint64(g.textStart)))
+			require.NoError(t, err)
+			require.NoError(t, ef.Close())
+			require.NotEmpty(t, table.Funcs)
+
+			for i, fn := range table.Funcs {
+				file, line, name := g.Symbolize(uintptr(fn.Entry))
+				wantFile, wantLine, _ := table.PCToLine(fn.Entry)
+				// gosym reports a missing line table as -1.
+				wantLine = max(wantLine, 0)
+				require.Equal(t, fn.Name, name.String(), "func %d", i)
+				require.Equal(t, wantFile, file.String(), "func %d", i)
+				require.Equal(t, uint(wantLine), line, "func %d", i)
+			}
+			_, _, name := g.Symbolize(uintptr(table.Funcs[0].Entry) - 1)
+			assert.Equal(t, libpf.NullString, name)
+			_, _, name = g.Symbolize(uintptr(table.Funcs[len(table.Funcs)-1].End))
+			assert.Equal(t, libpf.NullString, name)
 		})
 	}
 }
