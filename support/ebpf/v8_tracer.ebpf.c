@@ -384,7 +384,7 @@ frame_done:;
 SEC("multi/unwind_v8")
 static EBPF_INLINE int unwind_v8(struct pt_regs *ctx)
 {
-  PerCPURecord *record = get_per_cpu_record();
+  PerCPURecord *record = record_get();
   if (!record) {
     return -1;
   }
@@ -438,5 +438,5 @@ static EBPF_INLINE int unwind_v8(struct pt_regs *ctx)
 
 exit:
   record->state.unwind_error = error;
-  return tail_call(ctx, record, unwinder);
+  return record_tail_call(ctx, record, unwinder);
 }

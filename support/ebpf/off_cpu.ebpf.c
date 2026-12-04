@@ -126,6 +126,7 @@ int finish_task_switch(struct pt_regs *ctx)
   }
   u64 *values = push_context_values(&record->trace, 1);
   if (!values) {
+    record_release(record);
     return 0;
   }
   values[0] = diff;

@@ -65,6 +65,7 @@ int uprobe_heap_alloc(struct pt_regs *ctx)
   // unwinding appends.
   u64 *values = push_context_values(&record->trace, 3);
   if (!values) {
+    record_release(record);
     return 0;
   }
   values[0] = weighted_bytes;

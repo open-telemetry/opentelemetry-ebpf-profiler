@@ -149,7 +149,7 @@ static EBPF_INLINE int unwind_beam(struct pt_regs *ctx)
   int unwinder    = PROG_UNWIND_STOP;
   ErrorCode error = ERR_OK;
 
-  PerCPURecord *record = get_per_cpu_record();
+  PerCPURecord *record = record_get();
   if (!record) {
     DEBUG_PRINT("beam: no PerCPURecord found");
     return -1;
@@ -243,5 +243,5 @@ static EBPF_INLINE int unwind_beam(struct pt_regs *ctx)
 
 exit:
   state->unwind_error = error;
-  return tail_call(ctx, record, unwinder);
+  return record_tail_call(ctx, record, unwinder);
 }

@@ -29,6 +29,7 @@ static EBPF_INLINE int probe__generic(struct pt_regs *ctx, const u64 *value)
   if (value) {
     u64 *values = push_context_values(&record->trace, 1);
     if (!values) {
+      record_release(record);
       return 0;
     }
     values[0] = *value;
