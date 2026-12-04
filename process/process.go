@@ -588,6 +588,18 @@ func (sp *systemProcess) OpenMappingFile(m *RawMapping) (fs.File, error) {
 }
 
 func (sp *systemProcess) GetMappingFileLastModified(m *RawMapping) int64 {
+	if !m.IsFileBacked() {
+		return 0
+	}
+	if !sp.mainThreadExit {
+		// Stat the map_files magic symlink directly (1 syscall, no *os.File/finalizer).
+		var st unix.Stat_t
+		if err := unix.Stat(mapFilesPath(sp.procBase, m.Vaddr, m.Vaddr+m.Length), &st); err == nil {
+			return st.Mtim.Nano()
+		}
+		return 0
+	}
+	// Fall back to openInRoot + Fstat when the main thread has exited.
 	f, err := sp.getMappingFile(m)
 	if err != nil {
 		return 0
