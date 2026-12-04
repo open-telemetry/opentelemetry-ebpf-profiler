@@ -4,7 +4,6 @@
 package dotnet // import "go.opentelemetry.io/ebpf-profiler/interpreter/dotnet"
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/support"
 
-	cebpf "github.com/cilium/ebpf"
 	"github.com/elastic/go-freelru"
 
 	"go.opentelemetry.io/ebpf-profiler/host"
@@ -263,7 +261,7 @@ func (i *dotnetInstance) addRange(ebpf interpreter.EbpfHandler, pid libpf.PID,
 		unwinder = support.ProgUnwindDotnet10
 	}
 
-	rs := i.ranges[lowAddress]
+	var rs dotnetRangeSection
 	for _, prefix := range prefixes {
 		err := ebpf.UpdatePidInterpreterMapping(pid, prefix, unwinder,
 			host.FileID(stubTypeOrHdrMap), uint64(mapBase))
@@ -283,8 +281,7 @@ func (i *dotnetInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) err
 	failed := 0
 	for _, rs := range i.ranges {
 		for _, prefix := range rs.prefixes {
-			if err := ebpf.DeletePidInterpreterMapping(pid, prefix); err != nil &&
-				!errors.Is(err, cebpf.ErrKeyNotExist) {
+			if err := ebpf.DeletePidInterpreterMapping(pid, prefix); err != nil {
 				log.Debugf("Failed to remove page 0x%x/%d for PID %d: %v",
 					prefix.Key, prefix.Length, pid, err)
 				failed++

@@ -16,7 +16,6 @@ import (
 	"strings"
 	"unsafe"
 
-	cebpf "github.com/cilium/ebpf"
 	"github.com/elastic/go-freelru"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -397,17 +396,14 @@ func (i *beamInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error
 	err := ebpf.DeleteProcData(libpf.BEAM, pid)
 	failed := 0
 	for prefix := range i.prefixes {
-		if err2 := ebpf.DeletePidInterpreterMapping(pid, prefix); err2 != nil &&
-			!errors.Is(err2, cebpf.ErrKeyNotExist) {
+		if err2 := ebpf.DeletePidInterpreterMapping(pid, prefix); err2 != nil {
 			log.Debugf("Failed to remove page 0x%x/%d for PID %d: %v",
 				prefix.Key, prefix.Length, pid, err2)
 			failed++
 		}
-		delete(i.prefixes, prefix)
 	}
 	if failed > 0 {
-		err = errors.Join(err,
-			fmt.Errorf("failed to remove %d pages of beamInstance from PID %d", failed, pid))
+		err = errors.Join(err, fmt.Errorf("failed to remove %d pages", failed))
 	}
 	if err != nil {
 		return fmt.Errorf("failed to detach beamInstance from PID %d: %w", pid, err)
