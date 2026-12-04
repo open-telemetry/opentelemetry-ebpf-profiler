@@ -55,7 +55,7 @@ int uprobe_heap_alloc(struct pt_regs *ctx)
   DEBUG_PRINT("heap_usdt: alloc pid=%u ptr=%lx", pid, user);
   DEBUG_PRINT("heap_usdt: alloc size=%lu weighted_bytes=%lu", size, weighted_bytes);
 
-  PerCPURecord *record =
+  PerCPURecord *record __free(record) =
     prepare_trace(origin_id_heap_alloc, pid, tid, group_leader, bpf_ktime_get_boot_ns());
   if (!record) {
     return 0;
@@ -65,7 +65,6 @@ int uprobe_heap_alloc(struct pt_regs *ctx)
   // unwinding appends.
   u64 *values = push_context_values(&record->trace, 3);
   if (!values) {
-    record_release(record);
     return 0;
   }
   values[0] = weighted_bytes;

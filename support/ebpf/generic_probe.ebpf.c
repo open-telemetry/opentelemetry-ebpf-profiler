@@ -22,14 +22,13 @@ static EBPF_INLINE int probe__generic(struct pt_regs *ctx, const u64 *value)
 
   u64 ts = bpf_ktime_get_boot_ns();
 
-  PerCPURecord *record = prepare_trace(origin_id_probe, pid, tid, group_leader, ts);
+  PerCPURecord *record __free(record) = prepare_trace(origin_id_probe, pid, tid, group_leader, ts);
   if (!record) {
     return 0;
   }
   if (value) {
     u64 *values = push_context_values(&record->trace, 1);
     if (!values) {
-      record_release(record);
       return 0;
     }
     values[0] = *value;

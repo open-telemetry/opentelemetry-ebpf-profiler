@@ -525,7 +525,7 @@ save_state:
 SEC("multi/unwind_ruby")
 static EBPF_INLINE int unwind_ruby(struct pt_regs *ctx)
 {
-  PerCPURecord *record = record_get();
+  PerCPURecord *record __free(record) = record_get();
   if (!record)
     return -1;
 
@@ -605,5 +605,5 @@ static EBPF_INLINE int unwind_ruby(struct pt_regs *ctx)
   error = walk_ruby_stack(record, rubyinfo, current_ctx_addr, &unwinder);
 exit:
   record->state.unwind_error = error;
-  return record_tail_call(ctx, record, unwinder);
+  return record_tail_call(record, ctx, unwinder);
 }

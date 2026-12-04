@@ -209,7 +209,7 @@ leave_php:
 SEC("multi/unwind_php")
 static EBPF_INLINE int unwind_php(struct pt_regs *ctx)
 {
-  PerCPURecord *record = record_get();
+  PerCPURecord *record __free(record) = record_get();
   if (!record)
     return -1;
 
@@ -264,5 +264,5 @@ static EBPF_INLINE int unwind_php(struct pt_regs *ctx)
   unwinder = walk_php_stack(record, phpinfo, is_jitted);
 
 exit:
-  return record_tail_call(ctx, record, unwinder);
+  return record_tail_call(record, ctx, unwinder);
 }

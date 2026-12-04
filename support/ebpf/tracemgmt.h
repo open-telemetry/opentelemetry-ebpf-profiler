@@ -457,9 +457,12 @@ static inline EBPF_INLINE bool report_pid(void *ctx, u64 pid_tgid, int ratelimit
   return true;
 }
 
-// Return the per-cpu record for the running chain.
-// As each per-cpu array only has 1 entry, we hard-code 0 as the key. The
-// return value can never be NULL; checks only exist to pass the verifier.
+// Return the per-cpu record for the running chain. As each per-cpu
+// array only has 1 entry, we hard-code 0 as the key. The return value can
+// never be NULL; checks only exist to pass the verifier.
+//
+// Only to be used in "multi" programs, assigned to an auto-cleanup variable:
+//   PerCPURecord *record __free(record) = record_get();
 static inline EBPF_INLINE PerCPURecord *record_get(void)
 {
   int key0 = 0;
@@ -467,14 +470,20 @@ static inline EBPF_INLINE PerCPURecord *record_get(void)
 }
 
 // Release the claim taken by record_acquire(); atomic decrement, no-op in
-// the coredump build. Must be called exactly once by the owner on every
-// exit path (unwind_stop(), abandon paths, tail call failure).
+// the coredump build.
 static inline EBPF_INLINE void record_release(PerCPURecord *record)
 {
 #ifndef TESTING_COREDUMP
   // Decrement via atomic add: BPF xadd has no sub on kernels < 5.12.
   __sync_fetch_and_add(&record->inUse, (u32)-1);
 #endif
+}
+
+static inline EBPF_INLINE void __free_record(PerCPURecord **owner)
+{
+  if (*owner) {
+    record_release(*owner);
+  }
 }
 
 // Claim the record for a new unwind and reset it to pristine state. Returns
@@ -771,9 +780,8 @@ static inline EBPF_INLINE void push_kernel_frames(void *ctx, Trace *trace)
   }
 }
 
-// Send the trace to userspace via the `trace_events` ringbuffer and release
-// the record.
-static inline EBPF_INLINE void record_send_and_release(PerCPURecord *record)
+// Send the trace to userspace via the `trace_events` ringbuffer.
+static inline EBPF_INLINE void record_send(PerCPURecord *record)
 {
   Trace *trace  = &record->trace;
   u64 send_size = __builtin_offsetof(struct Trace, variable_data) + trace->variable_data_end;
@@ -791,7 +799,6 @@ static inline EBPF_INLINE void record_send_and_release(PerCPURecord *record)
   if (bpf_ringbuf_output(&trace_events, trace, send_size, BPF_RB_NO_WAKEUP) < 0) {
     increment_metric(metricID_BPFRingbufOutputErr);
   }
-  record_release(record);
 }
 
 // is_kernel_address checks if the given address looks like virtual address to kernel memory.
@@ -1028,9 +1035,9 @@ static inline EBPF_INLINE int get_next_unwinder_after_interpreter()
   return PROG_UNWIND_NATIVE;
 }
 
-// Tail call to the next unwinder program on behalf of the record owner.
-// Handles the tail call budget accounting and releases the record on failure.
-static inline EBPF_INLINE int record_tail_call(void *ctx, PerCPURecord *record, int next)
+// Tail call to the next unwinder program on behalf of the record owner,
+// handling the tail call budget accounting.
+static inline EBPF_INLINE int record_tail_call(PerCPURecord *record, void *ctx, int next)
 {
   if (record->tailCalls >= 29) {
     // The maximum tail call count we need to support on older kernels is 32. At this point
@@ -1048,7 +1055,6 @@ static inline EBPF_INLINE int record_tail_call(void *ctx, PerCPURecord *record, 
   return call_unwind_program(ctx, next);
 #else
   bpf_tail_call(ctx, &perf_progs, next);
-  record_release(record);
   return -1;
 #endif
 }
@@ -1196,8 +1202,8 @@ static inline EBPF_INLINE ErrorCode get_usermode_regs(struct pt_regs *ctx, Unwin
 #endif // TESTING_COREDUMP
 
 // prepare_trace resets the per-CPU record and fills in the trace header. It
-// returns NULL if the trace should be dropped. Callers may push context values
-// before handing the record to unwind_trace.
+// returns NULL if the trace should be dropped. Callers must adopt the
+// returned claim with __free(record) so it is released on every return path.
 static inline EBPF_INLINE PerCPURecord *
 prepare_trace(u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestamp)
 {
@@ -1269,7 +1275,6 @@ unwind_trace(struct pt_regs *ctx, PerCPURecord *record, bool kernel_frames)
     if (report_pid(ctx, pid_tgid, RATELIMIT_ACTION_DEFAULT)) {
       increment_metric(metricID_NumProcNew);
     }
-    record_release(record);
     return 0;
   }
 
@@ -1281,7 +1286,7 @@ unwind_trace(struct pt_regs *ctx, PerCPURecord *record, bool kernel_frames)
 
 exit:
   record->state.unwind_error = error;
-  return record_tail_call(ctx, record, unwinder);
+  return record_tail_call(record, ctx, unwinder);
 }
 
 // collect_trace captures a trace without context values, including kernel
@@ -1289,7 +1294,8 @@ exit:
 static inline EBPF_INLINE int collect_trace(
   struct pt_regs *ctx, u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestamp)
 {
-  PerCPURecord *record = prepare_trace(origin, pid, tid, group_leader, trace_timestamp);
+  PerCPURecord *record __free(record) =
+    prepare_trace(origin, pid, tid, group_leader, trace_timestamp);
   if (!record) {
     return 0;
   }

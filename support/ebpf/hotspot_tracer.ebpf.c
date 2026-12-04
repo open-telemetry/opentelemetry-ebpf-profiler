@@ -912,7 +912,7 @@ hotspot_unwind_one_frame(PerCPURecord *record, HotspotProcInfo *ji, bool maybe_t
 SEC("multi/unwind_hotspot")
 static EBPF_INLINE int unwind_hotspot(struct pt_regs *ctx)
 {
-  PerCPURecord *record = record_get();
+  PerCPURecord *record __free(record) = record_get();
   if (!record)
     return -1;
 
@@ -945,5 +945,5 @@ static EBPF_INLINE int unwind_hotspot(struct pt_regs *ctx)
 
 exit:
   record->state.unwind_error = error;
-  return record_tail_call(ctx, record, unwinder);
+  return record_tail_call(record, ctx, unwinder);
 }

@@ -9,7 +9,8 @@
 static EBPF_INLINE void
 send_sample_trace(void *ctx, u32 pid, u32 tid, u8 test_case, bool capture_kernel_frames)
 {
-  PerCPURecord *record = prepare_trace(origin_id_sampling, pid, tid, 0, bpf_ktime_get_boot_ns());
+  PerCPURecord *record __free(record) =
+    prepare_trace(origin_id_sampling, pid, tid, 0, bpf_ktime_get_boot_ns());
   if (!record) {
     return;
   }
@@ -27,7 +28,6 @@ send_sample_trace(void *ctx, u32 pid, u32 tid, u8 test_case, bool capture_kernel
   if (capture_kernel_frames) {
     u64 *values = push_context_values(trace, 3);
     if (!values) {
-      record_release(record);
       return;
     }
     values[0] = 0x123456789abcdef0;
@@ -41,7 +41,7 @@ send_sample_trace(void *ctx, u32 pid, u32 tid, u8 test_case, bool capture_kernel
     data[0] = 1337;
   }
   trace->frame_data_end = end_variable_data(trace, sizeof(u64));
-  record_send_and_release(record);
+  record_send(record);
 }
 
 SEC("tracepoint/integration/sched_switch")

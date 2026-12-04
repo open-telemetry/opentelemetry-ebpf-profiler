@@ -13,6 +13,9 @@ extern u32 with_debug_output;
 #define __type(name, val)  typeof(val) *name
 #define __array(name, val) typeof(val) *name[]
 
+// Kernel style cleanup attribute definition
+#define __free(name) __attribute__((cleanup(__free_##name)))
+
 #if defined(TESTING_COREDUMP)
 
   // BPF_RODATA_VAR declares a global variable in the .rodata section,
