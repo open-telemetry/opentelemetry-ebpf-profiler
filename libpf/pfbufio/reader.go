@@ -226,19 +226,11 @@ func (r *Reader) Seek(offset int64, whence int) (int64, error) {
 	if offset < r.start {
 		return 0, errOffset
 	}
-	if r.zeroCopy {
-		// The borrowed view must never be written to. If the target is
-		// within the loaded view before the section limit, just adjust
-		// the position: ReadSlice and SearchSlice slice the buffer as
-		// [pos:nlim]. Otherwise drop the window and let the next fill()
-		// serve the new position.
-		viewStart := r.off - int64(r.nbuf)
-		if offset >= viewStart && offset <= viewStart+int64(r.nlim) {
-			r.pos = int(offset - viewStart)
-			return offset - r.start, nil
-		}
-		r.off = offset
-		r.flush()
+	// Seeking within the loaded buffer, up to the section limit, only moves
+	// the position: ReadSlice and SearchSlice slice the buffer as [pos:nlim].
+	bufStart := r.off - int64(r.nbuf)
+	if offset >= bufStart && offset <= bufStart+int64(r.nlim) {
+		r.pos = int(offset - bufStart)
 		return offset - r.start, nil
 	}
 	r.off = offset
@@ -355,6 +347,8 @@ func (r *Reader) Read(p []byte) (n int, err error) {
 			}
 			fn, ferr := r.source.ReadAt(p[n:n+int(toRead)], r.off)
 			r.off += int64(fn)
+			// buf no longer ends at off, which the Seek fast path assumes.
+			r.flush()
 			n += fn
 			return n, ferr
 		}
