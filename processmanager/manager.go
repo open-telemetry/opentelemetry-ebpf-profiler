@@ -277,8 +277,7 @@ func (pm *ProcessManager) symbolizeFrame(pid libpf.PID, data []uint64, frames *l
 		return nil
 	}
 
-	return fmt.Errorf("no matching interpreter instance (of len %d): %w",
-		len(pm.interpreters[pid]), errSymbolizationNotSupported)
+	return errSymbolizationNotSupported
 }
 
 func (pm *ProcessManager) appendKernelFrames(addrs []uint64, dst *libpf.Frames) (uint64, uint64) {

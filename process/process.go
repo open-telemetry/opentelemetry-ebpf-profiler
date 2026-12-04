@@ -291,10 +291,12 @@ func trimMappingPath(path string) string {
 func iterateMappings(mapsFile io.Reader, callback func(m RawMapping) bool) (uint32, error) {
 	numParseErrors := uint32(0)
 	scanner := bufio.NewScanner(mapsFile)
-	scanBuf := libpf.GetBuffer(4096)
+	// Most non-trivial processes have /proc/<pid>/maps larger than 4 KiB;
+	// using a 32 KiB pooled buffer reduces read(2) syscalls and kernel/user transitions.
+	scanBuf := libpf.GetBuffer(32768)
 	defer libpf.PutBuffer(scanBuf)
 
-	scanner.Buffer(scanBuf, 8192)
+	scanner.Buffer(scanBuf, 32768)
 	for scanner.Scan() {
 		var fields [6]string
 		var addrs [2]string
@@ -588,6 +590,18 @@ func (sp *systemProcess) OpenMappingFile(m *RawMapping) (fs.File, error) {
 }
 
 func (sp *systemProcess) GetMappingFileLastModified(m *RawMapping) int64 {
+	if !m.IsFileBacked() {
+		return 0
+	}
+	if !sp.mainThreadExit {
+		// Stat the map_files magic symlink directly (1 syscall, no *os.File/finalizer).
+		var st unix.Stat_t
+		if err := unix.Stat(mapFilesPath(sp.procBase, m.Vaddr, m.Vaddr+m.Length), &st); err == nil {
+			return st.Mtim.Nano()
+		}
+		return 0
+	}
+	// Fall back to openInRoot + Fstat when the main thread has exited.
 	f, err := sp.getMappingFile(m)
 	if err != nil {
 		return 0
