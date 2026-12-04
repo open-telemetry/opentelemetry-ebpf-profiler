@@ -1,5 +1,5 @@
 .PHONY: all all-common bloatcheck clean ebpf generate generate-collector test test-deps \
-	test-junit test-luajit-offsets test-coredump tidy go-mod-download protobuf docker-image agent license-check license-save \
+	test-junit test-luajit-offsets test-coredump fuzztidy go-mod-download protobuf docker-image agent license-check license-save \
 	integration-test-binaries integration-tests \
 	codespell lint format format-ebpf format-go pprof-execs \
 	processctx-execs tlsvar-execs host-integration-tests \
@@ -139,6 +139,15 @@ vanity-import-fix:
 test: generate ebpf test-deps test-coredump
 	# Without CGO the symblib C-API bindings are skipped as having no Go files.
 	CGO_ENABLED=1 go test $(GO_FLAGS) -tags $(GO_TAGS) ./...
+
+FUZZ_TIME ?= 30s
+FUZZ_TARGETS := processmanager:FuzzHandleDecodedTrace processmanager:FuzzHandleTraceRecord tracer:FuzzTriggerReportEvent
+
+fuzz: generate ebpf
+	for t in $(FUZZ_TARGETS); do \
+		CGO_ENABLED=1 go test -tags $(GO_TAGS) ./$${t%%:*} -run '^$$' -fuzz "^$${t##*:}\$$" \
+			-fuzztime $(FUZZ_TIME) || exit ; \
+	done
 
 test-coredump: generate ebpf
 	# tools/coredump tests build ebpf C-code using CGO to test it against coredumps
