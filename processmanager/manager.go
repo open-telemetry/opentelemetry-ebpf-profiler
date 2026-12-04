@@ -417,7 +417,23 @@ func (pm *ProcessManager) copyAndValidateTrace(raw []byte) (*traceEvent, error) 
 	}
 
 	e := pm.tracePool.Get().(*traceEvent)
-	*e = traceEvent{}
+	// Reset metadata fields individually instead of `*e = traceEvent{}` to avoid
+	// zeroing the fixed ~24 KiB e.raw array on every trace. Zeroing 24 KiB pulls
+	// ~384 write-allocate cache lines into L1D and evicts hot data, even though
+	// copy() only writes e.rawBytes()[:e.recordLen] and callers only read that slice.
+	e.CustomLabels = nil
+	e.Comm = libpf.Comm{}
+	e.ContextValues = nil
+	e.KernelFrames = nil
+	e.FrameData = nil
+	e.KTime = 0
+	e.CpuID = 0
+	e.TID = 0
+	e.PID = 0
+	e.NumFrames = 0
+	e.Origin = 0
+	e.TraceID = libpf.TraceID{}
+	e.SpanID = libpf.SpanID{}
 	e.recordLen = copy(e.rawBytes(), raw)
 	// Validate the copy, so validation and decoding always see the same bytes.
 	if err := validateRecord(e.rawBytes()[:e.recordLen]); err != nil {
