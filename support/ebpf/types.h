@@ -362,6 +362,10 @@ enum {
   // number of thread context attribute payloads truncated to fit the buffer
   metricID_UnwindThreadContextAttrsTruncated,
 
+  // number of probe events dropped because the per-CPU record was already in
+  // use by an in-flight unwind of another probe on the same CPU
+  metricID_NestedEventDrop,
+
   //
   // Metric IDs above are for counters (cumulative values)
   //
@@ -948,6 +952,9 @@ typedef struct PerCPURecord {
   };
   // Mask to indicate which unwinders are complete
   u32 unwindersDone;
+
+  // Set while an unwind owns this record.
+  u32 inUse;
 
   // tailCalls tracks the number of calls to bpf_tail_call().
   u8 tailCalls;

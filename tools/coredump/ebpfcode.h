@@ -78,7 +78,7 @@ long bpf_ringbuf_output(UNUSED void *ringbuf, void *data, UNUSED u64 size, UNUSE
   return __cgo_ctx->ret = __bpf_copy_frame(__cgo_ctx->id, data);
 }
 
-int bpf_tail_call(void *ctx, UNUSED void *map, int index)
+int call_unwind_program(void *ctx, int index)
 {
   switch (index) {
   case PROG_UNWIND_STOP: return unwind_stop(ctx);
