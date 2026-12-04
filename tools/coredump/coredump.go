@@ -19,7 +19,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/process"
 	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
-	"go.opentelemetry.io/ebpf-profiler/times"
 )
 
 // #include <stdlib.h>
@@ -227,8 +226,6 @@ func ExtractTraces(pr process.Process, debug bool,
 	// Exit the process and unload its executables to catch entries keyed by
 	// file ID that are never removed.
 	manager.SynchronizeProcess(exitedProcess{pr})
-	manager.BatchSubmitted(times.GetKTime())
-	manager.Close()
 	if err := manager.UnloadUnusedExecutables(); err != nil {
 		return nil, fmt.Errorf("failed to unload executables: %v", err)
 	}
