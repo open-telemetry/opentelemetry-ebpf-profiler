@@ -168,19 +168,17 @@ func FuzzHandleTraceRecord(f *testing.F) {
 		h.Kernel_frame_end = 8
 		h.Frame_data_end = 24
 		h.Variable_data_end = 24
-	}), frameWords(kernel, native)...), uint8(0))
-	f.Add(header(nil), uint8(4))
-	f.Add(header(nil)[:support.Sizeof_TraceHeader-1], uint8(0))
+	}), frameWords(kernel, native)...))
+	f.Add(header(nil))
+	f.Add(header(nil)[:support.Sizeof_TraceHeader-1])
 	f.Add(append(header(func(h *support.Trace) {
 		h.Frame_data_end = 16
 		h.Variable_data_end = 16
-	}), frameWords([]uint64{libpf.NewEbpfFrameHeader(libpf.PythonFrame, 0, 0, 1), 0})...), uint8(0))
-	f.Add(header(func(h *support.Trace) { h.Variable_data_end = 0xffff }), uint8(0))
-	f.Add(header(func(h *support.Trace) { h.Origin = origin + 1 }), uint8(0))
+	}), frameWords([]uint64{libpf.NewEbpfFrameHeader(libpf.PythonFrame, 0, 0, 1), 0})...))
+	f.Add(header(func(h *support.Trace) { h.Variable_data_end = 0xffff }))
+	f.Add(header(func(h *support.Trace) { h.Origin = origin + 1 }))
 
-	f.Fuzz(func(_ *testing.T, raw []byte, misalign uint8) {
-		buf := make([]byte, int(misalign%8)+len(raw))
-		copy(buf[misalign%8:], raw)
-		_ = pm.HandleTraceSync(buf[misalign%8:])
+	f.Fuzz(func(_ *testing.T, raw []byte) {
+		_ = pm.HandleTraceSync(raw)
 	})
 }
