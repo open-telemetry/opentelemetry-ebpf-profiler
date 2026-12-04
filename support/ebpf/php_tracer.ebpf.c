@@ -134,10 +134,9 @@ static EBPF_INLINE int walk_php_stack(PerCPURecord *record, PHPProcInfo *phpinfo
   // If PHP data is not available, all frames have been processed, then
   // continue with native unwinding.
   if (!execute_data) {
-    return get_next_unwinder_after_interpreter();
+    goto leave_php;
   }
 
-  int unwinder  = PROG_UNWIND_PHP;
   u32 type_info = 0;
   for (u64 i = 0; i < FRAMES_PER_WALK_PHP_STACK; ++i) {
     int metric = process_php_frame(record, phpinfo, is_jitted, execute_data, &type_info);
@@ -145,7 +144,8 @@ static EBPF_INLINE int walk_php_stack(PerCPURecord *record, PHPProcInfo *phpinfo
       increment_metric((u32)metric);
     }
     if (metric != metricID_UnwindPHPFrames) {
-      goto err;
+      execute_data = NULL;
+      goto leave_php;
     }
 
     // Get current_execute_data->prev_execute_data
@@ -156,51 +156,53 @@ static EBPF_INLINE int walk_php_stack(PerCPURecord *record, PHPProcInfo *phpinfo
       DEBUG_PRINT(
         "Failed to read current_execute_data->prev_execute_data (0x%lx)", (u64)execute_data);
       increment_metric(metricID_UnwindPHPErrBadZendExecuteData);
-      goto err;
+      execute_data = NULL;
+      goto leave_php;
     }
 
     // Check end-of-stack and end of current interpreter loop stack conditions
     if (!execute_data || (mixed_traces && (type_info & ZEND_CALL_TOP))) {
       DEBUG_PRINT("Top-of-stack, with next execute_data=0x%lx", (u64)execute_data);
-      // JIT'd PHP code needs special support for recovering the return address on both amd64
-      // and arm.
-      // Essentially we have two cases here:
-      // 1) The PC corresponds to something in the interpreter loop. We have stack
-      //    deltas for this, so we don't need to do anything.
-      // 2) The PC corresponds to something in the JIT region. We don't have stack
-      //    deltas for this, so we need to use the previously recovered address.
-      //    This previously recovered return address corresponds to an address inside
-      //    "execute_ex" (the PHP interpreter loop). In particular, the asm looks like this:
-      //    jmp [r15]
-      //    mov rax, imm <==== This is the return address we previously recovered
-      //    This approach only works because the address we're using here is inside the
-      //    interpreter loop and on the same native stack frame: otherwise we'd need to
-      //    get the next unwinder instead.
-      // This is only necessary when it's the last function because walking the PHP
-      // stack is enough for the other functions.
-      if (is_jitted) {
-        record->state.pc             = phpinfo->jit_return_address;
-        record->state.return_address = false;
-        if (resolve_unwind_mapping(record, &unwinder) != ERR_OK) {
-          unwinder = PROG_UNWIND_STOP;
-        }
-      } else {
-        unwinder = get_next_unwinder_after_interpreter();
-      }
-      break;
+      goto leave_php;
     }
   }
 
+  // More frames remain, continue in the next PHP unwinder round.
+  record->phpUnwindState.zend_execute_data = execute_data;
+  return PROG_UNWIND_PHP;
+
+leave_php:
   if (!execute_data) {
     unwinder_mark_done(record, PROG_UNWIND_PHP);
   }
   record->phpUnwindState.zend_execute_data = execute_data;
-  return unwinder;
+  if (!is_jitted) {
+    return get_next_unwinder_after_interpreter();
+  }
 
-err:
-  unwinder_mark_done(record, PROG_UNWIND_PHP);
-  record->phpUnwindState.zend_execute_data = NULL;
-  return get_next_unwinder_after_interpreter();
+  // JIT'd PHP code needs special support for recovering the return address on both amd64
+  // and arm.
+  // Essentially we have two cases here:
+  // 1) The PC corresponds to something in the interpreter loop. We have stack
+  //    deltas for this, so we don't need to do anything.
+  // 2) The PC corresponds to something in the JIT region. We don't have stack
+  //    deltas for this, so we need to use the previously recovered address.
+  //    This previously recovered return address corresponds to an address inside
+  //    "execute_ex" (the PHP interpreter loop). In particular, the asm looks like this:
+  //    jmp [r15]
+  //    mov rax, imm <==== This is the return address we previously recovered
+  //    This approach only works because the address we're using here is inside the
+  //    interpreter loop and on the same native stack frame: otherwise we'd need to
+  //    get the next unwinder instead.
+  // This is only necessary when it's the last function because walking the PHP
+  // stack is enough for the other functions.
+  int unwinder                 = PROG_UNWIND_PHP;
+  record->state.pc             = phpinfo->jit_return_address;
+  record->state.return_address = false;
+  if (resolve_unwind_mapping(record, &unwinder) != ERR_OK) {
+    unwinder = PROG_UNWIND_STOP;
+  }
+  return unwinder;
 }
 
 // unwind_php is the tail call destination for PROG_UNWIND_PHP.
@@ -226,7 +228,7 @@ static EBPF_INLINE int unwind_php(struct pt_regs *ctx)
 
   increment_metric(metricID_UnwindPHPAttempts);
 
-  if (!record->phpUnwindState.zend_execute_data) {
+  if (!record->phpUnwindState.zend_execute_data && !unwinder_is_done(record, PROG_UNWIND_PHP)) {
     // Get executor_globals.current_execute_data
     if (bpf_probe_read_user(
           &record->phpUnwindState.zend_execute_data,
