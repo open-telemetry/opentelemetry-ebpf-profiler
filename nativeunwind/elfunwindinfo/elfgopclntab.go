@@ -450,46 +450,148 @@ func (g *Gopclntab) getCUFileOffset(index int) int {
 	return int(int32(binary.LittleEndian.Uint32(g.scratch[:4])))
 }
 
-// LookupSymbol searches for a given symbol in .gopclntab.
-func (g *Gopclntab) LookupSymbol(symbol libpf.SymbolName) (*libpf.Symbol, error) {
-	nameOffs := make(map[int32]libpf.Void)
+// walkFuncMap streams the function lookup map and function descriptors through
+// two independent 64 KiB pfbufio readers so sequential scans do not thrash
+// the File's 4 KiB page cache.
+func (g *Gopclntab) walkFuncMap(
+	visitor func(pc, endPc uintptr, fun *pclntabFunc) error,
+) (start, end uintptr, err error) {
+	mapRdr := pfbufio.Reader{}
+	mapRdr.Init(g.r, g.headerOffset+int64(g.pclnOffset),
+		int64(g.numFuncs+1)*int64(g.funcMapSize))
+	defer mapRdr.Release()
+
+	descRdr := pfbufio.Reader{}
+	descRdr.Init(g.r, g.headerOffset+int64(g.pclnOffset), int64(g.size-g.pclnOffset))
+	defer descRdr.Release()
+
+	pcSize := int(g.ptrSize)
+	if g.version >= go1_18 {
+		pcSize = 4
+	}
+	descSize := pcSize + int(unsafe.Sizeof(pclntabFunc{}))
+
+	readMapEntry := func() (uintptr, uintptr, error) {
+		b, err := mapRdr.ReadN(int(g.funcMapSize))
+		if err != nil {
+			return 0, 0, err
+		}
+		if g.version >= go1_18 {
+			return g.textStart + uintptr(binary.LittleEndian.Uint32(b[0:4])),
+				uintptr(binary.LittleEndian.Uint32(b[4:8])), nil
+		}
+		return uintptr(binary.LittleEndian.Uint64(b[0:8])),
+			uintptr(binary.LittleEndian.Uint64(b[8:16])), nil
+	}
+
+	readSentinelPC := func() (uintptr, error) {
+		b, err := mapRdr.ReadN(pcSize)
+		if err != nil {
+			return 0, err
+		}
+		if g.version >= go1_18 {
+			return g.textStart + uintptr(binary.LittleEndian.Uint32(b)), nil
+		}
+		return uintptr(binary.LittleEndian.Uint64(b)), nil
+	}
+
+	if g.numFuncs == 0 {
+		pc, err := readSentinelPC()
+		return pc, pc, err
+	}
+
+	startPc, funcOff, err := readMapEntry()
+	if err != nil {
+		return 0, 0, fmt.Errorf("func 0 map entry is unreadable: %w", err)
+	}
+	pc := startPc
+	for i := 0; i < g.numFuncs; i++ {
+		if _, err := descRdr.Seek(int64(funcOff), io.SeekStart); err != nil {
+			return 0, 0, fmt.Errorf("func %d descriptor is invalid: %w", i, err)
+		}
+		data, err := descRdr.ReadN(descSize)
+		if err != nil {
+			return 0, 0, fmt.Errorf("func %d descriptor is invalid: %w", i, err)
+		}
+		var funcPc uintptr
+		if g.version >= go1_18 {
+			funcPc = g.textStart + uintptr(binary.LittleEndian.Uint32(data[0:4]))
+		} else {
+			funcPc = uintptr(binary.LittleEndian.Uint64(data[0:8]))
+		}
+		if pc != funcPc {
+			return 0, 0, fmt.Errorf("func %d descriptor is invalid (pc %x/%x)", i, pc, funcPc)
+		}
+		fun := (*pclntabFunc)(unsafe.Pointer(&data[pcSize]))
+
+		var endPc, nextOff uintptr
+		if i+1 < g.numFuncs {
+			endPc, nextOff, err = readMapEntry()
+		} else {
+			endPc, err = readSentinelPC()
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("func %d map entry is unreadable: %w", i+1, err)
+		}
+
+		if err := visitor(pc, endPc, fun); err != nil {
+			return 0, 0, err
+		}
+		pc = endPc
+		funcOff = nextOff
+	}
+	return startPc, pc, nil
+}
+
+// LookupSymbols searches for the given symbols in .gopclntab, filling Address
+// and Size for each symbol found. Unresolved symbols keep Address == 0.
+func (g *Gopclntab) LookupSymbols(symbols []libpf.Symbol) error {
+	pending := make(map[libpf.SymbolName]int, len(symbols))
+	for i, sym := range symbols {
+		if sym.Address == 0 && sym.Size == 0 {
+			pending[sym.Name] = i
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+
+	offsets := make(map[int32]int, len(pending))
 	rdr := pfbufio.Reader{}
 	defer rdr.Release()
 	rdr.Init(g.r, g.headerOffset+int64(g.funcnameOffset), int64(g.cuOffset-g.funcnameOffset))
 	err := rdr.WalkAllStrings(func(offs int64, name string) error {
-		if name == string(symbol) {
-			nameOffs[int32(offs)] = libpf.Void{}
+		if idx, ok := pending[libpf.SymbolName(name)]; ok {
+			delete(pending, libpf.SymbolName(name))
+			offsets[int32(offs)] = idx
+			if len(pending) == 0 {
+				return io.EOF
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if len(nameOffs) == 0 {
-		return nil, libpf.ErrSymbolNotFound
+	if len(offsets) == 0 {
+		return nil
 	}
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	for i := 0; i < g.numFuncs; i++ {
-		_, funcOff, ok := g.getFuncMapEntry(i)
-		if !ok {
-			return nil, fmt.Errorf("failed to read function map entry %d", i)
+	_, _, err = g.walkFuncMap(func(pc, endPc uintptr, fun *pclntabFunc) error {
+		if idx, ok := offsets[fun.nameOff]; ok {
+			symbols[idx].Address = libpf.SymbolValue(pc)
+			symbols[idx].Size = uint64(endPc - pc)
+			delete(offsets, fun.nameOff)
+			if len(offsets) == 0 {
+				return io.EOF
+			}
 		}
-		pc, fun, ok := g.getFunc(funcOff)
-		if !ok {
-			continue
-		}
-		if _, ok := nameOffs[fun.nameOff]; ok {
-			nextPc, _, _ := g.getFuncMapEntry(i + 1)
-			return &libpf.Symbol{
-				Name:    symbol,
-				Address: libpf.SymbolValue(pc),
-				Size:    uint64(nextPc - pc),
-			}, nil
-		}
+		return nil
+	})
+	if err != nil && err != io.EOF {
+		return err
 	}
-	return nil, libpf.ErrSymbolNotFound
+	return nil
 }
 
 // NewGopclntab parses and returns the parsed data for further operations.
@@ -1020,24 +1122,15 @@ func (ee *elfExtractor) parseGoPclntab() error {
 	}
 
 	var pcv pcval
-	// Iterate the golang PC to function lookup table (sorted by PC)
-	for i := 0; i < g.numFuncs; i++ {
-		mapPc, funcOff, ok := g.getFuncMapEntry(i)
-		if !ok {
-			return fmt.Errorf("func %v map entry is unreadable", i)
-		}
-		funcPc, fun, ok := g.getFunc(funcOff)
-		if !ok || mapPc != funcPc {
-			return fmt.Errorf("func %v descriptor is invalid (pc %x/%x)",
-				i, mapPc, funcPc)
-		}
+	maxPcfileOff := int32(0)
+	var firstFileIndex map[int32]int32
+	if len(cuStrategy) > 0 {
+		firstFileIndex = make(map[int32]int32)
+	}
 
-		endPc, _, ok := g.getFuncMapEntry(i + 1)
-		if !ok {
-			return fmt.Errorf("func %v map entry is unreadable", i+1)
-		}
+	start, end, err := g.walkFuncMap(func(pc, endPc uintptr, fun *pclntabFunc) error {
 		bb := sdtypes.BasicBlock{
-			Start: uint64(funcPc),
+			Start: uint64(pc),
 			End:   uint64(endPc),
 		}
 
@@ -1045,17 +1138,27 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		if info, ok := funcUnwindInfo[int32(fun.nameOff)]; ok {
 			bb.Deltas.Add(0, *info)
 			ee.intervals.Add(bb)
-			continue
+			return nil
 		}
 
 		// Use source file to determine strategy if possible, and default
 		// to using frame pointers in the unlikely case of no file info.
+		// Skip reading pcfileOff when cuStrategy is empty (e.g. arm64).
 		fileStrategy := defaultStrategy
-		if fun.pcfileOff != 0 {
-			if err := g.resetPcval(&pcv, fun.pcfileOff, uint(funcPc)); err != nil {
-				return fmt.Errorf("func %d pcfileOff: %w", i, err)
+		if len(cuStrategy) > 0 && fun.pcfileOff != 0 {
+			val, ok := firstFileIndex[fun.pcfileOff]
+			if !ok {
+				if err := g.resetPcval(&pcv, fun.pcfileOff, uint(pc)); err != nil {
+					return fmt.Errorf("func %x pcfileOff: %w", pc, err)
+				}
+				val = pcv.val
+				if fun.pcfileOff < maxPcfileOff {
+					firstFileIndex[fun.pcfileOff] = val
+				} else {
+					maxPcfileOff = fun.pcfileOff
+				}
 			}
-			cuIndex := int(pcv.val) + int(fun.npcData)
+			cuIndex := int(val) + int(fun.npcData)
 			if s, ok := cuStrategy[cuIndex]; ok {
 				fileStrategy = s
 			}
@@ -1065,27 +1168,29 @@ func (ee *elfExtractor) parseGoPclntab() error {
 			// Use stack frame-pointer delta
 			bb.Deltas.Add(0, sdtypes.UnwindInfoFramePointer)
 			ee.intervals.Add(bb)
-			continue
+			return nil
 		}
 
 		if fun.pcspOff == 0 {
 			// Some functions don't have PCSP info: skip them.
-			continue
+			return nil
 		}
 
 		// Generate stack deltas as the information is available
 		if err := g.resetPcval(&pcv, fun.pcspOff, 0); err != nil {
-			return fmt.Errorf("func %d pcspOff: %w", i, err)
+			return fmt.Errorf("func %x pcspOff: %w", pc, err)
 		}
 		if err := parsePclntab(&bb, &pcv, fileStrategy); err != nil {
 			return err
 		}
 		ee.intervals.Add(bb)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
 	// Filter out .gopclntab info from other sources
-	start, _, _ := g.getFuncMapEntry(0)
-	end, _, _ := g.getFuncMapEntry(g.numFuncs)
 	ee.hooks.golangHook(start, end)
 
 	return nil

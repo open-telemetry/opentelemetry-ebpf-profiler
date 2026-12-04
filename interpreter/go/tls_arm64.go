@@ -107,18 +107,23 @@ func extractRuntimeIsCgo(f *pfelf.File, b []byte, pc int64) (bool, int, error) {
 //	0x00000000000c22a8 <+24>:	ldr	x28, [x0, x27]
 //	0x00000000000c22ac <+28>:	ret
 func extractTLSGOffset(f *pfelf.File, pclntab *elfunwindinfo.Gopclntab) (int32, error) {
-	symbolName := "runtime.load_g.abi0"
-	sym, err := pclntab.LookupSymbol(libpf.SymbolName(symbolName))
-	if err != nil {
-		// Use runtime.load_g as backup, if we can not identify
-		// runtime.load_g.abi0. This can happen, if runtime.load_g.abi0
-		// is inlined into runtime.load_g.
-		symbolName = "runtime.load_g"
-		sym, err = pclntab.LookupSymbol(libpf.SymbolName(symbolName))
-		if err != nil {
-			return 0, err
+	symbols := []libpf.Symbol{
+		{Name: "runtime.load_g.abi0"},
+		{Name: "runtime.load_g"},
+	}
+	if err := pclntab.LookupSymbols(symbols); err != nil {
+		return 0, err
+	}
+	// Use runtime.load_g as backup if we cannot identify runtime.load_g.abi0
+	// (e.g. when runtime.load_g.abi0 is inlined into runtime.load_g).
+	sym := &symbols[0]
+	if sym.Address == 0 {
+		sym = &symbols[1]
+		if sym.Address == 0 {
+			return 0, libpf.ErrSymbolNotFound
 		}
 	}
+	symbolName := string(sym.Name)
 
 	pc := int64(sym.Address)
 	b, err := f.VirtualMemory(pc, 32, 32)

@@ -51,11 +51,16 @@ func TestExtractRuntimeIsCgo(t *testing.T) {
 			require.NoError(t, err)
 			defer pclntab.Close()
 
-			sym, err := pclntab.LookupSymbol(libpf.SymbolName("runtime.load_g.abi0"))
-			if err != nil {
-				sym, err = pclntab.LookupSymbol(libpf.SymbolName("runtime.load_g"))
+			symbols := []libpf.Symbol{
+				{Name: "runtime.load_g.abi0"},
+				{Name: "runtime.load_g"},
 			}
-			require.NoError(t, err)
+			require.NoError(t, pclntab.LookupSymbols(symbols))
+			sym := &symbols[0]
+			if sym.Address == 0 {
+				sym = &symbols[1]
+			}
+			require.NotZero(t, sym.Address)
 
 			pc := int64(sym.Address)
 			b, err := f.VirtualMemory(pc, 32, 32)
