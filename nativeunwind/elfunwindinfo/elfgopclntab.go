@@ -19,7 +19,10 @@ import (
 	"sync"
 	"unsafe"
 
+	lru "github.com/elastic/go-freelru"
+
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/hash"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
@@ -44,6 +47,18 @@ const (
 	textOffset = 22 * 8
 	// section name for the module data for Go 1.26+
 	moduleDataSectionName = ".go.module"
+
+	// funcIndexStride is the number of function map entries per in-memory
+	// index entry used by Symbolize (256 * 8 = 2 KiB window for Go 1.18+).
+	funcIndexStride = 256
+
+	// funcDataCacheSize bounds the per-binary LRU of decoded function
+	// descriptors used by Symbolize.
+	funcDataCacheSize = 1024
+
+	// cuFileCacheSize bounds the per-binary LRU mapping CU file-table
+	// indices to interned source file paths.
+	cuFileCacheSize = 256
 )
 
 // errNoPclntab is returned if the file has no .gopclntab data and
@@ -383,6 +398,23 @@ func findGoPclntab(ef *pfelf.File) (offset int64, size uintptr, err error) {
 	return offset, size, nil
 }
 
+// funcData caches the decoded symbolization metadata for one function.
+type funcData struct {
+	startPc   uintptr
+	npcData   int32
+	funcName  libpf.String
+	pcfileOff int32
+	pclnOff   int32
+}
+
+func hashUintptr(v uintptr) uint32 {
+	return uint32(hash.Uint64(uint64(v)))
+}
+
+func hashInt32(v int32) uint32 {
+	return uint32(hash.Uint64(uint64(uint32(v))))
+}
+
 // Gopclntab is the API for extracting data from .gopclntab
 type Gopclntab struct {
 	// dataRef keeps r open.
@@ -394,6 +426,7 @@ type Gopclntab struct {
 	size         uintptr
 
 	textStart uintptr
+	textEnd   uintptr
 	numFuncs  int
 	numFiles  uint
 
@@ -409,8 +442,15 @@ type Gopclntab struct {
 	pctabOffset    uintptr
 	pclnOffset     uintptr
 
-	// mu protects the reusable scratch buffers below.
+	// mu protects the Symbolize state and reusable scratch buffers below.
 	mu sync.Mutex
+	// funcIndex holds the PC of every funcIndexStride-th function map entry,
+	// plus the terminating sentinel entry, to locate the function map block
+	// to binary search without I/O.
+	funcIndex     []uintptr
+	funcDataCache *lru.LRU[uintptr, *funcData]
+	cuFileCache   *lru.LRU[int32, libpf.String]
+	initFailed    bool
 	// scratch and pcv are reused across Symbolize calls under mu so they do
 	// not escape to the heap on every ReadAt interface call.
 	scratch [128]byte
@@ -695,10 +735,20 @@ func NewGopclntab(ef *pfelf.File) (*Gopclntab, error) {
 	return g, nil
 }
 
-// Close releases the pfelf reader reference taken.
+// Close releases the pfelf reader reference and symbolization caches.
 func (g *Gopclntab) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.funcDataCache != nil {
+		g.funcDataCache.Purge()
+		g.funcDataCache = nil
+	}
+	if g.cuFileCache != nil {
+		g.cuFileCache.Purge()
+		g.cuFileCache = nil
+	}
+	g.funcIndex = nil
+	g.initFailed = false
 	g.r = nil
 	if g.dataRef == nil {
 		return nil
@@ -811,26 +861,146 @@ func (g *Gopclntab) mapPcval(offs int32, startPc, pc uint) (int32, bool) {
 	return g.pcv.val, true
 }
 
+// initSymbolization builds the in-memory sparse index of the function lookup
+// map (including the terminating sentinel entry) and allocates the small LRU
+// caches used by Symbolize (caller must hold g.mu).
+func (g *Gopclntab) initSymbolization() error {
+	rdr := pfbufio.Reader{}
+	defer rdr.Release()
+	rdr.Init(g.r, g.headerOffset+int64(g.pclnOffset),
+		int64(g.numFuncs+1)*int64(g.funcMapSize))
+
+	pcSize := int(g.ptrSize)
+	if g.version >= go1_18 {
+		pcSize = 4
+	}
+	readPCAt := func(entryIdx int) (uintptr, error) {
+		if _, err := rdr.Seek(int64(entryIdx)*int64(g.funcMapSize), io.SeekStart); err != nil {
+			return 0, err
+		}
+		b, err := rdr.ReadN(pcSize)
+		if err != nil {
+			return 0, err
+		}
+		if g.version >= go1_18 {
+			return g.textStart + uintptr(binary.LittleEndian.Uint32(b)), nil
+		}
+		return uintptr(binary.LittleEndian.Uint64(b)), nil
+	}
+
+	index := make([]uintptr, 0, g.numFuncs/funcIndexStride+2)
+	for i := 0; i < g.numFuncs; i += funcIndexStride {
+		pc, err := readPCAt(i)
+		if err != nil {
+			return err
+		}
+		index = append(index, pc)
+	}
+	endPc, err := readPCAt(g.numFuncs)
+	if err != nil {
+		return err
+	}
+	index = append(index, endPc)
+
+	funcDataCache, err := lru.New[uintptr, *funcData](funcDataCacheSize, hashUintptr)
+	if err != nil {
+		return err
+	}
+	cuFileCache, err := lru.New[int32, libpf.String](cuFileCacheSize, hashInt32)
+	if err != nil {
+		return err
+	}
+	g.textEnd = endPc
+	g.funcIndex = index
+	g.funcDataCache = funcDataCache
+	g.cuFileCache = cuFileCache
+	return nil
+}
+
+// findFunc returns the index of the function map entry covering pc, or -1
+// (caller must hold g.mu).
+func (g *Gopclntab) findFunc(pc uintptr) int {
+	// Locate the block in memory, then binary search it. The search lambda
+	// makes 'sort.Search' return the first entry that is larger than the pc.
+	// Thus -1 is needed to get index for the first entry which is equal or
+	// less than pc.
+	block := sort.Search(len(g.funcIndex), func(i int) bool {
+		return g.funcIndex[i] > pc
+	}) - 1
+	if block < 0 {
+		return -1
+	}
+	lo := block * funcIndexStride
+	n := min(funcIndexStride, g.numFuncs+1-lo)
+	failed := false
+	index := lo + sort.Search(n, func(i int) bool {
+		funcPc, _, ok := g.getFuncMapEntry(lo + i)
+		failed = failed || !ok
+		return !ok || funcPc > pc
+	}) - 1
+	if failed || index >= g.numFuncs {
+		return -1
+	}
+	return index
+}
+
+// getCachedFuncData returns the decoded symbolization metadata for funcOff
+// (caller must hold g.mu).
+func (g *Gopclntab) getCachedFuncData(funcOff uintptr) *funcData {
+	if fd, ok := g.funcDataCache.Get(funcOff); ok {
+		return fd
+	}
+	funcPc, fun, ok := g.getFunc(funcOff)
+	if !ok {
+		return nil
+	}
+	fd := &funcData{
+		startPc:   funcPc,
+		npcData:   fun.npcData,
+		funcName:  g.internString(g.funcnameOffset, g.cuOffset, int(fun.nameOff)),
+		pcfileOff: fun.pcfileOff,
+		pclnOff:   fun.pclnOff,
+	}
+	g.funcDataCache.Add(funcOff, fd)
+	return fd
+}
+
+// getCachedCUFile returns the interned source filename for cuIndex (caller
+// must hold g.mu).
+func (g *Gopclntab) getCachedCUFile(cuIndex int32) libpf.String {
+	if s, ok := g.cuFileCache.Get(cuIndex); ok {
+		return s
+	}
+	fileOff := g.getCUFileOffset(int(cuIndex))
+	if fileOff < 0 {
+		return libpf.NullString
+	}
+	s := g.internString(g.filetabOffset, g.pctabOffset, fileOff)
+	g.cuFileCache.Add(cuIndex, s)
+	return s
+}
+
 // Symbolize returns the file, line and function information for given PC.
 func (g *Gopclntab) Symbolize(pc uintptr) (sourceFile libpf.String, line uint, funcName libpf.String) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if g.r == nil {
+	if g.funcIndex == nil {
+		if g.r == nil || g.initFailed {
+			return libpf.NullString, 0, libpf.NullString
+		}
+		if g.initSymbolization() != nil {
+			g.initFailed = true
+			return libpf.NullString, 0, libpf.NullString
+		}
+	}
+
+	if pc < g.funcIndex[0] || pc >= g.textEnd {
 		return libpf.NullString, 0, libpf.NullString
 	}
 
-	// Binary search for the matching go function map entry. The search lambda
-	// makes 'sort.Search' return the first entry larger than pc, so -1 gives
-	// the entry <= pc. The extra sentinel entry at g.numFuncs bounds the end
-	// of Go code.
-	failed := false
-	index := sort.Search(g.numFuncs+1, func(i int) bool {
-		funcPc, _, ok := g.getFuncMapEntry(i)
-		failed = failed || !ok
-		return !ok || funcPc > pc
-	}) - 1
-	if failed || index < 0 || index >= g.numFuncs {
+	index := g.findFunc(pc)
+	if index < 0 {
 		return libpf.NullString, 0, libpf.NullString
 	}
 
@@ -838,21 +1008,19 @@ func (g *Gopclntab) Symbolize(pc uintptr) (sourceFile libpf.String, line uint, f
 	if !ok {
 		return libpf.NullString, 0, libpf.NullString
 	}
-	funcPc, fun, ok := g.getFunc(funcOff)
-	if !ok || mapPc != funcPc {
+	fd := g.getCachedFuncData(funcOff)
+	if fd == nil || mapPc != fd.startPc {
 		return libpf.NullString, 0, libpf.NullString
 	}
 
-	funcName = g.internString(g.funcnameOffset, g.cuOffset, int(fun.nameOff))
-	if fun.pcfileOff != 0 {
-		if fileIndex, ok := g.mapPcval(fun.pcfileOff, uint(funcPc), uint(pc)); ok {
-			if fileOff := g.getCUFileOffset(int(fileIndex + fun.npcData)); fileOff >= 0 {
-				sourceFile = g.internString(g.filetabOffset, g.pctabOffset, fileOff)
-			}
+	funcName = fd.funcName
+	if fd.pcfileOff != 0 {
+		if fileIndex, ok := g.mapPcval(fd.pcfileOff, uint(fd.startPc), uint(pc)); ok {
+			sourceFile = g.getCachedCUFile(fileIndex + fd.npcData)
 		}
 	}
-	if fun.pclnOff != 0 {
-		if lineNo, ok := g.mapPcval(fun.pclnOff, uint(funcPc), uint(pc)); ok {
+	if fd.pclnOff != 0 {
+		if lineNo, ok := g.mapPcval(fd.pclnOff, uint(fd.startPc), uint(pc)); ok {
 			line = uint(lineNo)
 		}
 	}

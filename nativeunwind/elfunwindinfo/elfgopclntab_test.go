@@ -333,7 +333,8 @@ func TestSymbolize(t *testing.T) {
 			table, err := gosym.NewTable(nil, gosym.NewLineTable(data, uint64(g.textStart)))
 			require.NoError(t, err)
 			require.NoError(t, ef.Close())
-			require.NotEmpty(t, table.Funcs)
+			// Cover several function index blocks.
+			require.Greater(t, len(table.Funcs), 2*funcIndexStride)
 
 			for i, fn := range table.Funcs {
 				file, line, name := g.Symbolize(uintptr(fn.Entry))
