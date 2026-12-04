@@ -30,5 +30,5 @@ static EBPF_INLINE int unwind_luajit([[maybe_unused]] struct pt_regs *ctx)
   increment_metric(metricID_UnwindLuaJITAttempts);
 
 exit:
-  return -1;
+  return record_tail_call(ctx, record, PROG_UNWIND_STOP);
 }
