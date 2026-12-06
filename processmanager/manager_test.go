@@ -36,12 +36,14 @@ func (nopEbpf) UpdateProcData(libpf.InterpreterType, libpf.PID, unsafe.Pointer) 
 
 type traceCapture struct {
 	traces []*libpf.Trace
+	keys   []samples.ResourceKey
 	// onReport, when set, is called for each reported trace.
 	onReport func()
 }
 
-func (tc *traceCapture) ReportTraceEvent(trace *libpf.Trace, _ *samples.TraceEventMeta) error {
+func (tc *traceCapture) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceEventMeta) error {
 	tc.traces = append(tc.traces, trace)
+	tc.keys = append(tc.keys, meta.ResourceKey())
 	if tc.onReport != nil {
 		tc.onReport()
 	}
