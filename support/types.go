@@ -25,6 +25,7 @@ const (
 	FrameMarkerLuaJIT  = 0xd
 	FrameMarkerBEAM    = 0xc
 	FrameMarkerGo      = 0xb
+	FrameMarkerCUDA    = 0xe
 )
 
 const (
