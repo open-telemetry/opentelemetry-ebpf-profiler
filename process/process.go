@@ -291,12 +291,10 @@ func trimMappingPath(path string) string {
 func iterateMappings(mapsFile io.Reader, callback func(m RawMapping) bool) (uint32, error) {
 	numParseErrors := uint32(0)
 	scanner := bufio.NewScanner(mapsFile)
-	// Most non-trivial processes have /proc/<pid>/maps larger than 4 KiB;
-	// using a 32 KiB pooled buffer reduces read(2) syscalls and kernel/user transitions.
-	scanBuf := libpf.GetBuffer(32768)
+	scanBuf := libpf.GetBuffer(65536)
 	defer libpf.PutBuffer(scanBuf)
 
-	scanner.Buffer(scanBuf, 32768)
+	scanner.Buffer(scanBuf, 65536)
 	for scanner.Scan() {
 		var fields [6]string
 		var addrs [2]string
