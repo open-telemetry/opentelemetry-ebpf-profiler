@@ -180,6 +180,7 @@ ifeq ($(strip $(KERNEL_VERSIONS)),)
 $(error KERNEL_VERSIONS is empty)
 endif
 endif
+
 integration-tests: integration-test-binaries
 	$(MAKE) --no-print-directory -O -k $(addprefix kernel-test-,$(KERNEL_VERSIONS))
 
