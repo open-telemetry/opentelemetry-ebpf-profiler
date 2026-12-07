@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -164,6 +165,10 @@ type Symbolizer struct {
 	bpf *bpfSymbolizer
 
 	reloadModules chan libpf.Void
+
+	// monitorCancel and monitorWG stop and track the StartMonitor goroutines.
+	monitorCancel context.CancelFunc
+	monitorWG     sync.WaitGroup
 }
 
 // NewSymbolizer creates and returns a new kallsyms symbolizer and loads
@@ -695,6 +700,10 @@ func (s *Symbolizer) pollKobjectClient(_ context.Context, kobjectClient *kobject
 
 // Close frees resources associated with the Symbolizer.
 func (s *Symbolizer) Close() {
+	if s.monitorCancel != nil {
+		s.monitorCancel()
+	}
+	s.monitorWG.Wait()
 	s.bpf.close()
 }
 
@@ -710,8 +719,9 @@ func (s *Symbolizer) StartMonitor(ctx context.Context, onlineCPUs []int) error {
 		_ = kobjectClient.Close()
 		return err
 	}
-	go s.reloadWorker(ctx, kobjectClient)
-	go s.pollKobjectClient(ctx, kobjectClient)
+	ctx, s.monitorCancel = context.WithCancel(ctx)
+	s.monitorWG.Go(func() { s.reloadWorker(ctx, kobjectClient) })
+	s.monitorWG.Go(func() { s.pollKobjectClient(ctx, kobjectClient) })
 	return nil
 }
 
