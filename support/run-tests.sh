@@ -65,6 +65,10 @@ download_kernel() (
   command -v docker >/dev/null || fail "Docker is required to download kernel $kernel_version (see support/README.md)"
   # The caller checks this function's status, so failures must return explicitly.
   mkdir -p "$kernel_dir" || return
+  # Serialize downloads: concurrent `docker buildx build` runs race to boot a
+  # stopped docker-container builder.
+  exec {lock_fd}>"$kern_dir/.download.lock" || return
+  flock "$lock_fd" || return
   download_dir="$(mktemp -d "$kernel_dir/.download.XXXXXX")" || return
   trap 'rm -rf "$download_dir"' EXIT
 
@@ -77,7 +81,9 @@ download_kernel() (
 output="$(mktemp -d --suffix=-output)"
 readonly output
 trap '$sudo rm -rf "$output"' EXIT
-trap 'exit 130' INT
+# Re-raise rather than exit: a calling shell only abandons a loop when
+# the child was killed by SIGINT. The EXIT trap still runs.
+trap 'trap - INT; kill -INT $$' INT
 
 additionalQemuArgs=""
 kernelCmdline="quiet"
