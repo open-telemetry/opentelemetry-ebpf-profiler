@@ -50,7 +50,12 @@ GO_MODULES := . internal/tools interpreter/go/integrationtests/pprof \
 	tools/coredump tools/luajitoffsets
 
 ifeq ($(MAKELEVEL)$(filter -j%,$(MFLAGS)),0)
+ifneq ($(filter integration-tests,$(MAKECMDGOALS)),)
+# One kernel VM per 4 GiB of available memory, capped at nproc.
+MAKEFLAGS += -j$(or $(shell awk -v n=$(shell nproc) '/^MemAvailable:/ { j = int($$2 / 4194304); if (j > n) j = n; print (j < 1 ? 1 : j) }' /proc/meminfo),1)
+else
 MAKEFLAGS += -j$(shell nproc)
+endif
 endif
 
 JUNIT_OUT_DIR ?= /tmp/testresults
