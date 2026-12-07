@@ -32,7 +32,7 @@ const traceRecordMaxSize = support.Sizeof_TraceWithData + 8
 type traceEvent struct {
 	// raw holds the copied record, as uint64 words for in-place section
 	// decoding.
-	raw [traceRecordMaxSize / 8]uint64
+	raw []uint64
 	// recordLen is the size of the copied record in bytes.
 	recordLen int
 
@@ -57,7 +57,7 @@ type traceEvent struct {
 }
 
 func (e *traceEvent) rawBytes() []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(&e.raw[0])), int(unsafe.Sizeof(e.raw)))
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(e.raw))), len(e.raw)*int(unsafe.Sizeof(uint64(0))))
 }
 
 // validateRecord checks a record's header and section layout, so malformed
@@ -108,7 +108,7 @@ func validateRecord(raw []byte) error {
 func newTraceEventPool() sync.Pool {
 	return sync.Pool{
 		New: func() any {
-			return &traceEvent{}
+			return &traceEvent{raw: make([]uint64, traceRecordMaxSize/8)}
 		},
 	}
 }

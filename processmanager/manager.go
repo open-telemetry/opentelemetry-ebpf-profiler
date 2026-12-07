@@ -416,7 +416,8 @@ func (pm *ProcessManager) copyAndValidateTrace(raw []byte) (*traceEvent, error) 
 	}
 
 	e := pm.tracePool.Get().(*traceEvent)
-	*e = traceEvent{}
+	// Reset metadata fields while keeping the pooled raw backing slice.
+	*e = traceEvent{raw: e.raw}
 	e.recordLen = copy(e.rawBytes(), raw)
 	// Validate the copy, so validation and decoding always see the same bytes.
 	if err := validateRecord(e.rawBytes()[:e.recordLen]); err != nil {
