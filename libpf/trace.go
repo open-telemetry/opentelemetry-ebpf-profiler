@@ -139,7 +139,7 @@ type Trace struct {
 var customLabelHashSeed = maphash.MakeSeed()
 
 // frameHashLen is the size of the fixed-width per-frame record hashed by Hash.
-const frameHashLen = 45
+const frameHashLen = 53
 
 // Hash returns a cached hash of the frames and custom labels for internal use.
 // Mutations after the first call are not reflected.
@@ -164,11 +164,14 @@ func (t *Trace) Hash() TraceHash {
 		binary.LittleEndian.PutUint64(buf[32:], uint64(frame.SourceColumn))
 		binary.LittleEndian.PutUint32(buf[40:], frame.FunctionOffset)
 		buf[44] = byte(frame.Type)
+		functionName := frame.FunctionName.String()
+		sourceFile := frame.SourceFile.String()
+		// Length prefixes keep string boundaries unambiguous, as both may contain NUL.
+		binary.LittleEndian.PutUint32(buf[45:], uint32(len(functionName)))
+		binary.LittleEndian.PutUint32(buf[49:], uint32(len(sourceFile)))
 		_, _ = h.Write(buf[:])
-		_, _ = h.WriteString(frame.FunctionName.String())
-		// NUL keeps the boundary between the two strings in the hash input.
-		_, _ = h.Write([]byte{0})
-		_, _ = h.WriteString(frame.SourceFile.String())
+		_, _ = h.WriteString(functionName)
+		_, _ = h.WriteString(sourceFile)
 	}
 	if len(t.CustomLabels) > 0 {
 		var labelsHash uint64
