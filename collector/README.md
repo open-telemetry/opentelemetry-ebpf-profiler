@@ -57,4 +57,4 @@ service:
 
 Setting `readers` replaces this default.
 
-With `level: none` the receiver gets a no-op meter and reports nothing.
+`service.telemetry.metrics.level: none` disables all internal metrics, this receiver's included.
