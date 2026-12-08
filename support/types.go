@@ -25,6 +25,7 @@ const (
 	FrameMarkerLuaJIT  = 0xd
 	FrameMarkerBEAM    = 0xc
 	FrameMarkerGo      = 0xb
+	FrameMarkerCUDA    = 0xe
 )
 
 const (
@@ -61,7 +62,7 @@ const (
 const UnwindInfoMaxEntries = 0x8000
 
 const (
-	MetricIDBeginCumulative = 0x77
+	MetricIDBeginCumulative = 0x78
 )
 
 const (
@@ -594,6 +595,7 @@ var MetricsTranslation = []metrics.MetricID{
 	0x72: metrics.IDUnwindThreadContextErrReadThreadCtxBuf,
 	0x73: metrics.IDUnwindThreadContextReadSuccesses,
 	0x74: metrics.IDUnwindThreadContextAttrsTruncated,
-	0x75: metrics.IDUnwindThreadContextNodeErrRead,
-	0x76: metrics.IDUnwindThreadContextNodeErrInvalid,
+	0x75: metrics.IDNestedEventDrop,
+	0x76: metrics.IDUnwindThreadContextNodeErrRead,
+	0x77: metrics.IDUnwindThreadContextNodeErrInvalid,
 }

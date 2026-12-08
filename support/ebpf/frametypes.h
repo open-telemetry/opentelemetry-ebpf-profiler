@@ -34,6 +34,8 @@
 #define FRAME_MARKER_BEAM    0xC
 // Indicates a LuaJIT frame
 #define FRAME_MARKER_LUAJIT  0xD
+// Indicates a CUDA frame
+#define FRAME_MARKER_CUDA    0xE
 
 // Frame flags
 // Indicates that this frame is an error frame.

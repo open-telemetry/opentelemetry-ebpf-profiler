@@ -397,7 +397,7 @@ static EBPF_INLINE int unwind_dotnet_core(
   u64 frames_per_program,
   find_code_start_f find_code_start)
 {
-  PerCPURecord *record = get_per_cpu_record();
+  PerCPURecord *record __free(record) = record_get();
   if (!record) {
     return -1;
   }
@@ -428,7 +428,7 @@ static EBPF_INLINE int unwind_dotnet_core(
 
 exit:
   record->state.unwind_error = error;
-  return tail_call(ctx, record, unwinder);
+  return record_tail_call(record, ctx, unwinder);
 }
 
 SEC("multi/unwind_dotnet")
