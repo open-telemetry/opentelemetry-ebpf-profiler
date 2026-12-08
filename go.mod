@@ -20,7 +20,7 @@ require (
 	github.com/minio/sha256-simd v1.0.1
 	github.com/open-telemetry/sig-profiling/profcheck v0.0.0-20261204150538-3295443f0c94
 	github.com/stretchr/testify v1.12.1
-	github.com/zeebo/xxh3 v1.1.0
+	github.com/zeebo/xxh3 v1.2.0
 	go.opentelemetry.io/collector/component v1.72.0
 	go.opentelemetry.io/collector/component/componenttest v0.166.0
 	go.opentelemetry.io/collector/confmap v1.72.0
