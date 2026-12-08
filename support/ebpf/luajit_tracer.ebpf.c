@@ -16,7 +16,7 @@ struct luajit_procs_t {
 SEC("multi/unwind_luajit")
 static EBPF_INLINE int unwind_luajit([[maybe_unused]] struct pt_regs *ctx)
 {
-  PerCPURecord *record __free(record) = record_get();
+  PerCPURecord *record __free(record) = record_get(ctx);
   if (!record)
     return -1;
 

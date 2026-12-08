@@ -331,7 +331,7 @@ python_step_native(PerCPURecord *record, int *unwinder, bool *delegate_command)
 SEC("multi/unwind_python")
 static EBPF_INLINE int unwind_python(struct pt_regs *ctx)
 {
-  PerCPURecord *record __free(record) = record_get();
+  PerCPURecord *record __free(record) = record_get(ctx);
   if (!record)
     return -1;
 

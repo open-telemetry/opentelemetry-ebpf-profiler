@@ -457,16 +457,29 @@ static inline EBPF_INLINE bool report_pid(void *ctx, u64 pid_tgid, int ratelimit
   return true;
 }
 
-// Return the per-cpu record for the running chain. As each per-cpu
-// array only has 1 entry, we hard-code 0 as the key. The return value can
-// never be NULL; checks only exist to pass the verifier.
+#ifndef TESTING_COREDUMP
+static inline EBPF_INLINE bool ptregs_is_usermode(struct pt_regs *regs);
+#endif
+
+// Return the per-cpu record for the running chain. Preemptible uprobes
+// (user-mode ctx) use slot 1 if the map has it, so they do not block kprobes.
+// Tracepoints pass a NULL ctx, as their ctx is not pt_regs. The return value
+// can never be NULL; checks only exist to pass the verifier.
 //
 // Only to be used in "multi" programs, assigned to an auto-cleanup variable:
-//   PerCPURecord *record __free(record) = record_get();
-static inline EBPF_INLINE PerCPURecord *record_get(void)
+//   PerCPURecord *record __free(record) = record_get(ctx);
+static inline EBPF_INLINE PerCPURecord *record_get(UNUSED struct pt_regs *ctx)
 {
-  int key0 = 0;
-  return bpf_map_lookup_elem(&per_cpu_records, &key0);
+  int key = 0;
+#ifndef TESTING_COREDUMP
+  key                  = ctx ? ptregs_is_usermode(ctx) : 0;
+  PerCPURecord *record = bpf_map_lookup_elem(&per_cpu_records, &key);
+  if (record) {
+    return record;
+  }
+  key = 0;
+#endif
+  return bpf_map_lookup_elem(&per_cpu_records, &key);
 }
 
 // Release the claim taken by record_acquire(); atomic decrement, no-op in
@@ -489,9 +502,9 @@ static inline EBPF_INLINE void __free_record(PerCPURecord **owner)
 // Claim the record for a new unwind and reset it to pristine state. Returns
 // NULL when another in-flight unwind already owns it: the caller drops the
 // event (counted by the NestedEventDrop metric).
-static inline EBPF_INLINE PerCPURecord *record_acquire()
+static inline EBPF_INLINE PerCPURecord *record_acquire(struct pt_regs *ctx)
 {
-  PerCPURecord *record = record_get();
+  PerCPURecord *record = record_get(ctx);
   if (!record)
     return record;
 
@@ -1204,8 +1217,8 @@ static inline EBPF_INLINE ErrorCode get_usermode_regs(struct pt_regs *ctx, Unwin
 // prepare_trace resets the per-CPU record and fills in the trace header. It
 // returns NULL if the trace should be dropped. Callers must adopt the
 // returned claim with __free(record) so it is released on every return path.
-static inline EBPF_INLINE PerCPURecord *
-prepare_trace(u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestamp)
+static inline EBPF_INLINE PerCPURecord *prepare_trace(
+  struct pt_regs *ctx, u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestamp)
 {
   // Only continue processing the trace with a valid origin.
   if (origin == 0) {
@@ -1219,7 +1232,7 @@ prepare_trace(u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestam
   // The trace is reused on each call to this function so we have to reset the
   // variables used to maintain state.
   DEBUG_PRINT("Resetting CPU record");
-  PerCPURecord *record = record_acquire();
+  PerCPURecord *record = record_acquire(ctx);
   if (!record) {
     return NULL;
   }
@@ -1295,7 +1308,7 @@ static inline EBPF_INLINE int collect_trace(
   struct pt_regs *ctx, u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestamp)
 {
   PerCPURecord *record __free(record) =
-    prepare_trace(origin, pid, tid, group_leader, trace_timestamp);
+    prepare_trace(ctx, origin, pid, tid, group_leader, trace_timestamp);
   if (!record) {
     return 0;
   }

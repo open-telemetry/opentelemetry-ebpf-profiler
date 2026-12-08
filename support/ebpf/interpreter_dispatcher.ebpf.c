@@ -23,11 +23,12 @@ struct per_cpu_records_t {
 // At load time loadProbeUnwinders repoints its record_get() from
 // per_cpu_records to this map, so a perf sampler interrupting an in-flight uprobe
 // unwind (uprobes are not covered by bpf_prog_active) cannot clobber its record.
+// Slot 0 is for kprobes, slot 1 for uprobes.
 struct per_cpu_records_kp_t {
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
   __type(key, int);
   __type(value, PerCPURecord);
-  __uint(max_entries, 1);
+  __uint(max_entries, 2);
 } per_cpu_records_kp SEC(".maps");
 
 // metrics maps metric ID to a value
@@ -474,7 +475,7 @@ static EBPF_INLINE void maybe_add_golang_labels(PerCPURecord *record)
 SEC("multi/unwind_stop")
 static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
 {
-  PerCPURecord *record __free(record) = record_get();
+  PerCPURecord *record __free(record) = record_get(ctx);
   if (!record)
     return -1;
   Trace *trace       = &record->trace;
