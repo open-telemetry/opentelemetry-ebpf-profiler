@@ -232,6 +232,9 @@ func ExtractTraces(pr process.Process, debug bool,
 	if n := ebpfCtx.leftoverInterpreterOffsets(); n > 0 {
 		return nil, fmt.Errorf("%d interpreter_offsets entries left after process exit", n)
 	}
+	if err := ebpfCtx.checkPIDEntriesRemoved(); err != nil {
+		return nil, err
+	}
 
 	return info, nil
 }
