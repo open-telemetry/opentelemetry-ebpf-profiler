@@ -76,6 +76,8 @@ type Config struct {
 	// Origins assigns origin IDs and their metadata and hooks; nil creates
 	// an empty registry.
 	Origins *OriginRegistry
+	// StackDeltaInnerBytesQuota caps the memory of the stack delta BPF maps. Zero disables it.
+	StackDeltaInnerBytesQuota uint64
 }
 
 // New creates a new ProcessManager which is responsible for keeping track of loading
@@ -107,7 +109,8 @@ func New(cfg Config) (*ProcessManager, error) {
 		return nil, fmt.Errorf("unable to create frameCache: %v", err)
 	}
 
-	em, err := eim.NewExecutableInfoManager(cfg.StackDeltaProvider, cfg.EbpfHandler, cfg.InterpretersConfig)
+	em, err := eim.NewExecutableInfoManager(cfg.StackDeltaProvider, cfg.EbpfHandler,
+		cfg.InterpretersConfig, cfg.StackDeltaInnerBytesQuota)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create ExecutableInfoManager: %v", err)
 	}

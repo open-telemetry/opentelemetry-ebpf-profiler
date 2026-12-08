@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -45,6 +46,10 @@ const (
 // and should only be tried again at a later point.
 var ErrDeferredFileID = errors.New("deferred FileID")
 
+// errQuotaExceeded indicates that loading the stack deltas of an executable would
+// exceed the configured stack delta inner bytes quota.
+var errQuotaExceeded = errors.New("stack delta quota exceeded")
+
 // ExecutableInfo stores information about an executable (ELF file).
 type ExecutableInfo struct {
 	// Data stores per-executable interpreter information if the file ID that this
@@ -82,13 +87,25 @@ type ExecutableInfoManager struct {
 	// deferredFileIDs caches file IDs for which stack delta extraction failed and
 	// retrying extraction of stack deltas should be deferred for some time.
 	deferredFileIDs *lru.SyncedLRU[host.FileID, libpf.Void]
+
+	// quotaDeferrals counts all deferrals of stack delta loading caused by the
+	// quota since the manager was created.
+	quotaDeferrals atomic.Int64
+
+	// stackDeltaInnerBytesSnapshot is the memory of the per-executable stack delta inner
+	// arrays, recomputed once per round in UpdateMetricSummary. The quota check in
+	// loadDeltas reads it, so it may be stale by up to one round.
+	stackDeltaInnerBytesSnapshot atomic.Uint64
 }
 
 // NewExecutableInfoManager creates a new instance of the executable info manager.
+// stackDeltaInnerBytesQuota caps the total bytes of the per-executable stack delta
+// inner maps; zero disables the cap.
 func NewExecutableInfoManager(
 	sdp nativeunwind.StackDeltaProvider,
 	ebpf pmebpf.EbpfHandler,
 	interpretersConfig interpreterconfig.Config,
+	stackDeltaInnerBytesQuota uint64,
 ) (*ExecutableInfoManager, error) {
 	loaders := interpretersConfig.Loaders()
 
@@ -102,11 +119,12 @@ func NewExecutableInfoManager(
 	return &ExecutableInfoManager{
 		sdp: sdp,
 		state: xsync.NewRWMutex(executableInfoManagerState{
-			interpreterLoaders: loaders,
-			executables:        map[host.FileID]*entry{},
-			unusedExecutables:  map[host.FileID]time.Time{},
-			unwindInfoIndex:    map[sdtypes.UnwindInfo]uint16{},
-			ebpf:               ebpf,
+			interpreterLoaders:        loaders,
+			executables:               map[host.FileID]*entry{},
+			unusedExecutables:         map[host.FileID]time.Time{},
+			unwindInfoIndex:           map[sdtypes.UnwindInfo]uint16{},
+			ebpf:                      ebpf,
+			stackDeltaInnerBytesQuota: stackDeltaInnerBytesQuota,
 		}),
 		deferredFileIDs: deferredFileIDs,
 	}, nil
@@ -176,8 +194,15 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 	}
 
 	// Load the data into BPF maps.
-	mapID, err := state.loadDeltas(fileID, intervalData)
+	mapID, err := state.loadDeltas(fileID, intervalData, mgr.stackDeltaInnerBytesSnapshot.Load())
 	if err != nil {
+		if errors.Is(err, errQuotaExceeded) {
+			// Not a failure of the executable: back off until the deferred
+			// entry expires, which retries loading once quota may be free.
+			mgr.quotaDeferrals.Add(1)
+			mgr.deferredFileIDs.Add(fileID, libpf.Void{})
+			return ExecutableInfo{}, ErrDeferredFileID
+		}
 		mgr.deferredFileIDs.Add(fileID, libpf.Void{})
 		return ExecutableInfo{}, fmt.Errorf("failed to load deltas: %w", err)
 	}
@@ -285,7 +310,9 @@ func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 		}
 		innerBytes += uint64(stackDeltaPairSize) << info.mapID
 	}
+	mgr.stackDeltaInnerBytesSnapshot.Store(innerBytes)
 	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(innerBytes)
+	summary[metrics.IDStackDeltaQuotaDeferred] = metrics.MetricValue(mgr.quotaDeferrals.Load())
 	mgr.state.RUnlock(&state)
 
 	deltaProviderStatistics := mgr.sdp.GetAndResetStatistics()
@@ -316,6 +343,9 @@ type executableInfoManagerState struct {
 	// BPF map. This serves for de-duplication purposes. Elements are never removed. Entries are
 	// synchronized with the unwind_info_array eBPF map.
 	unwindInfoIndex map[sdtypes.UnwindInfo]uint16
+
+	// stackDeltaInnerBytesQuota caps the snapshot in quota checks; zero means no cap.
+	stackDeltaInnerBytesQuota uint64
 }
 
 // detectAndLoadInterpData attempts to detect the given executable as an interpreter. If detection
@@ -369,11 +399,18 @@ func (state *executableInfoManagerState) detectAndLoadInterpData(
 func (state *executableInfoManagerState) loadDeltas(
 	fileID host.FileID,
 	intervals *sdtypes.IntervalData,
+	stackDeltaInnerBytes uint64,
 ) (uint16, error) {
 	numDeltas := intervals.NumDeltas
 	if numDeltas == 0 {
 		// If no deltas are extracted, cache the result but don't reserve memory in BPF maps.
 		return 0, nil
+	}
+
+	// Fail fast once the quota is reached, using the per-round snapshot. The check does
+	// not include the size of this executable's inner map.
+	if quota := state.stackDeltaInnerBytesQuota; quota != 0 && stackDeltaInnerBytes >= quota {
+		return 0, errQuotaExceeded
 	}
 
 	// Index the unwind-info. The page descriptors are built in the same loop:

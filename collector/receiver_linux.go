@@ -253,6 +253,7 @@ func (r *profilesReceiver) tracerConfig() *tracer.Config {
 		FilterMinProcessAge:         cfg.FilterMinProcessAge,
 		SamplesPerSecond:            cfg.SamplesPerSecond,
 		MapScaleFactor:              int(cfg.MapScaleFactor),
+		StackDeltaInnerBytesQuota:   cfg.StackDeltaInnerBytesQuota,
 		FrameCacheSize:              uint32(cfg.FrameCacheSize),
 		KernelVersionCheck:          !cfg.NoKernelVersionCheck,
 		VerboseMode:                 cfg.VerboseMode,
