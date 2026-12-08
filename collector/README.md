@@ -50,5 +50,4 @@ service:
                 port: 8888
 ```
 
-The metrics are then served at `http://localhost:8888/metrics`. With `level:none` the receiver gets
-a no-op meter and reports nothing.
+With `level: none` the receiver gets a no-op meter and reports nothing.
