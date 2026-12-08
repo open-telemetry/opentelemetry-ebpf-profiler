@@ -32,7 +32,9 @@ type TraceContext struct {
 	ContextValues []uint64
 
 	// The resource the trace was reported under. Set before PostHandleTrace.
-	ResourceKey   samples.ResourceKey
+	ResourceKey samples.ResourceKey
+	// EnvVars is shared with ProcessManager and the reporter; hooks must not
+	// modify it and should clone it if retained after PostHandleTrace returns.
 	EnvVars       map[libpf.String]libpf.String
 	ResourceAttrs attribute.Set
 }
