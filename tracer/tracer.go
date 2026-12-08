@@ -1370,6 +1370,7 @@ func (t *Tracer) AttachTracer(targetCPUs []int) error {
 	}
 
 	perfAttribute := new(perf.Attr)
+	perfAttribute.Options.Disabled = true
 	perfAttribute.SetSampleFreq(uint64(t.samplesPerSecond))
 	if err := perf.CPUClock.Configure(perfAttribute); err != nil {
 		return fmt.Errorf("failed to configure software perf event: %v", err)
