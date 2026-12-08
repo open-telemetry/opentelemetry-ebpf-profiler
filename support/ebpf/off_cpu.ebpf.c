@@ -121,7 +121,7 @@ int finish_task_switch(struct pt_regs *ctx)
   // Trace timestamps are CLOCK_BOOTTIME
   u64 ts = bpf_ktime_get_boot_ns();
   PerCPURecord *record __free(record) =
-    prepare_trace(origin_id_off_cpu, pid, tid, group_leader, ts);
+    prepare_trace(ctx, origin_id_off_cpu, pid, tid, group_leader, ts);
   if (!record) {
     return 0;
   }

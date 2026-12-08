@@ -397,7 +397,7 @@ static EBPF_INLINE int unwind_dotnet_core(
   u64 frames_per_program,
   find_code_start_f find_code_start)
 {
-  PerCPURecord *record __free(record) = record_get();
+  PerCPURecord *record __free(record) = record_get(ctx);
   if (!record) {
     return -1;
   }
