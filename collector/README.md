@@ -35,8 +35,7 @@ rep, err := reporter.NewCollector(&reporter.Config{ReportInterval: 5 * time.Seco
 
 This receiver reports its internal metrics through the Collector's own telemetry, with
 the instrumentation scope `go.opentelemetry.io/ebpf-profiler`. They are not part of
-a pipeline. Expose them with `service.telemetry.metrics`, for example as a
-Prometheus endpoint on port 8888:
+a pipeline. The series are listed in [metrics/metrics.json](../metrics/metrics.json).
 
 ```yaml
 service:
