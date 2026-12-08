@@ -1,3 +1,6 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+
 // This file contains the walk from the otel_thread_ctx_nodejs_v1 discovery
 // struct to the thread context record, per
 // design-docs/01861-nodejs-thread-context.
