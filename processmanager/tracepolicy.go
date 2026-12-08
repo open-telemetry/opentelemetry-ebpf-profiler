@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/times"
@@ -28,6 +30,13 @@ type TraceContext struct {
 	// ContextValues are the origin-specific values; the first, if any, is the
 	// primary profile value.
 	ContextValues []uint64
+
+	// The resource the trace was reported under. Set before PostHandleTrace.
+	ResourceKey samples.ResourceKey
+	// EnvVars is shared with ProcessManager and the reporter; hooks must not
+	// modify it and should clone it if retained after PostHandleTrace returns.
+	EnvVars       map[libpf.String]libpf.String
+	ResourceAttrs attribute.Set
 }
 
 // TraceHandlerHooks lets probes intercept traces of their origin before
