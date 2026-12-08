@@ -16,7 +16,7 @@ struct luajit_procs_t {
 SEC("multi/unwind_luajit")
 static EBPF_INLINE int unwind_luajit([[maybe_unused]] struct pt_regs *ctx)
 {
-  PerCPURecord *record = get_per_cpu_record();
+  PerCPURecord *record __free(record) = record_get();
   if (!record)
     return -1;
 
@@ -30,5 +30,5 @@ static EBPF_INLINE int unwind_luajit([[maybe_unused]] struct pt_regs *ctx)
   increment_metric(metricID_UnwindLuaJITAttempts);
 
 exit:
-  return -1;
+  return record_tail_call(record, ctx, PROG_UNWIND_STOP);
 }

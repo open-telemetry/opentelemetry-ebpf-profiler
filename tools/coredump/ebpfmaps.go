@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/host"
+	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
@@ -53,58 +54,53 @@ func (emc *ebpfMapsCoredump) UpdateInterpreterOffsets(ebpfProgIndex uint16,
 	return nil
 }
 
+func (emc *ebpfMapsCoredump) DeleteInterpreterOffsets(fileID host.FileID) error {
+	emc.ctx.delMap(unsafe.Pointer(&C.interpreter_offsets), C.u64(fileID))
+	return nil
+}
+
+// leftoverInterpreterOffsets logs the entries left in interpreter_offsets and
+// returns their count.
+func (ec *ebpfContext) leftoverInterpreterOffsets() int {
+	entries := ec.maps[unsafe.Pointer(&C.interpreter_offsets)]
+	for key := range entries {
+		log.Infof("interpreter_offsets entry left for file ID 0x%x", key)
+	}
+	return len(entries)
+}
+
+type procDataMap struct {
+	name string
+	ptr  unsafe.Pointer
+	size C.int
+}
+
+var procDataMaps = map[libpf.InterpreterType]procDataMap{
+	libpf.Perl:    {"perl_procs", unsafe.Pointer(&C.perl_procs), C.sizeof_PerlProcInfo},
+	libpf.PHP:     {"php_procs", unsafe.Pointer(&C.php_procs), C.sizeof_PHPProcInfo},
+	libpf.Python:  {"py_procs", unsafe.Pointer(&C.py_procs), C.sizeof_PyProcInfo},
+	libpf.HotSpot: {"hotspot_procs", unsafe.Pointer(&C.hotspot_procs), C.sizeof_HotspotProcInfo},
+	libpf.Ruby:    {"ruby_procs", unsafe.Pointer(&C.ruby_procs), C.sizeof_RubyProcInfo},
+	libpf.V8:      {"v8_procs", unsafe.Pointer(&C.v8_procs), C.sizeof_V8ProcInfo},
+	libpf.BEAM:    {"beam_procs", unsafe.Pointer(&C.beam_procs), C.sizeof_BEAMProcInfo},
+	libpf.Go:      {"go_procs", unsafe.Pointer(&C.go_procs), C.sizeof_GoRuntimeOffsets},
+	libpf.LuaJIT:  {"luajit_procs", unsafe.Pointer(&C.luajit_procs), C.sizeof_LuaJITProcInfo},
+	libpf.ThreadContext: {"thread_context_procs", unsafe.Pointer(&C.thread_context_procs),
+		C.sizeof_ThreadContextProcInfo},
+}
+
 func (emc *ebpfMapsCoredump) UpdateProcData(t libpf.InterpreterType, pid libpf.PID,
 	ptr unsafe.Pointer) error {
-	switch t {
-	case libpf.Perl:
-		emc.ctx.addMap(unsafe.Pointer(&C.perl_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_PerlProcInfo))
-	case libpf.PHP:
-		emc.ctx.addMap(unsafe.Pointer(&C.php_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_PHPProcInfo))
-	case libpf.Python:
-		emc.ctx.addMap(unsafe.Pointer(&C.py_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_PyProcInfo))
-	case libpf.HotSpot:
-		emc.ctx.addMap(unsafe.Pointer(&C.hotspot_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_HotspotProcInfo))
-	case libpf.Ruby:
-		emc.ctx.addMap(unsafe.Pointer(&C.ruby_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_RubyProcInfo))
-	case libpf.V8:
-		emc.ctx.addMap(unsafe.Pointer(&C.v8_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_V8ProcInfo))
-	case libpf.BEAM:
-		emc.ctx.addMap(unsafe.Pointer(&C.beam_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_BEAMProcInfo))
-	case libpf.Go:
-		emc.ctx.addMap(unsafe.Pointer(&C.go_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_GoRuntimeOffsets))
-	case libpf.LuaJIT:
-		emc.ctx.addMap(unsafe.Pointer(&C.luajit_procs), C.u32(pid), sliceBuffer(ptr, C.sizeof_LuaJITProcInfo))
-	case libpf.ThreadContext:
-		emc.ctx.addMap(unsafe.Pointer(&C.thread_context_procs), C.u32(pid),
-			sliceBuffer(ptr, C.sizeof_ThreadContextProcInfo))
+	if m, ok := procDataMaps[t]; ok {
+		emc.ctx.addMap(m.ptr, C.u32(pid), sliceBuffer(ptr, m.size))
 	}
 	return nil
 }
 
 func (emc *ebpfMapsCoredump) DeleteProcData(t libpf.InterpreterType, pid libpf.PID) error {
-	switch t {
-	case libpf.Perl:
-		emc.ctx.delMap(unsafe.Pointer(&C.perl_procs), C.u32(pid))
-	case libpf.PHP:
-		emc.ctx.delMap(unsafe.Pointer(&C.php_procs), C.u32(pid))
-	case libpf.Python:
-		emc.ctx.delMap(unsafe.Pointer(&C.py_procs), C.u32(pid))
-	case libpf.HotSpot:
-		emc.ctx.delMap(unsafe.Pointer(&C.hotspot_procs), C.u32(pid))
-	case libpf.Ruby:
-		emc.ctx.delMap(unsafe.Pointer(&C.ruby_procs), C.u32(pid))
-	case libpf.V8:
-		emc.ctx.delMap(unsafe.Pointer(&C.v8_procs), C.u32(pid))
-	case libpf.BEAM:
-		emc.ctx.delMap(unsafe.Pointer(&C.beam_procs), C.u32(pid))
-	case libpf.Go:
-		emc.ctx.delMap(unsafe.Pointer(&C.go_procs), C.u32(pid))
-	case libpf.LuaJIT:
-		emc.ctx.delMap(unsafe.Pointer(&C.luajit_procs), C.u32(pid))
-	case libpf.ThreadContext:
-		emc.ctx.delMap(unsafe.Pointer(&C.thread_context_procs), C.u32(pid))
+	if m, ok := procDataMaps[t]; ok {
+		emc.ctx.delMap(m.ptr, C.u32(pid))
 	}
-
 	return nil
 }
 
@@ -262,4 +258,27 @@ func (emc *ebpfMapsCoredump) SupportsGenericBatchLookupAndDelete() bool {
 
 func (emc *ebpfMapsCoredump) SupportsLPMTrieBatchOperations() bool {
 	return false
+}
+
+func (ec *ebpfContext) checkPIDEntriesRemoved() error {
+	n := len(ec.pidToPageMapping)
+	for key, value := range ec.pidToPageMapping {
+		info := (*C.PIDPageMappingInfo)(value)
+		bias, prog := support.DecodeBiasAndUnwindProgram(uint64(info.bias_and_unwind_program))
+		log.Infof("pid_page_to_mapping_info entry left: page=0x%x/%d prog=%d(%s) "+
+			"file_id=0x%x bias=0x%x",
+			bits.ReverseBytes64(uint64(key.page)),
+			uint32(key.prefixLen)-support.BitWidthPID,
+			prog, support.ProgName(prog), uint64(info.file_id), bias)
+	}
+	for _, m := range procDataMaps {
+		for key := range ec.maps[m.ptr] {
+			log.Infof("%s entry left for PID %v", m.name, key)
+		}
+		n += len(ec.maps[m.ptr])
+	}
+	if n > 0 {
+		return fmt.Errorf("%d per-PID eBPF map entries left after process exit", n)
+	}
+	return nil
 }

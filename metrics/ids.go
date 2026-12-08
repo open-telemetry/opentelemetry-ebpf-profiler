@@ -707,6 +707,12 @@ const (
 	// Number of times deleting an element from exeIDToStackDeltaMeta failed
 	IDExeIDToStackDeltaMetaDelete = 315
 
+	// Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included
+	IDStackDeltaInnerBytes = 316
+
+	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU
+	IDNestedEventDrop = 317
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 316
+	IDMax = 318
 )

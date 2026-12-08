@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"time"
+	"unsafe"
 
 	lru "github.com/elastic/go-freelru"
 
@@ -34,6 +35,10 @@ const (
 	deferredFileIDSize = 8192
 	// TTL of entries in the deferredFileIDs LRU cache.
 	deferredFileIDTimeout = 90 * time.Second
+
+	// stackDeltaPairSize is the element size of the per-executable stack delta inner
+	// arrays. Each element is a StackDeltaPair (two packed StackDeltas, 8 bytes).
+	stackDeltaPairSize = unsafe.Sizeof(support.StackDeltaPair{})
 )
 
 // ErrDeferredFileID indicates that handling of stack deltas for a file ID failed
@@ -271,6 +276,16 @@ func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 	state := mgr.state.RLock()
 	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
 	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
+	// Each per-executable stack delta inner map is an array of 2^mapID StackDeltaPair
+	// elements. Array maps are fully allocated on creation, so this is the payload size.
+	var innerBytes uint64
+	for _, info := range state.executables {
+		if info.mapID == 0 {
+			continue // no stack delta data was inserted for this executable
+		}
+		innerBytes += uint64(stackDeltaPairSize) << info.mapID
+	}
+	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(innerBytes)
 	mgr.state.RUnlock(&state)
 
 	deltaProviderStatistics := mgr.sdp.GetAndResetStatistics()

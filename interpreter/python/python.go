@@ -22,6 +22,7 @@ import (
 	"github.com/elastic/go-freelru"
 
 	"go.opentelemetry.io/ebpf-profiler/asm/amd"
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libc"
@@ -75,6 +76,9 @@ func readPyVersionHex(ef *pfelf.File) (major uint8, minor uint8, err error) {
 
 //nolint:lll
 type pythonData struct {
+	// fileID keys the interpreter_offsets entry owned by this data.
+	fileID host.FileID
+
 	version uint16
 
 	autoTLSKey libpf.SymbolValue
@@ -177,7 +181,10 @@ func (d *pythonData) Attach(_ interpreter.EbpfHandler, _ libpf.PID, bias libpf.A
 	return i, nil
 }
 
-func (d *pythonData) Unload(_ interpreter.EbpfHandler) {
+func (d *pythonData) Unload(ebpf interpreter.EbpfHandler) {
+	if err := ebpf.DeleteInterpreterOffsets(d.fileID); err != nil {
+		log.Warnf("Failed to unload Python interpreter offsets: %v", err)
+	}
 }
 
 // pythonCodeObject contains the information we cache for a corresponding
@@ -915,6 +922,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	}
 
 	pd := &pythonData{
+		fileID:      info.FileID(),
 		version:     version,
 		autoTLSKey:  autoTLSKey,
 		tlsGilstate: tlsGilstate,

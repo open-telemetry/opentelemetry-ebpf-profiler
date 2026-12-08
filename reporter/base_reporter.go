@@ -57,11 +57,7 @@ func (b *baseReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceE
 		extraMeta = b.cfg.ExtraSampleAttrProd.CollectExtraSampleMeta(trace, meta)
 	}
 
-	key := samples.ResourceKey{
-		ContainerID:    meta.ContainerID,
-		PID:            int64(meta.PID),
-		ExecutablePath: meta.ExecutablePath,
-	}
+	key := meta.ResourceKey()
 	traceHash := trace.Hash()
 
 	eventsTree := b.traceEvents.WLock()
