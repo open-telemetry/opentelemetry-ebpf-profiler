@@ -93,7 +93,7 @@ type ExecutableInfoManager struct {
 	quotaDeferrals atomic.Int64
 
 	// stackDeltaInnerBytesSnapshot is the memory of the per-executable stack delta inner
-	// arrays, recomputed once per round in UpdateMetricSummary. The quota check in
+	// arrays, recomputed once per round in UpdateStackDeltaInnerBytesSnapshot. The quota check in
 	// loadDeltas reads it, so it may be stale by up to one round.
 	stackDeltaInnerBytesSnapshot atomic.Uint64
 }
@@ -296,11 +296,11 @@ func (mgr *ExecutableInfoManager) NumInterpreterLoaders() int {
 	return len(state.interpreterLoaders)
 }
 
-// UpdateMetricSummary updates the metrics in the given metric map.
-func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
+// UpdateStackDeltaInnerBytesSnapshot recomputes the stack delta inner map payload size
+// used by the stack delta quota. It must run every monitor round regardless of whether
+// metrics are enabled, since the quota check depends on it.
+func (mgr *ExecutableInfoManager) UpdateStackDeltaInnerBytesSnapshot() {
 	state := mgr.state.RLock()
-	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
-	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
 	// Each per-executable stack delta inner map is an array of 2^mapID StackDeltaPair
 	// elements. Array maps are fully allocated on creation, so this is the payload size.
 	var innerBytes uint64
@@ -311,7 +311,17 @@ func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 		innerBytes += uint64(stackDeltaPairSize) << info.mapID
 	}
 	mgr.stackDeltaInnerBytesSnapshot.Store(innerBytes)
-	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(innerBytes)
+	mgr.state.RUnlock(&state)
+}
+
+// UpdateMetricSummary updates the metrics in the given metric map.
+// UpdateStackDeltaInnerBytesSnapshot must have run in the same round for the
+// stack delta inner bytes value to be current.
+func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
+	state := mgr.state.RLock()
+	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
+	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
+	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(mgr.stackDeltaInnerBytesSnapshot.Load())
 	summary[metrics.IDStackDeltaQuotaDeferred] = metrics.MetricValue(mgr.quotaDeferrals.Load())
 	mgr.state.RUnlock(&state)
 
