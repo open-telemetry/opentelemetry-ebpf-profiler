@@ -37,6 +37,10 @@ This receiver reports its internal metrics through the Collector's own telemetry
 the instrumentation scope `go.opentelemetry.io/ebpf-profiler`. They are not part of
 a pipeline. The series are listed in [metrics/metrics.json](../metrics/metrics.json).
 
+By default the Collector serves them at `http://localhost:8888/metrics`. Setting
+`readers` replaces that default reader, so keep its `without_*` options to preserve
+series names:
+
 ```yaml
 service:
   telemetry:
@@ -47,6 +51,9 @@ service:
               prometheus:
                 host: 'localhost'
                 port: 8888
+                without_scope_info: true
+                without_units: true
+                without_type_suffix: true
 ```
 
 With `level: none` the receiver gets a no-op meter and reports nothing.
