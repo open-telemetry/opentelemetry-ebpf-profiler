@@ -2213,7 +2213,7 @@
     "id": 301
   },
   {
-    "description": "Number of context refreshes deferred (recorded but not signalled) due to rate limiting",
+    "description": "Number of context refreshes rate-limited (queued or merged, not signalled)",
     "type": "counter",
     "name": "NumPriorityEventDeferred",
     "field": "bpf.num_priority_event_deferred",

@@ -581,7 +581,8 @@ func (c *interpreterMappingCollector) mappings() []process.RawMapping {
 	return c.collected
 }
 
-// RefreshProcessContext reads the context at an announced address without scanning mappings.
+// RefreshProcessContext reads the context at an announced address, running a full sync on
+// exec, read failure or a late thread context schema.
 // Low page-offset bits carry support.PIDEventFlag* flags from eBPF.
 // Must not run concurrently with SynchronizeProcess: both read-modify-write processContext.
 func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint64) {
@@ -598,14 +599,26 @@ func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint
 	}
 	info := pm.pidToProcessInfo[pid]
 	if info == nil {
-		// A pending initial synchronization reads the context.
+		// The first full synchronization reads the context.
 		pm.mu.RUnlock()
 		return
 	}
-	old, envVars := info.processContext, info.meta.InternalEnvVariables
+	old, exe := info.processContext, info.meta.Executable
 	pm.mu.RUnlock()
 
-	updated := processcontext.Resolve(address, pid, pr.GetRemoteMemory(), old, envVars)
+	// An exec also invalidates mappings, interpreters and env vars.
+	if newExe, _ := pr.GetExe(); newExe != libpf.NullString && newExe != exe {
+		pm.SynchronizeProcess(pr)
+		return
+	}
+
+	updated, err := processcontext.Refresh(address, pid, pr.GetRemoteMemory(), old)
+	if err != nil {
+		// A republish after SDK shutdown or a same-path exec can leave a merged,
+		// stale address. The maps hold the current one.
+		pm.SynchronizeProcess(pr)
+		return
+	}
 
 	pm.mu.Lock()
 	info.processContext = updated

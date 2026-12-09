@@ -813,18 +813,28 @@ func TestResolve(t *testing.T) {
 		assert.Equal(t, "svc", serviceName(t, info))
 	})
 
-	t.Run("read failure preserves a resolved context", func(t *testing.T) {
-		old := Info{
-			ResourceAttrs: attribute.NewSet(attribute.String("service.name", "from-sdk")),
-			threadCtx:     &threadContextInfo{attributeKeyMap: []libpf.String{libpf.Intern("k")}},
-			publishedAtNs: 7,
-			valid:         true,
-		}
+	resolvedFromSDK := Info{
+		ResourceAttrs: attribute.NewSet(attribute.String("service.name", "from-sdk")),
+		threadCtx:     &threadContextInfo{attributeKeyMap: []libpf.String{libpf.Intern("k")}},
+		publishedAtNs: 7,
+		valid:         true,
+	}
+
+	t.Run("process exit preserves a resolved context", func(t *testing.T) {
 		mock := newMockReader()
 		mock.setError(unix.ESRCH)
 		info := resolve(t, 0x1000,
-			remotememory.RemoteMemory{ReaderAt: mock}, old, envVars)
-		assert.Equal(t, old, info, "read failure must not overwrite a resolved snapshot")
+			remotememory.RemoteMemory{ReaderAt: mock}, resolvedFromSDK, envVars)
+		assert.Equal(t, resolvedFromSDK, info)
+	})
+
+	t.Run("read failure drops a resolved context", func(t *testing.T) {
+		mock := newMockReader()
+		mock.setError(unix.EFAULT)
+		info := resolve(t, 0x1000,
+			remotememory.RemoteMemory{ReaderAt: mock}, resolvedFromSDK, envVars)
+		assert.Equal(t, "svc", serviceName(t, info))
+		assert.Nil(t, info.ThreadLabelDecoder())
 	})
 
 	t.Run("successfully read context is published as-is, env vars ignored", func(t *testing.T) {

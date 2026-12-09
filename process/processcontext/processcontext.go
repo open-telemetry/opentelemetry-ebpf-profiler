@@ -22,6 +22,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	processcontextpb "go.opentelemetry.io/proto/slim/otlp/processcontext/v1development"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -198,8 +199,7 @@ func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMe
 // [OTEP 4719], a successful read is already the SDK's resolved resource, so
 // it publishes as-is. OTEL_SERVICE_NAME/OTEL_RESOURCE_ATTRIBUTES are only a
 // fallback when no context is available.
-// Returns old when nothing new was read, or when the read fails and old is
-// valid, so the result is always safe to store.
+// Returns old when nothing new was read, so the result is always safe to store.
 //
 // mappingAddr=0 means the mapping was not observed this sync. Pass a zero old
 // to force a rebuild, which is what an exec requires so that new env vars take
@@ -215,25 +215,11 @@ func Resolve(
 			return old
 		}
 	} else {
-		// Workaround for a CodeQL warning about uint64 -> uintptr (libpf.Address) overflow.
-		addr := libpf.Address(mappingAddr & uint64(^libpf.Address(0)))
-
-		info, err := read(addr, pid, rm, old.publishedAtNs, 0)
-		switch {
-		case err == nil:
+		info, err := Refresh(mappingAddr, pid, rm, old)
+		if err == nil {
 			return info
-		case errors.Is(err, errNoUpdate):
-			return old
-		default:
-			if !errors.Is(err, errConcurrentUpdate) {
-				log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
-			}
-			// Prefer the previous snapshot over dropping it on a failed read
-			// (e.g. ESRCH after exit, transient fault, or exhausted retries).
-			if old.valid {
-				return old
-			}
 		}
+		log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
 	}
 
 	// No context to read from at this point, so env vars are all there is.
@@ -242,6 +228,25 @@ func Resolve(
 		log.Debugf("Partial resource attributes: %v", err)
 	}
 	return Info{ResourceAttrs: env, valid: true}
+}
+
+// Refresh reads the context at mappingAddr, returning old when nothing newer is readable.
+func Refresh(mappingAddr uint64, pid libpf.PID, rm remotememory.RemoteMemory, old Info) (Info, error) {
+	// Workaround for a CodeQL warning about uint64 -> uintptr (libpf.Address) overflow.
+	addr := libpf.Address(mappingAddr & uint64(^libpf.Address(0)))
+
+	info, err := read(addr, pid, rm, old.publishedAtNs, 0)
+	switch {
+	case err == nil:
+		return info, nil
+	case errors.Is(err, errNoUpdate):
+		return old, nil
+	case old.valid && (errors.Is(err, errConcurrentUpdate) || errors.Is(err, unix.ESRCH)):
+		// Retries are exhausted or the process exited, so prefer the previous
+		// context over dropping it.
+		return old, nil
+	}
+	return Info{}, err
 }
 
 func IsContextMapping(isExecutable bool, mappingPath string) bool {

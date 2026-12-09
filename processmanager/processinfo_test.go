@@ -600,12 +600,13 @@ func TestSynchronizeProcessRunEnrichers(t *testing.T) {
 }
 
 type countingReaderAt struct {
+	err   error
 	calls int
 }
 
 func (r *countingReaderAt) ReadAt([]byte, int64) (int, error) {
 	r.calls++
-	return 0, unix.ESRCH
+	return 0, r.err
 }
 
 func TestRefreshProcessContextAbortsOnExit(t *testing.T) {
@@ -624,7 +625,7 @@ func TestRefreshProcessContextAbortsOnExit(t *testing.T) {
 		pidToProcessInfo: map[libpf.PID]*processInfo{pid: info},
 		exitEvents:       map[libpf.PID]times.KTime{pid: 1},
 	}
-	reader := &countingReaderAt{}
+	reader := &countingReaderAt{err: unix.ESRCH}
 
 	pm.RefreshProcessContext(&testProcess{
 		pid: pid,
@@ -633,4 +634,49 @@ func TestRefreshProcessContextAbortsOnExit(t *testing.T) {
 
 	require.Zero(t, reader.calls, "exiting PID must not read remote memory")
 	require.Equal(t, initialCtx, info.processContext)
+}
+
+func TestRefreshProcessContextSyncsOnExec(t *testing.T) {
+	const pid = libpf.PID(42)
+	pm := &ProcessManager{
+		ebpf:             &testEbpfHandler{},
+		interpreters:     make(map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance),
+		pidToProcessInfo: make(map[libpf.PID]*processInfo),
+		exitEvents:       make(map[libpf.PID]times.KTime),
+	}
+	pm.SynchronizeProcess(&testProcess{pid: pid, exe: libpf.Intern("before")})
+	reader := &countingReaderAt{}
+
+	pm.RefreshProcessContext(&testProcess{
+		pid: pid,
+		exe: libpf.Intern("after"),
+		rm:  remotememory.RemoteMemory{ReaderAt: reader},
+	}, 0x1000)
+
+	meta, _ := pm.metaForPID(pid)
+	require.Equal(t, "after", meta.Executable.String())
+	require.Zero(t, reader.calls, "exec must defer to the full sync")
+}
+
+func TestRefreshProcessContextSyncsOnReadFailure(t *testing.T) {
+	const pid = libpf.PID(42)
+	exe := libpf.Intern("exe")
+	pm := &ProcessManager{
+		ebpf:             &testEbpfHandler{},
+		interpreters:     make(map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance),
+		pidToProcessInfo: make(map[libpf.PID]*processInfo),
+		exitEvents:       make(map[libpf.PID]times.KTime),
+	}
+	pm.SynchronizeProcess(&testProcess{pid: pid, exe: exe})
+	reader := &countingReaderAt{err: unix.EFAULT}
+
+	pm.RefreshProcessContext(&testProcess{
+		pid: pid,
+		exe: exe,
+		rm:  remotememory.RemoteMemory{ReaderAt: reader},
+	}, 0x1000)
+
+	require.Equal(t, 1, reader.calls)
+	require.Equal(t, uint32(2), pm.mappingStats.numProcAttempts.Load(),
+		"a stale address must fall back to a full sync")
 }

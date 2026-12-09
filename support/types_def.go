@@ -67,6 +67,8 @@ const (
 
 	PIDEventAddrMask      uint64 = C.PID_EVENT_ADDR_MASK
 	PIDEventFlagThreadCtx uint64 = C.PID_EVENT_FLAG_THREAD_CTX
+
+	ReportedPIDRefreshFlag uint32 = C.REPORTED_PID_REFRESH_FLAG
 )
 
 const UnwindInfoMaxEntries = C.UNWIND_INFO_MAX_ENTRIES

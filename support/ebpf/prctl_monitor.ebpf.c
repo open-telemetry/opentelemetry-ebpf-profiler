@@ -17,8 +17,9 @@
 // tracepoint__sys_exit_prctl detects when a process names an anonymous VMA
 // "OTEL_CTX" and requests a refresh from the announced process context address.
 //
-// We hook syscall exit so a pending full synchronization sees the renamed mapping
-// when it takes precedence over this refresh.
+// We hook syscall exit, not entry, so the rename is applied before user space
+// may re-read /proc/<pid>/maps, which the refresh still does when it falls back
+// to a full synchronization.
 //
 // The exit tracepoint only carries the return value, so the prctl arguments are
 // recovered from the task's entry pt_regs (preserved across the syscall).
@@ -109,7 +110,8 @@ int tracepoint__sys_exit_prctl(void *ctx)
     value |= PID_EVENT_FLAG_THREAD_CTX;
   }
 
-  // OTEP 4719 fixes the address once published, so a pending refresh never goes stale.
+  // OTEP 4719 fixes the address once published, so merging with a pending refresh
+  // is safe.
   if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_DEFAULT, value)) {
     increment_metric(metricID_NumSyncsFromPrctl);
   }

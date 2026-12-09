@@ -331,8 +331,7 @@ static inline EBPF_INLINE bool pid_uses_anonymous_mappings(PIDPageMappingInfo *i
 #define RATELIMIT_ACTION_FAST    2
 
 // pid_event_ratelimit determines if the PID event should be inhibited or not
-// based on rate limiting rules. key is the PID for full synchronizations, or
-// pid | REPORTED_PID_REFRESH_FLAG for context refreshes.
+// based on rate limiting rules.
 static inline EBPF_INLINE bool pid_event_ratelimit(u32 key, int ratelimit_action)
 {
   if (ratelimit_action == RATELIMIT_ACTION_RESET) {
@@ -343,6 +342,8 @@ static inline EBPF_INLINE bool pid_event_ratelimit(u32 key, int ratelimit_action
   const u8 default_max_attempts   = 8; // 25 seconds
   const u8 fast_max_attempts      = 4; // 1.6 seconds
   const u8 fast_timer_flag        = 0x10;
+  const u8 attempt_mask           = 0x0f;
+  const u64 token_flags_mask      = fast_timer_flag | attempt_mask;
   u64 *token_ptr                  = bpf_map_lookup_elem(&reported_pids, &key);
   u64 ts                          = bpf_ktime_get_boot_ns();
   u8 attempt                      = 0;
@@ -350,8 +351,8 @@ static inline EBPF_INLINE bool pid_event_ratelimit(u32 key, int ratelimit_action
 
   if (token_ptr) {
     u64 token   = *token_ptr;
-    u64 diff_ts = ts - (token & ~0x1fULL);
-    attempt     = token & 0xf;
+    u64 diff_ts = ts - (token & ~token_flags_mask);
+    attempt     = token & attempt_mask;
     fast_timer |= token & fast_timer_flag;
     // Calculate the limit window size. 100ms << attempt.
     u64 limit_window_ts = (100 * 1000000ULL) << attempt;
@@ -377,7 +378,7 @@ static inline EBPF_INLINE bool pid_event_ratelimit(u32 key, int ratelimit_action
   //  1 bit  - set if the PID should be in fast timer mode
   //  4 bits - number of bursts left at event time
   DEBUG_PRINT("PID %d event send, attempt=%d", pid, attempt);
-  u64 token = (ts & ~0x1fULL) | fast_timer | attempt;
+  u64 token = (ts & ~token_flags_mask) | fast_timer | attempt;
 
   // Update the map entry. Technically this is not SMP safe, but doing
   // an atomic update would require EBPF atomics. At worst we send an
@@ -428,7 +429,7 @@ static inline EBPF_INLINE bool report_pid(void *ctx, u64 pid_tgid, int ratelimit
   }
 
   if (inhibited) {
-    // Deferred refresh: recorded but not signalled.
+    // Deferred refresh: recorded or merged but not signalled.
     increment_metric(metricID_NumPriorityEventDeferred);
     return false;
   }

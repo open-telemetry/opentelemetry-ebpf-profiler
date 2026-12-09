@@ -338,7 +338,7 @@ enum {
   // number of process context refresh notifications from the prctl monitor
   metricID_NumSyncsFromPrctl,
 
-  // number of context refreshes deferred (recorded but not signalled) due to rate limiting
+  // number of context refreshes rate-limited (queued or merged, not signalled)
   metricID_NumPriorityEventDeferred,
 
   // number of attempted Go asmcgocall stack-switch unwinds
@@ -1189,7 +1189,7 @@ typedef struct PIDPageMappingInfo {
 #define PID_EVENT_FLAG_THREAD_CTX (1ULL << 0)
 
 // High bit set on a reported_pids key to rate-limit context refreshes
-// independently of full PID synchronizations (Linux PIDs are <= 2^22).
+// independently of full PID synchronizations (PID_MAX_LIMIT is 2^22).
 #define REPORTED_PID_REFRESH_FLAG (1U << 31)
 
 // UNKNOWN_FILE indicates for unknown files.
