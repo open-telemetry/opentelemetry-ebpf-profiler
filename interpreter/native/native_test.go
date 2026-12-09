@@ -5,7 +5,6 @@ package native
 
 import (
 	"debug/elf"
-	"io"
 	"os"
 	"runtime"
 	"slices"
@@ -33,31 +32,35 @@ func requireNativeTestBin(t *testing.T, path string) {
 	testsupport.RequireGeneratedTestFile(t, path)
 }
 
-func TestDedupeAliases(t *testing.T) {
-	var strtab []byte
-	sym := func(name string, address, size uint32, local bool) rankedSymbol {
-		strtab = append(strtab, 0)
+func TestSymbolSetDedupesAliases(t *testing.T) {
+	strtab := []byte{0}
+	type sym struct {
+		key symbolKey
+		s   rankedSymbol
+	}
+	mk := func(name string, address, size uint64, local bool) sym {
 		nameOff := uint32(len(strtab))
-		strtab = append(strtab, name...)
-		return rankedSymbol{symbolEntry{address, size, nameOff}, local}
+		strtab = append(append(strtab, name...), 0)
+		return sym{symbolKey{address, size}, rankedSymbol{nameOff, local}}
 	}
-	syms := []rankedSymbol{
-		sym("__GI___clone", 0x1000, 0x10, true),
-		sym("__clone", 0x1000, 0x10, false),
-		sym("clone", 0x1000, 0x10, false),
-		sym("___pthread_cond_wait", 0x2000, 0x10, true),
-		sym("pthread_cond_wait@GLIBC_2.17", 0x2000, 0x10, false),
-		sym("pthread_cond_wait@@GLIBC_2.34", 0x2000, 0x10, false),
-		sym("__libc_start_main_impl", 0x3000, 0x10, true),
-		sym("__libc_start_main@@GLIBC_2.34", 0x3000, 0x10, false),
-		sym("Py_RunMain.localalias", 0x4000, 0x10, true),
-		sym("Py_RunMain", 0x4000, 0x10, false),
-		sym("a_local", 0x5000, 0x10, true),
-		sym("the_exported", 0x5000, 0x10, false),
-		sym("inner", 0x6000, 0x10, false),
-		sym("outer", 0x6000, 0x20, false),
+	syms := []sym{
+		mk("__GI___clone", 0x1000, 0x10, true),
+		mk("__clone", 0x1000, 0x10, false),
+		mk("clone", 0x1000, 0x10, false),
+		mk("___pthread_cond_wait", 0x2000, 0x10, true),
+		mk("pthread_cond_wait@GLIBC_2.17", 0x2000, 0x10, false),
+		mk("pthread_cond_wait@@GLIBC_2.34", 0x2000, 0x10, false),
+		mk("__libc_start_main_impl", 0x3000, 0x10, true),
+		mk("__libc_start_main@@GLIBC_2.34", 0x3000, 0x10, false),
+		mk("Py_RunMain.localalias", 0x4000, 0x10, true),
+		mk("Py_RunMain", 0x4000, 0x10, false),
+		mk("a_local", 0x5000, 0x10, true),
+		mk("the_exported", 0x5000, 0x10, false),
+		mk("", 0x5000, 0x10, false),
+		mk("inner", 0x6000, 0x10, false),
+		mk("outer", 0x6000, 0x20, false),
 	}
-	strtab = append(strtab, 0)
+	table := stringTable{r: libpf.NewBytesView(strtab), end: int64(len(strtab))}
 
 	want := []string{"clone", "pthread_cond_wait", "__libc_start_main", "Py_RunMain",
 		"the_exported", "outer", "inner"}
@@ -66,9 +69,13 @@ func TestDedupeAliases(t *testing.T) {
 		if reversed {
 			slices.Reverse(in)
 		}
+		set := symbolSet{}
+		for _, s := range in {
+			set.add(table, s.key, s.s)
+		}
 		var got []string
-		for _, s := range dedupeAliases(strtab, in) {
-			got = append(got, string(rawName(strtab, s.nameOff)))
+		for _, s := range set.buckets()[0] {
+			got = append(got, table.name(s.nameOff))
 		}
 		assert.Equal(t, want, got, "reversed input: %v", reversed)
 	}
@@ -92,7 +99,11 @@ func TestDebugSymbolsOptIn(t *testing.T) {
 			require.NoError(t, err)
 			require.NotNil(t, data)
 			defer data.Unload(nil)
-			assert.Equal(t, tt.wantSymtab, data.(*nativeData).strtab != nil)
+			ef, err := pfelf.Open("testdata/testbin-symtab")
+			require.NoError(t, err)
+			defer ef.Close()
+			dynstr := int64(ef.Section(".dynstr").Offset)
+			assert.Equal(t, tt.wantSymtab, data.(*nativeData).strtab.off != dynstr)
 		})
 	}
 }
@@ -132,35 +143,36 @@ func TestLookupSymbol(t *testing.T) {
 				{address: 0x3010, size: 0x10, nameOff: 8},
 			},
 		},
-		strtab:    strtab,
+		strtab:    stringTable{r: libpf.NewBytesView(strtab), end: int64(len(strtab))},
 		nameCache: syncedCache,
 	}
 
 	tests := []struct {
-		addr     uint64
-		wantName string
-		wantOK   bool
+		addr       uint64
+		wantName   string
+		wantOffset uint32
+		wantOK     bool
 	}{
-		{0x1000, "func_a", true},
-		{0x10FF, "func_a", true},
-		{0x1100, "func_b", true},
-		{0x1200, "", false},
-		{0x2000, "func_c", true},
-		{0x2049, "func_c", true},
-		{0x2050, "", false},
-		{0x0FFF, "", false},
-		{0x3000, "func_a", true},
-		{0x3015, "func_b", true},
-		{0x3050, "func_a", true}, // after the nested one
-		{0x3200, "", false},
+		{0x1000, "func_a", 0, true},
+		{0x10FF, "func_a", 0xFF, true},
+		{0x1100, "func_b", 0, true},
+		{0x1200, "", 0, false},
+		{0x2000, "func_c", 0, true},
+		{0x2049, "func_c", 0x49, true},
+		{0x2050, "", 0, false},
+		{0x0FFF, "", 0, false},
+		{0x3000, "func_a", 0, true},
+		{0x3015, "func_b", 0x5, true},
+		{0x3050, "func_a", 0x50, true}, // after the nested one
+		{0x3200, "", 0, false},
 	}
 
-	inst := &nativeInstance{d: d}
 	for _, tt := range tests {
-		nameOff, ok := d.lookupSymbol(tt.addr)
+		sym, ok := d.lookupSymbol(tt.addr)
 		assert.Equal(t, tt.wantOK, ok, "addr 0x%x", tt.addr)
 		if ok {
-			assert.Equal(t, tt.wantName, inst.symbolName(nameOff).String(), "addr 0x%x", tt.addr)
+			assert.Equal(t, tt.wantName, d.symbolName(sym.nameOff).String(), "addr 0x%x", tt.addr)
+			assert.Equal(t, tt.wantOffset, uint32(tt.addr)-sym.address, "addr 0x%x", tt.addr)
 		}
 	}
 }
@@ -191,23 +203,6 @@ func TestDemangleSymbol(t *testing.T) {
 	}
 }
 
-// fileMemory reads an ELF file as a process mapping it at bias 0 would.
-type fileMemory struct {
-	f *elf.File
-	r io.ReaderAt
-}
-
-func (m fileMemory) ReadAt(p []byte, addr int64) (int, error) {
-	for _, prog := range m.f.Progs {
-		va := uint64(addr)
-		if prog.Type == elf.PT_LOAD && va >= prog.Vaddr && va < prog.Vaddr+prog.Filesz {
-			n := min(uint64(len(p)), prog.Vaddr+prog.Filesz-va)
-			return m.r.ReadAt(p[:n], int64(prog.Off+va-prog.Vaddr))
-		}
-	}
-	return 0, io.EOF
-}
-
 func TestSymbolizeDynsym(t *testing.T) {
 	requireNativeTestBin(t, "testdata/testbin-dynsym")
 
@@ -228,13 +223,14 @@ func TestSymbolizeDynsym(t *testing.T) {
 	data, err := load(Config{}, interpreter.NewLoaderInfo(hostFileID, elfRef, nil))
 	require.NoError(t, err)
 	require.NotNil(t, data)
-	symData := data.(*nativeData)
-	assert.Nil(t, symData.strtab, ".dynsym names must not be kept from the file")
-	assert.NotZero(t, symData.dynstrAddr)
+	defer data.Unload(nil)
 
-	rm := remotememory.RemoteMemory{ReaderAt: fileMemory{f: stdELF, r: f}}
-	instance, err := data.Attach(nil, 0, 0, rm)
+	// Names come from the file, so no process memory is needed.
+	instance, err := data.Attach(nil, 0, 0, remotememory.RemoteMemory{})
 	require.NoError(t, err)
+	defer func() { require.NoError(t, instance.Detach(nil, 0)) }()
+
+	var alpha uint64
 
 	for _, want := range []string{"func_alpha", "func_beta", "func_gamma"} {
 		t.Run(want, func(t *testing.T) {
@@ -245,13 +241,17 @@ func TestSymbolizeDynsym(t *testing.T) {
 				}
 			}
 			require.NotZero(t, addr, "%s missing from .dynsym", want)
+			if want == "func_alpha" {
+				alpha = addr
+			}
 
-			ef := libpf.NewEbpfFrame(libpf.NativeFrame, 0, 2, addr)
+			ef := libpf.NewEbpfFrame(libpf.NativeFrame, 0, 2, addr+1)
 			ef[1] = uint64(hostFileID)
 			var frames libpf.Frames
 			require.NoError(t, instance.Symbolize(ef, &frames, libpf.FrameMapping{}))
 			require.Len(t, frames, 1)
 			assert.Equal(t, want, frames[0].Value().FunctionName.String())
+			assert.Equal(t, uint32(1), frames[0].Value().FunctionOffset)
 		})
 	}
 
@@ -260,7 +260,7 @@ func TestSymbolizeDynsym(t *testing.T) {
 		fileID host.FileID
 		addr   uint64
 	}{
-		{"other file", hostFileID + 1, symData.dynstrAddr},
+		{"other file", hostFileID + 1, alpha},
 		{"no symbol", hostFileID, 1},
 	}
 	for _, tt := range fallbacks {

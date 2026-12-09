@@ -4,14 +4,14 @@
     {
       "lwp": 67475,
       "frames": [
-        "libc-2.33.so+0xa4b60 (pause)",
-        "stackalign+0x95f (calc)",
-        "stackalign+0x96f (calc)",
-        "stackalign+0x96f (calc)",
-        "stackalign+0x96f (calc)",
-        "stackalign+0x70f (main)",
-        "libc-2.33.so+0x21613 (__libc_start_main)",
-        "stackalign+0x777 (_start)"
+        "pause+48 in libc-2.33.so+0xa4b60",
+        "calc+255 in stackalign+0x95f",
+        "calc+271 in stackalign+0x96f",
+        "calc+271 in stackalign+0x96f",
+        "calc+271 in stackalign+0x96f",
+        "main+15 in stackalign+0x70f",
+        "__libc_start_main+195 in libc-2.33.so+0x21613",
+        "_start+55 in stackalign+0x777"
       ]
     }
   ],

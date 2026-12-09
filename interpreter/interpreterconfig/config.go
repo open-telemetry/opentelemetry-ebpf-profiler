@@ -34,7 +34,7 @@ type Config struct {
 	BEAM          beam.Config          `mapstructure:"beam" json:"beam"`
 	LuaJIT        luajit.Config        `mapstructure:"luajit" json:"luajit"`
 	ThreadContext threadcontext.Config `mapstructure:"thread_context" json:"thread_context"`
-	Symtab        native.Config        `mapstructure:"symtab" json:"symtab"`
+	Native        native.Config        `mapstructure:"native" json:"native"`
 }
 
 // AllInterpreters returns a Config with all interpreters enabled.
@@ -55,7 +55,7 @@ func NoInterpreters() Config {
 		BEAM:          beam.Config{BaseConfig: disabled},
 		LuaJIT:        luajit.Config{BaseConfig: disabled},
 		ThreadContext: threadcontext.Config{BaseConfig: disabled},
-		Symtab:        native.Config{BaseConfig: disabled},
+		Native:        native.Config{BaseConfig: disabled},
 	}
 }
 
@@ -96,8 +96,8 @@ func (cfg *Config) Loaders() []interpreter.Loader {
 	if !cfg.ThreadContext.IsDisabled() {
 		loaders = append(loaders, threadcontext.GetLoader(cfg.ThreadContext))
 	}
-	if !cfg.Symtab.IsDisabled() {
-		loaders = append(loaders, native.GetLoader(cfg.Symtab))
+	if !cfg.Native.IsDisabled() {
+		loaders = append(loaders, native.GetLoader(cfg.Native))
 	}
 	return loaders
 }

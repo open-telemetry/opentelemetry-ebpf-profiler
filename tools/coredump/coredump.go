@@ -76,12 +76,12 @@ func formatFrame(frame *libpf.Frame) (string, error) {
 		return fmt.Sprintf("<error %s>", errName), nil
 	}
 
-	if frame.Type.IsInterpType(libpf.Native) && frame.FunctionName != libpf.NullString &&
-		frame.Mapping.Valid() {
-		return fmt.Sprintf("%s+0x%x (%s)", frame.Mapping.Value().File.Value().FileName,
-			frame.AddressOrLineno, frame.FunctionName), nil
-	}
 	if frame.FunctionName != libpf.NullString {
+		if frame.SourceFile == libpf.NullString && frame.Mapping.Valid() {
+			return fmt.Sprintf("%s+%d in %s+0x%x",
+				frame.FunctionName, frame.FunctionOffset,
+				frame.Mapping.Value().File.Value().FileName, frame.AddressOrLineno), nil
+		}
 		columnInfo := ""
 		if frame.SourceColumn != 0 {
 			columnInfo = fmt.Sprintf(":%d", frame.SourceColumn)

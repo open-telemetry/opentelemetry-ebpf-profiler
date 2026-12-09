@@ -4,18 +4,18 @@
     {
       "lwp": 17849,
       "frames": [
-        "libc.so.6+0xc090c (clock_nanosleep)",
-        "libc.so.6+0xc5c5f (nanosleep)",
-        "libc.so.6+0xc5b0f (sleep)",
-        "sig+0x4101f7 (sig_handler)",
+        "clock_nanosleep+76 in libc.so.6+0xc090c",
+        "nanosleep+31 in libc.so.6+0xc5c5f",
+        "sleep+79 in libc.so.6+0xc5b0f",
+        "sig_handler+43 in sig+0x4101f7",
         "linux-vdso.1.so+0x803",
-        "libc.so.6+0xc0910 (clock_nanosleep)",
-        "libc.so.6+0xc5c5f (nanosleep)",
-        "libc.so.6+0xc5b0f (sleep)",
-        "sig+0x410237 (main)",
-        "libc.so.6+0x35a73 (__libc_start_call_main)",
-        "libc.so.6+0x35b5b (__libc_start_main)",
-        "sig+0x4100ef (_start)"
+        "clock_nanosleep+80 in libc.so.6+0xc0910",
+        "nanosleep+31 in libc.so.6+0xc5c5f",
+        "sleep+79 in libc.so.6+0xc5b0f",
+        "main+51 in sig+0x410237",
+        "__libc_start_call_main+115 in libc.so.6+0x35a73",
+        "__libc_start_main+155 in libc.so.6+0x35b5b",
+        "_start+47 in sig+0x4100ef"
       ]
     }
   ],

@@ -1,12 +1,11 @@
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package native names native frames from ELF symbol tables. It reads only
+// Package native names native frames from the on-disk ELF symbol tables. It reads only
 // .dynsym unless debug symbols are enabled, as those cost more memory.
 package native // import "go.opentelemetry.io/ebpf-profiler/interpreter/native"
 
 import (
-	"bytes"
 	"cmp"
 	"debug/elf"
 	"fmt"
@@ -46,20 +45,40 @@ type symbolEntry struct {
 
 // rankedSymbol carries what picks one name among the aliases of a function.
 type rankedSymbol struct {
-	symbolEntry
-	local bool
+	nameOff uint32
+	local   bool
+}
+
+// symbolKey identifies a function; its aliases share it.
+type symbolKey struct {
+	address uint64
+	size    uint64
+}
+
+// stringTable reads names from an ELF string table on disk.
+type stringTable struct {
+	r        libpf.ViewAtReader
+	off, end int64
+}
+
+// name returns the name at nameOff without its symbol version.
+func (t stringTable) name(nameOff uint32) string {
+	name, err := libpf.StringFromView(t.r, t.off+int64(nameOff), t.end)
+	if err != nil {
+		return ""
+	}
+	name, _, _ = strings.Cut(name, "@")
+	return name
 }
 
 type nativeData struct {
 	fileID host.FileID
 	// Keyed by the top 32 bits of the address, each bucket sorted by the rest.
-	symbols map[uint32][]symbolEntry
-	// Names come from strtab for .symtab, or from process memory at dynstrAddr.
-	strtab     []byte
-	dynstrAddr uint64
-	nameCache  *lru.SyncedLRU[uint32, libpf.String]
-	dataRef    io.Closer
-	refs       atomic.Int32
+	symbols   map[uint32][]symbolEntry
+	strtab    stringTable
+	nameCache *lru.SyncedLRU[uint32, libpf.String]
+	fileRef   io.Closer
+	refs      atomic.Int32
 }
 
 type nativeInstance struct {
@@ -68,9 +87,7 @@ type nativeInstance struct {
 	successCount atomic.Uint64
 	failCount    atomic.Uint64
 
-	d    *nativeData
-	rm   remotememory.RemoteMemory
-	bias libpf.Address
+	d *nativeData
 }
 
 // GetLoader returns the interpreter.Loader for native symbol resolution.
@@ -92,25 +109,23 @@ func load(cfg Config, info *interpreter.LoaderInfo) (interpreter.Data, error) {
 		return nil, nil
 	}
 
-	symbols, strtab, dynstrAddr, dataRef := loadSymbols(ef, info.FileName(), info.FS(),
-		cfg.DebugSymbols)
+	symbols, strtab, fileRef := loadSymbols(ef, info.FileName(), info.FS(), cfg.DebugSymbols)
 	if len(symbols) == 0 {
 		return nil, nil
 	}
 
 	nameCache, err := lru.NewSynced[uint32, libpf.String](cfg.nameCacheSize(), hash.Uint32)
 	if err != nil {
-		_ = dataRef.Close()
+		_ = fileRef.Close()
 		return nil, fmt.Errorf("failed to create name cache: %w", err)
 	}
 
 	d := &nativeData{
-		fileID:     info.FileID(),
-		symbols:    symbols,
-		strtab:     strtab,
-		dynstrAddr: dynstrAddr,
-		nameCache:  nameCache,
-		dataRef:    dataRef,
+		fileID:    info.FileID(),
+		symbols:   symbols,
+		strtab:    strtab,
+		nameCache: nameCache,
+		fileRef:   fileRef,
 	}
 	d.refs.Store(1)
 	return d, nil
@@ -119,114 +134,111 @@ func load(cfg Config, info *interpreter.LoaderInfo) (interpreter.Data, error) {
 // loadSymbols tries .dynsym last. With debugSymbols it first tries .symtab,
 // then the debug ELF's .symtab.
 func loadSymbols(ef *pfelf.File, elfPath string, fsys fs.FS, debugSymbols bool) (
-	map[uint32][]symbolEntry, []byte, uint64, io.Closer) {
+	map[uint32][]symbolEntry, stringTable, io.Closer) {
 	if debugSymbols {
-		if syms, strtab, _ := collectSymbolOffsets(ef, ".symtab"); len(syms) > 0 {
-			return syms, strtab, 0, ef.Take()
+		if syms, strtab := collectSymbols(ef, ".symtab"); len(syms) > 0 {
+			return syms, strtab, ef.Take()
 		}
 
 		if debugELF, _ := ef.OpenDebugLink(elfPath, fsys); debugELF != nil {
-			if syms, strtab, _ := collectSymbolOffsets(debugELF, ".symtab"); len(syms) > 0 {
-				return syms, strtab, 0, debugELF
+			if syms, strtab := collectSymbols(debugELF, ".symtab"); len(syms) > 0 {
+				return syms, strtab, debugELF
 			}
 			_ = debugELF.Close()
 		}
 	}
 
-	if syms, _, dynstr := collectSymbolOffsets(ef, ".dynsym"); len(syms) > 0 &&
-		dynstr.Flags&elf.SHF_ALLOC != 0 && dynstr.Addr != 0 {
-		return syms, nil, dynstr.Addr, pfelf.NoOpCloser{}
+	if syms, strtab := collectSymbols(ef, ".dynsym"); len(syms) > 0 {
+		return syms, strtab, ef.Take()
 	}
-	return nil, nil, 0, nil
+	return nil, stringTable{}, nil
 }
 
-func collectSymbolOffsets(ef *pfelf.File, sectionName string) (
-	map[uint32][]symbolEntry, []byte, *pfelf.Section) {
+// collectSymbols keeps the best ranked name of each function in the named
+// symbol table, bucketed and sorted for lookupSymbol.
+func collectSymbols(ef *pfelf.File, sectionName string) (map[uint32][]symbolEntry, stringTable) {
 	symTab := ef.Section(sectionName)
-	if symTab == nil {
-		return nil, nil, nil
+	if symTab == nil || symTab.Link == 0 || symTab.Link >= uint32(len(ef.Sections)) {
+		return nil, stringTable{}
+	}
+	strSec := &ef.Sections[symTab.Link]
+	if strSec.Type != elf.SHT_STRTAB || strSec.Flags&elf.SHF_COMPRESSED != 0 {
+		return nil, stringTable{}
+	}
+	strtab := stringTable{
+		r:   ef.Underlying(),
+		off: int64(strSec.Offset),
+		end: int64(strSec.Offset + strSec.FileSize),
 	}
 
-	if symTab.Link == 0 || symTab.Link >= uint32(len(ef.Sections)) {
-		return nil, nil, nil
-	}
-
-	strTab := &ef.Sections[symTab.Link]
-	strtab, err := strTab.Data(16 * 1024 * 1024)
-	if err != nil {
-		return nil, nil, nil
-	}
-
-	ranked := make(map[uint32][]rankedSymbol)
-	err = ef.VisitSymbolOffsets(sectionName, func(sym *elf.Sym64) bool {
+	set := symbolSet{}
+	err := ef.VisitSymbolOffsets(sectionName, func(sym *elf.Sym64) bool {
 		t := elf.ST_TYPE(sym.Info)
 		if t != elf.STT_FUNC && t != elf.STT_GNU_IFUNC || sym.Value == 0 || sym.Size == 0 ||
-			sym.Size > math.MaxUint32 || int(sym.Name) >= len(strtab) || strtab[sym.Name] == 0 {
+			sym.Size > math.MaxUint32 || sym.Name == 0 || uint64(sym.Name) >= strSec.FileSize {
 			return true
 		}
-		high := uint32(sym.Value >> 32)
-		ranked[high] = append(ranked[high], rankedSymbol{
-			symbolEntry: symbolEntry{
-				address: uint32(sym.Value),
-				size:    uint32(sym.Size),
-				nameOff: sym.Name,
-			},
-			local: elf.ST_BIND(sym.Info) == elf.STB_LOCAL,
-		})
+		set.add(strtab, symbolKey{address: sym.Value, size: sym.Size},
+			rankedSymbol{nameOff: sym.Name, local: elf.ST_BIND(sym.Info) == elf.STB_LOCAL})
 		return true
 	})
-	if err != nil || len(ranked) == 0 {
-		return nil, nil, nil
+	if err != nil || len(set) == 0 {
+		return nil, stringTable{}
 	}
-	symbols := make(map[uint32][]symbolEntry, len(ranked))
-	for high, syms := range ranked {
-		symbols[high] = dedupeAliases(strtab, syms)
-	}
-	return symbols, strtab, strTab
+	return set.buckets(), strtab
 }
 
-// dedupeAliases sorts syms by address, an enclosing symbol before the ones it
-// nests, and keeps the best ranked name of each address and size.
-func dedupeAliases(strtab []byte, syms []rankedSymbol) []symbolEntry {
-	slices.SortFunc(syms, func(a, b rankedSymbol) int {
-		if c := cmp.Or(cmp.Compare(a.address, b.address), cmp.Compare(b.size, a.size)); c != 0 {
-			return c
-		}
-		return compareAliases(strtab, a, b)
-	})
-	syms = slices.CompactFunc(syms, func(a, b rankedSymbol) bool {
-		return a.address == b.address && a.size == b.size
-	})
-	symbols := make([]symbolEntry, len(syms))
-	for i := range syms {
-		symbols[i] = syms[i].symbolEntry
+// symbolSet keeps the best ranked name of each function.
+type symbolSet map[symbolKey]rankedSymbol
+
+func (set symbolSet) add(strtab stringTable, key symbolKey, s rankedSymbol) {
+	if old, ok := set[key]; !ok || compareAliases(strtab, s, old) < 0 {
+		set[key] = s
+	}
+}
+
+// buckets groups the symbols by the top 32 bits of their address, each bucket
+// sorted by address with an enclosing symbol before the ones it nests.
+func (set symbolSet) buckets() map[uint32][]symbolEntry {
+	symbols := make(map[uint32][]symbolEntry)
+	for key, s := range set {
+		high := uint32(key.address >> 32)
+		symbols[high] = append(symbols[high], symbolEntry{
+			address: uint32(key.address),
+			size:    uint32(key.size),
+			nameOff: s.nameOff,
+		})
+	}
+	for _, syms := range symbols {
+		slices.SortFunc(syms, func(a, b symbolEntry) int {
+			return cmp.Or(cmp.Compare(a.address, b.address), cmp.Compare(b.size, a.size))
+		})
 	}
 	return symbols
 }
 
-// compareAliases ranks exported names before local ones, then fewer leading
-// underscores, then the shorter name.
-func compareAliases(strtab []byte, a, b rankedSymbol) int {
+// compareAliases ranks named before unnamed, exported before local, then
+// fewer leading underscores, then the shorter name.
+func compareAliases(strtab stringTable, a, b rankedSymbol) int {
+	an, bn := strtab.name(a.nameOff), strtab.name(b.nameOff)
+	if (an == "") != (bn == "") {
+		if an == "" {
+			return 1
+		}
+		return -1
+	}
 	if a.local != b.local {
 		if b.local {
 			return -1
 		}
 		return 1
 	}
-	an, bn := rawName(strtab, a.nameOff), rawName(strtab, b.nameOff)
 	return cmp.Or(
-		cmp.Compare(len(an)-len(bytes.TrimLeft(an, "_")), len(bn)-len(bytes.TrimLeft(bn, "_"))),
+		cmp.Compare(len(an)-len(strings.TrimLeft(an, "_")), len(bn)-len(strings.TrimLeft(bn, "_"))),
 		cmp.Compare(len(an), len(bn)),
-		bytes.Compare(an, bn),
+		strings.Compare(an, bn),
 		cmp.Compare(a.nameOff, b.nameOff),
 	)
-}
-
-// rawName returns the name at nameOff without its symbol version.
-func rawName(strtab []byte, nameOff uint32) []byte {
-	name, _, _ := bytes.Cut(strtab[nameOff:], []byte{0})
-	name, _, _ = bytes.Cut(name, []byte{'@'})
-	return name
 }
 
 func demangleSymbol(name string) string {
@@ -238,19 +250,11 @@ func demangleSymbol(name string) string {
 	return name
 }
 
-func (inst *nativeInstance) symbolName(nameOff uint32) libpf.String {
-	d := inst.d
+func (d *nativeData) symbolName(nameOff uint32) libpf.String {
 	if name, ok := d.nameCache.Get(nameOff); ok {
 		return name
 	}
-
-	var raw string
-	if d.strtab != nil {
-		raw = string(rawName(d.strtab, nameOff))
-	} else {
-		raw, _, _ = strings.Cut(
-			inst.rm.String(inst.bias+libpf.Address(d.dynstrAddr+uint64(nameOff))), "@")
-	}
+	raw := d.strtab.name(nameOff)
 	if raw == "" {
 		return libpf.NullString
 	}
@@ -259,7 +263,7 @@ func (inst *nativeInstance) symbolName(nameOff uint32) libpf.String {
 	return name
 }
 
-func (d *nativeData) lookupSymbol(addr uint64) (uint32, bool) {
+func (d *nativeData) lookupSymbol(addr uint64) (symbolEntry, bool) {
 	symbols := d.symbols[uint32(addr>>32)]
 	lowAddr := uint32(addr)
 	i := sort.Search(len(symbols), func(i int) bool {
@@ -267,11 +271,11 @@ func (d *nativeData) lookupSymbol(addr uint64) (uint32, bool) {
 	}) - 1
 
 	for j := i; j >= 0 && j > i-maxNesting; j-- {
-		if sym := &symbols[j]; lowAddr-sym.address < sym.size {
-			return sym.nameOff, true
+		if sym := symbols[j]; lowAddr-sym.address < sym.size {
+			return sym, true
 		}
 	}
-	return 0, false
+	return symbolEntry{}, false
 }
 
 func (d *nativeData) String() string {
@@ -280,14 +284,14 @@ func (d *nativeData) String() string {
 
 func (d *nativeData) unref() {
 	if d.refs.Add(-1) == 0 {
-		_ = d.dataRef.Close()
+		_ = d.fileRef.Close()
 	}
 }
 
 func (d *nativeData) Attach(_ interpreter.EbpfHandler, _ libpf.PID,
-	bias libpf.Address, rm remotememory.RemoteMemory) (interpreter.Instance, error) {
+	_ libpf.Address, _ remotememory.RemoteMemory) (interpreter.Instance, error) {
 	d.refs.Add(1)
-	return &nativeInstance{d: d, rm: rm, bias: bias}, nil
+	return &nativeInstance{d: d}, nil
 }
 
 func (d *nativeData) Unload(_ interpreter.EbpfHandler) {
@@ -330,11 +334,11 @@ func (inst *nativeInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames,
 		address--
 	}
 	// Best effort: without a name the frame is reported as a plain native frame.
-	nameOff, ok := inst.d.lookupSymbol(address)
+	sym, ok := inst.d.lookupSymbol(address)
 	if !ok {
 		return interpreter.ErrMismatchInterpreterType
 	}
-	name := inst.symbolName(nameOff)
+	name := inst.d.symbolName(sym.nameOff)
 	if name == libpf.NullString {
 		return interpreter.ErrMismatchInterpreterType
 	}
@@ -343,6 +347,7 @@ func (inst *nativeInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames,
 		AddressOrLineno: libpf.AddressOrLineno(address),
 		Mapping:         mapping,
 		FunctionName:    name,
+		FunctionOffset:  uint32(address) - sym.address,
 	})
 	sfCounter.ReportSuccess()
 	return nil

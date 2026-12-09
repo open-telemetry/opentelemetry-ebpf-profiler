@@ -7,15 +7,15 @@
         "php8.3+0x3392d4",
         "PrimeChecker::isPrime+11 in /tmp/tmp.jKn9fA0Ict/opentelemetry-ebpf-profiler/tools/coredump/testsources/php/class_method.php:16",
         "<top-level>+29 in /tmp/tmp.jKn9fA0Ict/opentelemetry-ebpf-profiler/tools/coredump/testsources/php/class_method.php:30",
-        "php8.3+0x386aa7 (execute_ex)",
-        "php8.3+0x392a4f (zend_execute)",
-        "php8.3+0x3060db (zend_execute_scripts)",
-        "php8.3+0x295bab (php_execute_script)",
+        "execute_ex+2919 in php8.3+0x386aa7",
+        "zend_execute+287 in php8.3+0x392a4f",
+        "zend_execute_scripts+235 in php8.3+0x3060db",
+        "php_execute_script+343 in php8.3+0x295bab",
         "php8.3+0x40c89b",
         "php8.3+0x1113bb",
         "libc.so.6+0x284c3",
-        "libc.so.6+0x28597 (__libc_start_main)",
-        "php8.3+0x1114af (_start)"
+        "__libc_start_main+151 in libc.so.6+0x28597",
+        "_start+47 in php8.3+0x1114af"
       ]
     }
   ],

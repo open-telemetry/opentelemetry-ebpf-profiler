@@ -36,7 +36,7 @@ func allInterpreters() interpreterconfig.Config {
 }
 
 func withDebugSymbols(cfg interpreterconfig.Config) interpreterconfig.Config {
-	cfg.Symtab.DebugSymbols = true
+	cfg.Native.DebugSymbols = true
 	return cfg
 }
 

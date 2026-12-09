@@ -41,97 +41,97 @@
         "processTimers+0 in node:internal/timers:0",
         "V8::InternalFrame+0 in :0",
         "V8::EntryFrame+0 in :0",
-        "node+0x8951bb (v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&))",
-        "node+0x894aab (v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>, v8::base::Vector<v8::internal::DirectHandle<v8::internal::Object> const>))",
-        "node+0x728453 (v8::Function::Call(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*))",
-        "node+0x43b02b (node::Environment::RunTimers(uv_timer_s*))",
-        "libuv.so.1.0.0+0x14557 (uv__run_timers)",
-        "libuv.so.1.0.0+0x187bb (uv_run)",
-        "node+0x3bd0af (node::SpinEventLoopInternal(node::Environment*))",
-        "node+0x5106eb (node::NodeMainInstance::Run())",
-        "node+0x46bf13 (node::Start(int, char**))",
-        "libc.so.6+0x308bb (__libc_start_call_main)",
-        "libc.so.6+0x30997 (__libc_start_main)",
-        "node+0x3bb6af (_start)"
+        "v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&)+1767 in node+0x8951bb",
+        "v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>, v8::base::Vector<v8::internal::DirectHandle<v8::internal::Object> const>)+119 in node+0x894aab",
+        "v8::Function::Call(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*)+467 in node+0x728453",
+        "node::Environment::RunTimers(uv_timer_s*)+531 in node+0x43b02b",
+        "uv__run_timers+151 in libuv.so.1.0.0+0x14557",
+        "uv_run+439 in libuv.so.1.0.0+0x187bb",
+        "node::SpinEventLoopInternal(node::Environment*)+343 in node+0x3bd0af",
+        "node::NodeMainInstance::Run()+215 in node+0x5106eb",
+        "node::Start(int, char**)+771 in node+0x46bf13",
+        "__libc_start_call_main+91 in libc.so.6+0x308bb",
+        "__libc_start_main+151 in libc.so.6+0x30997",
+        "_start+47 in node+0x3bb6af"
       ]
     },
     {
       "lwp": 11875,
       "frames": [
-        "libc.so.6+0x957e8 (__syscall_cancel_arch)",
-        "libc.so.6+0x89a53 (__internal_syscall_cancel)",
-        "libc.so.6+0x89ddf (__futex_abstimed_wait_cancelable64)",
-        "libc.so.6+0x95687 (__new_sem_wait_slow64.constprop.0)",
-        "libuv.so.1.0.0+0x25823 (uv_sem_wait)",
-        "node+0x650687 (node::inspector::(anonymous namespace)::StartIoThreadMain(void*))",
-        "libc.so.6+0x8d03f (start_thread)",
-        "libc.so.6+0xee4cb (thread_start)"
+        "__syscall_cancel_arch+40 in libc.so.6+0x957e8",
+        "__internal_syscall_cancel+83 in libc.so.6+0x89a53",
+        "__futex_abstimed_wait_cancelable64+63 in libc.so.6+0x89ddf",
+        "__new_sem_wait_slow64.constprop.0+135 in libc.so.6+0x95687",
+        "uv_sem_wait+131 in libuv.so.1.0.0+0x25823",
+        "node::inspector::(anonymous namespace)::StartIoThreadMain(void*)+55 in node+0x650687",
+        "start_thread+915 in libc.so.6+0x8d03f",
+        "thread_start+11 in libc.so.6+0xee4cb"
       ]
     },
     {
       "lwp": 11874,
       "frames": [
-        "libc.so.6+0x957e8 (__syscall_cancel_arch)",
-        "libc.so.6+0x89a53 (__internal_syscall_cancel)",
-        "libc.so.6+0x89ddf (__futex_abstimed_wait_cancelable64)",
-        "libc.so.6+0x8c587 (pthread_cond_wait)",
-        "libuv.so.1.0.0+0x2578b (uv_cond_wait)",
-        "node+0x54bfb3 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
-        "libc.so.6+0x8d03f (start_thread)",
-        "libc.so.6+0xee4cb (thread_start)"
+        "__syscall_cancel_arch+40 in libc.so.6+0x957e8",
+        "__internal_syscall_cancel+83 in libc.so.6+0x89a53",
+        "__futex_abstimed_wait_cancelable64+63 in libc.so.6+0x89ddf",
+        "pthread_cond_wait+291 in libc.so.6+0x8c587",
+        "uv_cond_wait+11 in libuv.so.1.0.0+0x2578b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+415 in node+0x54bfb3",
+        "start_thread+915 in libc.so.6+0x8d03f",
+        "thread_start+11 in libc.so.6+0xee4cb"
       ]
     },
     {
       "lwp": 11873,
       "frames": [
-        "libc.so.6+0x957e8 (__syscall_cancel_arch)",
-        "libc.so.6+0x89a53 (__internal_syscall_cancel)",
-        "libc.so.6+0x89ddf (__futex_abstimed_wait_cancelable64)",
-        "libc.so.6+0x8c587 (pthread_cond_wait)",
-        "libuv.so.1.0.0+0x2578b (uv_cond_wait)",
-        "node+0x54bfb3 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
-        "libc.so.6+0x8d03f (start_thread)",
-        "libc.so.6+0xee4cb (thread_start)"
+        "__syscall_cancel_arch+40 in libc.so.6+0x957e8",
+        "__internal_syscall_cancel+83 in libc.so.6+0x89a53",
+        "__futex_abstimed_wait_cancelable64+63 in libc.so.6+0x89ddf",
+        "pthread_cond_wait+291 in libc.so.6+0x8c587",
+        "uv_cond_wait+11 in libuv.so.1.0.0+0x2578b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+415 in node+0x54bfb3",
+        "start_thread+915 in libc.so.6+0x8d03f",
+        "thread_start+11 in libc.so.6+0xee4cb"
       ]
     },
     {
       "lwp": 11872,
       "frames": [
-        "libc.so.6+0x957e8 (__syscall_cancel_arch)",
-        "libc.so.6+0x89a53 (__internal_syscall_cancel)",
-        "libc.so.6+0x89ddf (__futex_abstimed_wait_cancelable64)",
-        "libc.so.6+0x8c587 (pthread_cond_wait)",
-        "libuv.so.1.0.0+0x2578b (uv_cond_wait)",
-        "node+0x54bfb3 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
-        "libc.so.6+0x8d03f (start_thread)",
-        "libc.so.6+0xee4cb (thread_start)"
+        "__syscall_cancel_arch+40 in libc.so.6+0x957e8",
+        "__internal_syscall_cancel+83 in libc.so.6+0x89a53",
+        "__futex_abstimed_wait_cancelable64+63 in libc.so.6+0x89ddf",
+        "pthread_cond_wait+291 in libc.so.6+0x8c587",
+        "uv_cond_wait+11 in libuv.so.1.0.0+0x2578b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+415 in node+0x54bfb3",
+        "start_thread+915 in libc.so.6+0x8d03f",
+        "thread_start+11 in libc.so.6+0xee4cb"
       ]
     },
     {
       "lwp": 11871,
       "frames": [
-        "libc.so.6+0x957e8 (__syscall_cancel_arch)",
-        "libc.so.6+0x89a53 (__internal_syscall_cancel)",
-        "libc.so.6+0x89ddf (__futex_abstimed_wait_cancelable64)",
-        "libc.so.6+0x8c587 (pthread_cond_wait)",
-        "libuv.so.1.0.0+0x2578b (uv_cond_wait)",
-        "node+0x54bfb3 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
-        "libc.so.6+0x8d03f (start_thread)",
-        "libc.so.6+0xee4cb (thread_start)"
+        "__syscall_cancel_arch+40 in libc.so.6+0x957e8",
+        "__internal_syscall_cancel+83 in libc.so.6+0x89a53",
+        "__futex_abstimed_wait_cancelable64+63 in libc.so.6+0x89ddf",
+        "pthread_cond_wait+291 in libc.so.6+0x8c587",
+        "uv_cond_wait+11 in libuv.so.1.0.0+0x2578b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+415 in node+0x54bfb3",
+        "start_thread+915 in libc.so.6+0x8d03f",
+        "thread_start+11 in libc.so.6+0xee4cb"
       ]
     },
     {
       "lwp": 11870,
       "frames": [
-        "libc.so.6+0x957ec (__syscall_cancel_arch)",
-        "libc.so.6+0x89a53 (__internal_syscall_cancel)",
-        "libc.so.6+0x89a8f (__syscall_cancel)",
-        "libc.so.6+0xee75f (epoll_pwait)",
-        "libuv.so.1.0.0+0x2a0b7 (uv__io_poll)",
-        "libuv.so.1.0.0+0x186df (uv_run)",
-        "node+0x54f407 (node::WorkerThreadsTaskRunner::DelayedTaskScheduler::Run())",
-        "libc.so.6+0x8d03f (start_thread)",
-        "libc.so.6+0xee4cb (thread_start)"
+        "__syscall_cancel_arch+44 in libc.so.6+0x957ec",
+        "__internal_syscall_cancel+83 in libc.so.6+0x89a53",
+        "__syscall_cancel+11 in libc.so.6+0x89a8f",
+        "epoll_pwait+31 in libc.so.6+0xee75f",
+        "uv__io_poll+471 in libuv.so.1.0.0+0x2a0b7",
+        "uv_run+219 in libuv.so.1.0.0+0x186df",
+        "node::WorkerThreadsTaskRunner::DelayedTaskScheduler::Run()+315 in node+0x54f407",
+        "start_thread+915 in libc.so.6+0x8d03f",
+        "thread_start+11 in libc.so.6+0xee4cb"
       ]
     }
   ],

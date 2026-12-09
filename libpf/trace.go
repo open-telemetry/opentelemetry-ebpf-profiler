@@ -112,7 +112,8 @@ type Frame struct {
 	SourceColumn SourceColumn
 	// An address in ELF VA space (native frame) or line number (interpreted frame).
 	AddressOrLineno AddressOrLineno
-	// FunctionOffset is the line offset from function start line for the frame.
+	// FunctionOffset is the line offset from function start line for the frame,
+	// or the byte offset from the function start for a native frame.
 	FunctionOffset uint32
 	// Type is the frame type.
 	Type FrameType

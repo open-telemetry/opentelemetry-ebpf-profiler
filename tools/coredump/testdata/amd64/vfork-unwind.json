@@ -4,15 +4,15 @@
     {
       "lwp": 95340,
       "frames": [
-        "libc.so.6+0xeca7a (clock_nanosleep)",
-        "libc.so.6+0xf9a26 (nanosleep)",
-        "libc.so.6+0x10ec92 (sleep)",
-        "vfork+0x12a1 (child_func)",
-        "vfork+0x12eb (parent_func)",
-        "vfork+0x114e (main)",
+        "clock_nanosleep+90 in libc.so.6+0xeca7a",
+        "nanosleep+22 in libc.so.6+0xf9a26",
+        "sleep+66 in libc.so.6+0x10ec92",
+        "child_func+81 in vfork+0x12a1",
+        "parent_func+59 in vfork+0x12eb",
+        "main+14 in vfork+0x114e",
         "libc.so.6+0x2a1c9",
-        "libc.so.6+0x2a28a (__libc_start_main)",
-        "vfork+0x1184 (_start)"
+        "__libc_start_main+138 in libc.so.6+0x2a28a",
+        "_start+36 in vfork+0x1184"
       ]
     }
   ],

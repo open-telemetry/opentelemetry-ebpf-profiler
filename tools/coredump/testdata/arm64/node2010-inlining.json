@@ -4,11 +4,11 @@
     {
       "lwp": 8207,
       "frames": [
-        "libc.so.6+0xd7d14 (write)",
-        "node+0x17a6c1b (uv_try_write)",
-        "node+0xd65c33 (non-virtual thunk to node::LibuvStreamWrap::DoTryWrite(uv_buf_t**, unsigned long*))",
-        "node+0xd61d3b (int node::StreamBase::WriteString<(node::encoding)1>(v8::FunctionCallbackInfo<v8::Value> const&))",
-        "node+0xd61e4b (void node::StreamBase::JSMethod<&(node::StreamBase::WriteString<(node::encoding)1>)>(v8::FunctionCallbackInfo<v8::Value> const&))",
+        "write+116 in libc.so.6+0xd7d14",
+        "uv_try_write+203 in node+0x17a6c1b",
+        "non-virtual thunk to node::LibuvStreamWrap::DoTryWrite(uv_buf_t**, unsigned long*)+47 in node+0xd65c33",
+        "int node::StreamBase::WriteString<(node::encoding)1>(v8::FunctionCallbackInfo<v8::Value> const&)+1323 in node+0xd61d3b",
+        "void node::StreamBase::JSMethod<&(node::StreamBase::WriteString<(node::encoding)1>)>(v8::FunctionCallbackInfo<v8::Value> const&)+139 in node+0xd61e4b",
         "V8::ExitFrame+0 in :0",
         "handleWriteReq+0 in node:internal/stream_base_commons:0",
         "writeGeneric+0 in node:internal/stream_base_commons:0",
@@ -21,18 +21,18 @@
         "warn+1 in node:internal/console/constructor:381:25",
         "V8::InternalFrame+0 in :0",
         "V8::EntryFrame+0 in :0",
-        "node+0xfba13f (v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&))",
-        "node+0xfbafbf (v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*))",
-        "node+0xe82e3f (v8::Function::Call(v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*))",
-        "node+0xd8e33f (node::inspector::(anonymous namespace)::InspectorConsoleCall(v8::FunctionCallbackInfo<v8::Value> const&))",
+        "v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&)+303 in node+0xfba13f",
+        "v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*)+95 in node+0xfbafbf",
+        "v8::Function::Call(v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*)+303 in node+0xe82e3f",
+        "node::inspector::(anonymous namespace)::InspectorConsoleCall(v8::FunctionCallbackInfo<v8::Value> const&)+319 in node+0xd8e33f",
         "V8::ExitFrame+0 in :0",
         "trace+6 in node:internal/console/constructor:427:9",
         "V8::InternalFrame+0 in :0",
         "V8::EntryFrame+0 in :0",
-        "node+0xfba13f (v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&))",
-        "node+0xfbafbf (v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*))",
-        "node+0xe82e3f (v8::Function::Call(v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*))",
-        "node+0xd8e33f (node::inspector::(anonymous namespace)::InspectorConsoleCall(v8::FunctionCallbackInfo<v8::Value> const&))",
+        "v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&)+303 in node+0xfba13f",
+        "v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*)+95 in node+0xfbafbf",
+        "v8::Function::Call(v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*)+303 in node+0xe82e3f",
+        "node::inspector::(anonymous namespace)::InspectorConsoleCall(v8::FunctionCallbackInfo<v8::Value> const&)+319 in node+0xd8e33f",
         "V8::ExitFrame+0 in :0",
         "add+1 in /home/ubuntu/opentelemetry-ebpf-profiler/tools/coredump/testsources/node/inlining.js:3:9",
         "add3+1 in /home/ubuntu/opentelemetry-ebpf-profiler/tools/coredump/testsources/node/inlining.js:8:15",
@@ -48,29 +48,29 @@
         "<anonymous>+0 in node:internal/main/run_main_module:0",
         "V8::InternalFrame+0 in :0",
         "V8::EntryFrame+0 in :0",
-        "node+0xfba13f (v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&))",
-        "node+0xfbafbf (v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*))",
-        "node+0xe82e3f (v8::Function::Call(v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*))",
-        "node+0xc4c9e7 (node::builtins::BuiltinLoader::CompileAndCall(v8::Local<v8::Context>, char const*, node::Realm*))",
-        "node+0xce6cef (node::Realm::ExecuteBootstrapper(char const*))",
-        "node+0xc285db (node::StartExecution(node::Environment*, char const*))",
-        "node+0xc2aa07 (node::StartExecution(node::Environment*, std::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>))",
-        "node+0xb9fd33 (node::LoadEnvironment(node::Environment*, std::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>))",
-        "node+0xcae117 (node::NodeMainInstance::Run())",
-        "node+0xc29e03 (node::LoadSnapshotDataAndRun(node::SnapshotData const**, node::InitializationResultImpl const*))",
-        "node+0xc2cceb (node::Start(int, char**))",
+        "v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&)+303 in node+0xfba13f",
+        "v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*)+95 in node+0xfbafbf",
+        "v8::Function::Call(v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*)+303 in node+0xe82e3f",
+        "node::builtins::BuiltinLoader::CompileAndCall(v8::Local<v8::Context>, char const*, node::Realm*)+263 in node+0xc4c9e7",
+        "node::Realm::ExecuteBootstrapper(char const*)+79 in node+0xce6cef",
+        "node::StartExecution(node::Environment*, char const*)+43 in node+0xc285db",
+        "node::StartExecution(node::Environment*, std::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>)+2583 in node+0xc2aa07",
+        "node::LoadEnvironment(node::Environment*, std::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>)+79 in node+0xb9fd33",
+        "node::NodeMainInstance::Run()+211 in node+0xcae117",
+        "node::LoadSnapshotDataAndRun(node::SnapshotData const**, node::InitializationResultImpl const*)+99 in node+0xc29e03",
+        "node::Start(int, char**)+791 in node+0xc2cceb",
         "libc.so.6+0x273fb",
-        "libc.so.6+0x274cb (__libc_start_main)",
+        "__libc_start_main+151 in libc.so.6+0x274cb",
         "node+0xb9a2ef"
       ]
     },
     {
       "lwp": 8208,
       "frames": [
-        "libc.so.6+0xe5f3c (epoll_pwait)",
-        "node+0x17ab893 (uv__io_poll)",
-        "node+0x179ab93 (uv_run)",
-        "node+0xcd9daf (node::WorkerThreadsTaskRunner::DelayedTaskScheduler::Start()::{lambda(void*)#1}::_FUN(void*))",
+        "epoll_pwait+156 in libc.so.6+0xe5f3c",
+        "uv__io_poll+1379 in node+0x17ab893",
+        "uv_run+351 in node+0x179ab93",
+        "node::WorkerThreadsTaskRunner::DelayedTaskScheduler::Start()::{lambda(void*)#1}::_FUN(void*)+127 in node+0xcd9daf",
         "libc.so.6+0x7d5c7",
         "libc.so.6+0xe5d9b"
       ]
@@ -79,9 +79,9 @@
       "lwp": 8209,
       "frames": [
         "libc.so.6+0x79df8",
-        "libc.so.6+0x7c8fb (pthread_cond_wait)",
-        "node+0x17a855b (uv_cond_wait)",
-        "node+0xcd5347 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
+        "pthread_cond_wait+519 in libc.so.6+0x7c8fb",
+        "uv_cond_wait+11 in node+0x17a855b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+291 in node+0xcd5347",
         "libc.so.6+0x7d5c7",
         "libc.so.6+0xe5d9b"
       ]
@@ -90,9 +90,9 @@
       "lwp": 8210,
       "frames": [
         "libc.so.6+0x79df8",
-        "libc.so.6+0x7c8fb (pthread_cond_wait)",
-        "node+0x17a855b (uv_cond_wait)",
-        "node+0xcd5347 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
+        "pthread_cond_wait+519 in libc.so.6+0x7c8fb",
+        "uv_cond_wait+11 in node+0x17a855b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+291 in node+0xcd5347",
         "libc.so.6+0x7d5c7",
         "libc.so.6+0xe5d9b"
       ]
@@ -101,9 +101,9 @@
       "lwp": 8211,
       "frames": [
         "libc.so.6+0x79df8",
-        "libc.so.6+0x7c8fb (pthread_cond_wait)",
-        "node+0x17a855b (uv_cond_wait)",
-        "node+0xcd5347 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
+        "pthread_cond_wait+519 in libc.so.6+0x7c8fb",
+        "uv_cond_wait+11 in node+0x17a855b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+291 in node+0xcd5347",
         "libc.so.6+0x7d5c7",
         "libc.so.6+0xe5d9b"
       ]
@@ -112,9 +112,9 @@
       "lwp": 8212,
       "frames": [
         "libc.so.6+0x79df8",
-        "libc.so.6+0x7c8fb (pthread_cond_wait)",
-        "node+0x17a855b (uv_cond_wait)",
-        "node+0xcd5347 (node::(anonymous namespace)::PlatformWorkerThread(void*))",
+        "pthread_cond_wait+519 in libc.so.6+0x7c8fb",
+        "uv_cond_wait+11 in node+0x17a855b",
+        "node::(anonymous namespace)::PlatformWorkerThread(void*)+291 in node+0xcd5347",
         "libc.so.6+0x7d5c7",
         "libc.so.6+0xe5d9b"
       ]
@@ -124,8 +124,8 @@
       "frames": [
         "libc.so.6+0x79df8",
         "libc.so.6+0x85a5b",
-        "node+0x17a8387 (uv_sem_wait)",
-        "node+0xd80713 (node::inspector::(anonymous namespace)::StartIoThreadMain(void*))",
+        "uv_sem_wait+131 in node+0x17a8387",
+        "node::inspector::(anonymous namespace)::StartIoThreadMain(void*)+63 in node+0xd80713",
         "libc.so.6+0x7d5c7",
         "libc.so.6+0xe5d9b"
       ]
