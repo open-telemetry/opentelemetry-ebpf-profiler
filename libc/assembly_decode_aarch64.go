@@ -54,17 +54,20 @@ func analyzeTLSSetARM(code []byte) (uint32, error) {
 			if !ok {
 				continue
 			}
-			if srcReg, ok := arm.Xreg2num(inst.Args[1]); ok {
-				arg[destReg] = arg[srcReg]
-			}
+			srcReg, ok := arm.Xreg2num(inst.Args[1])
+			arg[destReg] = ok && arg[srcReg]
 		case aa.LDR:
 			// Track loads with offset of the argument pointer we care
 			m, ok := inst.Args[1].(aa.MemImmediate)
-			if !ok {
-				continue
-			}
 			var srcReg int
-			if srcReg, ok = arm.Xreg2num(m.Base); !ok || !arg[srcReg] {
+			if ok {
+				srcReg, ok = arm.Xreg2num(m.Base)
+			}
+			if !ok || !arg[srcReg] {
+				// Any other load overwrites its destination.
+				if destReg, ok := arm.Xreg2num(inst.Args[0]); ok {
+					arg[destReg] = false
+				}
 				continue
 			}
 			// FIXME: m.imm is not public, but should be.

@@ -2311,17 +2311,32 @@
     "id": 315
   },
   {
+    "description": "Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included",
+    "type": "gauge",
+    "name": "StackDeltaInnerBytes",
+    "field": "agent.stack_delta_inner_bytes",
+    "unit": "By",
+    "id": 316
+  },
+  {
+    "description": "Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU",
+    "type": "counter",
+    "name": "NestedEventDrop",
+    "field": "bpf.nested_event_drop",
+    "id": 317
+  },
+  {
     "description": "Number of successfully symbolized native frames",
     "type": "counter",
     "name": "NativeSymbolizationSuccess",
     "field": "agent.native.symbolization.successes",
-    "id": 316
+    "id": 318
   },
   {
     "description": "Number of native frames that failed symbolization",
     "type": "counter",
     "name": "NativeSymbolizationFailure",
     "field": "agent.native.symbolization.failures",
-    "id": 317
+    "id": 319
   }
 ]

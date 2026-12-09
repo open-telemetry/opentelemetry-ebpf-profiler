@@ -22,13 +22,21 @@ type TraceEventMeta struct {
 	Timestamp     libpf.UnixTime64
 	CPU           uint32
 	ProfileType   *TypeMetadata
-	// ContextValues aliases the origin-specific value prefix in the pooled
-	// libpf.EbpfTrace. It is valid only while the trace event is being handled
-	// and must not be retained by the reporter.
+	// ContextValues alias the pooled trace buffer; valid only during
+	// handling, never retained.
 	ContextValues []uint64
 	PID, TID      libpf.PID
 	SpanID        libpf.SpanID
 	TraceID       libpf.TraceID
+}
+
+// ResourceKey returns the key of the resource the event belongs to.
+func (m *TraceEventMeta) ResourceKey() ResourceKey {
+	return ResourceKey{
+		ContainerID:    m.ContainerID,
+		ExecutablePath: m.ExecutablePath,
+		PID:            int64(m.PID),
+	}
 }
 
 // TraceEvents holds known information about a trace.

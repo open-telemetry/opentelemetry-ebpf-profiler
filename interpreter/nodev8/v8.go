@@ -164,6 +164,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 
 	"github.com/elastic/go-freelru"
@@ -237,6 +238,9 @@ var (
 
 //nolint:lll
 type v8Data struct {
+	// fileID keys the interpreter_offsets entry owned by this data.
+	fileID host.FileID
+
 	// vmStructs reflects the V8 internal class names and the offsets of named fields.
 	// The V8 name is in the tag 'name' if it differs from our Go name.
 	vmStructs struct {
@@ -549,12 +553,11 @@ type v8Source struct {
 
 // v8Code caches the data we need from V8 class Code
 type v8Code struct {
-	sfi                 *v8SFI
-	isBaseline          bool
-	codeDeltaToPosition map[uint32]sourcePosition
-	codePositionTable   []byte
-	inliningSFIs        []byte
-	inliningPositions   []byte
+	sfi               *v8SFI
+	isBaseline        bool
+	codePositionTable []byte
+	inliningSFIs      []byte
+	inliningPositions []byte
 	// sfiPtr and codeKind identify the Code object this data was read from.
 	// They are checked on cache hits as V8 reuses the addresses of freed Code
 	// objects.
@@ -1256,12 +1259,11 @@ func (i *v8Instance) readCode(taggedPtr, sfiPtr libpf.Address, sfi *v8SFI) (*v8C
 			codeAddr, len(codePositionTable))
 
 		return &v8Code{
-			codeDeltaToPosition: make(map[uint32]sourcePosition),
-			sfi:                 sfi,
-			isBaseline:          true,
-			codePositionTable:   codePositionTable,
-			sfiPtr:              sfiPtr,
-			codeKind:            codeKind,
+			sfi:               sfi,
+			isBaseline:        true,
+			codePositionTable: codePositionTable,
+			sfiPtr:            sfiPtr,
+			codeKind:          codeKind,
 		}, nil
 	}
 
@@ -1322,13 +1324,12 @@ func (i *v8Instance) readCode(taggedPtr, sfiPtr libpf.Address, sfi *v8SFI) (*v8C
 		len(inliningPositions))
 
 	return &v8Code{
-		codeDeltaToPosition: make(map[uint32]sourcePosition),
-		sfi:                 sfi,
-		codePositionTable:   codePositionTable,
-		inliningSFIs:        inliningSFIs,
-		inliningPositions:   inliningPositions,
-		sfiPtr:              sfiPtr,
-		codeKind:            codeKind,
+		sfi:               sfi,
+		codePositionTable: codePositionTable,
+		inliningSFIs:      inliningSFIs,
+		inliningPositions: inliningPositions,
+		sfiPtr:            sfiPtr,
+		codeKind:          codeKind,
 	}, nil
 }
 
@@ -1653,14 +1654,18 @@ func (i *v8Instance) mapBaselineCodeOffsetToBytecode(code *v8Code, pcDelta uint3
 	}
 }
 
+// codePosition returns the source position or baseline bytecode offset of a PC delta.
+// The delta must already be adjusted for the return address.
+func (i *v8Instance) codePosition(code *v8Code, delta uint32) sourcePosition {
+	if code.isBaseline {
+		return sourcePosition(i.mapBaselineCodeOffsetToBytecode(code, delta))
+	}
+	return decodePosition(code.codePositionTable, uint64(delta))
+}
+
 // symbolizeBaselineCode symbolizes and records to a trace a Baseline Code based frame.
 func (i *v8Instance) symbolizeBaselineCode(code *v8Code, delta uint32, frames *libpf.Frames) {
-	bytecodeDelta, ok := code.codeDeltaToPosition[delta]
-	if !ok {
-		// Decode bytecode delta and memoize it
-		bytecodeDelta = sourcePosition(i.mapBaselineCodeOffsetToBytecode(code, delta))
-		code.codeDeltaToPosition[delta] = bytecodeDelta
-	}
+	bytecodeDelta := i.codePosition(code, delta)
 	i.appendBytecodeFrame(code.sfi, uint64(bytecodeDelta), frames)
 }
 
@@ -1683,13 +1688,8 @@ func (i *v8Instance) symbolizeCode(code *v8Code, delta uint64, returnAddress boo
 		return nil
 	}
 
-	// Memoize the delta to position mapping to improve speed. We can't just
-	// fully skip inlining handling as it may expand this frame to multiple ones.
-	sourcePos, deltaSeen := code.codeDeltaToPosition[uint32(delta)]
-	if !deltaSeen {
-		sourcePos = decodePosition(code.codePositionTable, delta)
-		code.codeDeltaToPosition[uint32(delta)] = sourcePos
-	}
+	// Only the initial position is cached as inlining can expand it to many frames.
+	sourcePos := i.codePosition(code, uint32(delta))
 
 	for sourcePos.inliningID() != 0 {
 		// struct SourcePosition {
@@ -1868,7 +1868,13 @@ func (d *v8Data) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, bias libpf.
 	}, nil
 }
 
-func (d *v8Data) Unload(_ interpreter.EbpfHandler) {
+func (d *v8Data) Unload(ebpf interpreter.EbpfHandler) {
+	if d.snapshotRange.Start == 0 {
+		return
+	}
+	if err := ebpf.DeleteInterpreterOffsets(d.fileID); err != nil {
+		log.Warnf("Failed to unload V8 interpreter offsets: %v", err)
+	}
 }
 
 func (i *v8Instance) UsesAnonymousMappings() bool {
@@ -2233,12 +2239,16 @@ func locateSnapshotArea(info *interpreter.LoaderInfo, syms relevantSymbols) util
 	return util.Range{}
 }
 
+// relevantSymbols holds the V8 symbols needed for unwinding.
+// Fields tagged with `optional:"true"` only exist in some V8 builds and
+// their absence does not trigger a symtab scan in lookupRelevantSymbols.
 type relevantSymbols struct {
 	DefaultSnapshotBlob *libpf.Symbol `sym:"_ZN2v88internal8Snapshot19DefaultSnapshotBlobEv"`
 	BytecodeSizes       *libpf.Symbol `sym:"_ZN2v88internal11interpreter9Bytecodes14kBytecodeSizesE"`
 
-	JSDispatchTableAddress *libpf.Symbol `sym:"_ZN2v88internal17ExternalReference25js_dispatch_table_addressEv"`
-	DefaultIsolateGroup    *libpf.Symbol `sym:"_ZN2v88internal12IsolateGroup22default_isolate_group_E"`
+	// Leaptiering symbols, present only when V8 is built with V8_ENABLE_LEAPTIERING.
+	JSDispatchTableAddress *libpf.Symbol `sym:"_ZN2v88internal17ExternalReference25js_dispatch_table_addressEv" optional:"true"`
+	DefaultIsolateGroup    *libpf.Symbol `sym:"_ZN2v88internal12IsolateGroup22default_isolate_group_E" optional:"true"`
 }
 
 // scan gets the symbols needed for Node unwinding
@@ -2341,9 +2351,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		return nil, err
 	}
 	d := &v8Data{
+		fileID:        info.FileID(),
 		version:       version,
 		snapshotRange: locateSnapshotArea(info, syms),
-		leaptiering:   syms.JSDispatchTableAddress != nil,
+		leaptiering:   syms.JSDispatchTableAddress != nil && syms.DefaultIsolateGroup != nil,
 	}
 	if d.leaptiering {
 		offset, err := findJsDispatchTableOffset(ef, syms)

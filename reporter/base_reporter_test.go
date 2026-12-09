@@ -509,6 +509,42 @@ func TestCustomLabelsArePartOfSampleIdentity(t *testing.T) {
 	}, timestampsByLabel)
 }
 
+func TestInterpretedFramesArePartOfSampleIdentity(t *testing.T) {
+	reporter := createTestBaseReporter(t, nil)
+	meta := &samples.TraceEventMeta{
+		Timestamp:      libpf.UnixTime64(time.Now().UnixNano()),
+		Comm:           libpf.NewCommFromString("app"),
+		ExecutablePath: libpf.Intern("/usr/bin/python3"),
+		PID:            1000,
+		TID:            1001,
+		ProfileType:    profileTypeSampling,
+	}
+
+	for _, name := range []string{"main", "work", "main"} {
+		trace := &libpf.Trace{}
+		trace.Frames.Append(&libpf.Frame{
+			Type:         libpf.PythonFrame,
+			FunctionName: libpf.Intern(name),
+			SourceFile:   libpf.Intern("app.py"),
+		})
+		require.NoError(t, reporter.ReportTraceEvent(trace, meta))
+		meta.Timestamp++
+	}
+
+	eventsTreePtr := reporter.traceEvents.RLock()
+	defer reporter.traceEvents.RUnlock(&eventsTreePtr)
+	events := (*eventsTreePtr)[samples.ResourceKey{
+		PID:            1000,
+		ExecutablePath: meta.ExecutablePath,
+	}].Events[profileTypeSampling]
+	timestampsByName := make(map[string]int, len(events))
+	for _, event := range events {
+		require.Len(t, event.Frames, 1)
+		timestampsByName[event.Frames[0].Value().FunctionName.String()] = len(event.Timestamps)
+	}
+	require.Equal(t, map[string]int{"main": 2, "work": 1}, timestampsByName)
+}
+
 type testSnapshotSource struct {
 	profiles []samples.SnapshotProfile
 }

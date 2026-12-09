@@ -362,6 +362,10 @@ enum {
   // number of thread context attribute payloads truncated to fit the buffer
   metricID_UnwindThreadContextAttrsTruncated,
 
+  // number of probe events dropped because the per-CPU record was already in
+  // use by an in-flight unwind of another probe on the same CPU
+  metricID_NestedEventDrop,
+
   //
   // Metric IDs above are for counters (cumulative values)
   //
@@ -697,7 +701,7 @@ typedef struct Trace {
   // pushed by push_context_values before unwinding. The first entry, if any, is
   // the primary profile value (e.g. off-CPU time in nanoseconds); origins
   // without a value (e.g. sampling) push none. Userspace exposes them as
-  // libpf.EbpfTrace.ContextValues.
+  // processmanager.TraceContext.ContextValues.
   u16 context_value_end;
   u16 kernel_frame_end;
   u16 frame_data_end;
@@ -711,7 +715,7 @@ typedef struct Trace {
   // RODATA variable at load time.
   u16 origin;
 
-  // NOTE: both send_trace in BPF and loadBpfTrace in UM code require `variable_data`
+  // NOTE: both send_trace in BPF and the user space trace decoding require `variable_data`
   // to be the last item in the struct. When sending via the ringbuffer, only the
   // elements up to 'variable_data_end' are sent.
 #ifndef EBPF_TRACE_HEADER_ONLY
@@ -949,6 +953,9 @@ typedef struct PerCPURecord {
   // Mask to indicate which unwinders are complete
   u32 unwindersDone;
 
+  // Set while an unwind owns this record.
+  u32 inUse;
+
   // tailCalls tracks the number of calls to bpf_tail_call().
   u8 tailCalls;
 
@@ -1109,12 +1116,20 @@ typedef struct OffsetRange {
   u16 program_index; // The interpreter-specific program index to call.
 } OffsetRange;
 
+// System analysis work types. The values start from 1 so that a zeroed
+// map entry never matches.
+enum SystemAnalysisWork {
+  SYS_ANALYSIS_READ_MEM  = 1,
+  SYS_ANALYSIS_READ_TASK = 2,
+};
+
 // SystemAnalysis is the structure in system_analysis map
 typedef struct SystemAnalysis {
-  u64 address;
-  u32 size;
+  u32 type;
   u32 tid;
+  u32 size;
   s32 err;
+  u64 address;
   u8 code[128];
 } SystemAnalysis;
 

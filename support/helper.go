@@ -27,3 +27,25 @@ func DecodeBiasAndUnwindProgram(biasAndUnwindProgram uint64) (bias uint64, unwin
 	unwindProgram = uint8(biasAndUnwindProgram >> 56)
 	return bias, unwindProgram
 }
+
+var progNames = map[uint8]string{
+	ProgUnwindStop:     "stop",
+	ProgUnwindNative:   "native",
+	ProgUnwindHotspot:  "hotspot",
+	ProgUnwindPerl:     "perl",
+	ProgUnwindPython:   "python",
+	ProgUnwindPHP:      "php",
+	ProgUnwindRuby:     "ruby",
+	ProgUnwindV8:       "v8",
+	ProgUnwindDotnet:   "dotnet",
+	ProgUnwindDotnet10: "dotnet10",
+	ProgUnwindBEAM:     "beam",
+	ProgUnwindLuaJIT:   "luajit",
+}
+
+func ProgName(prog uint8) string {
+	if name, ok := progNames[prog]; ok {
+		return name
+	}
+	return fmt.Sprintf("unknown(%d)", prog)
+}

@@ -107,10 +107,7 @@ func moduleVersion(fallback string) string {
 // See:
 // https://github.com/open-telemetry/opentelemetry-collector/blob/v0.144.0/otelcol/collector.go#L258-L260
 func (r *profilesReceiver) Start(ctx context.Context, host component.Host) error {
-	err := r.startProfiler(ctx)
-	if err == nil {
-		err = r.enableProbes(ctx, host)
-	}
+	err := r.startProfiler(ctx, host)
 	if err != nil && r.cfg.ErrorMode == config.IgnoreError {
 		r.Shutdown(ctx)
 		log.Errorf("eBPF profiler receiver failed, continuing without profiling: %v", err)
@@ -135,9 +132,9 @@ func (r *profilesReceiver) Shutdown(_ context.Context) error {
 	return shutdownErr
 }
 
-// startProfiler loads the eBPF tracer, starts the reporter and attaches the
-// tracer to the kernel.
-func (r *profilesReceiver) startProfiler(ctx context.Context) error {
+// startProfiler loads the eBPF tracer and the configured probes, starts the
+// reporter and attaches the tracer to the kernel.
+func (r *profilesReceiver) startProfiler(ctx context.Context, host component.Host) error {
 	if err := linux.ProbeBPFSyscall(); err != nil {
 		return fmt.Errorf("failed to probe eBPF syscall: %w", err)
 	}
@@ -154,6 +151,11 @@ func (r *profilesReceiver) startProfiler(ctx context.Context) error {
 	}
 	r.tracer = trc
 	log.Info("eBPF tracer loaded")
+
+	// Attachers can only act on elements new to the process manager, so register them before any PID is synchronized.
+	if err := r.enableProbes(ctx, host); err != nil {
+		return err
+	}
 
 	// Wire probe snapshot sources into the reporter before starting its
 	// collection loop.
@@ -198,25 +200,16 @@ func (r *profilesReceiver) startProfiler(ctx context.Context) error {
 		log.Info("Attached prctl monitor")
 	}
 
-	traceCh := make(chan *libpf.EbpfTrace)
-	if err := trc.StartMapMonitors(ctx, traceCh); err != nil {
+	if err := trc.StartMapMonitors(ctx); err != nil {
 		return fmt.Errorf("failed to start map monitors: %w", err)
 	}
 
 	go func() {
-		for {
-			select {
-			case trace := <-traceCh:
-				if trace != nil {
-					trc.HandleTrace(trace)
-				}
-			case <-trc.Done():
-				log.Errorf("Shutting down receiver due to unrecoverable tracer error")
-				r.stopProfiler()
-				return
-			case <-ctx.Done():
-				return
-			}
+		select {
+		case <-trc.Done():
+			log.Errorf("Shutting down receiver due to unrecoverable tracer error")
+			r.stopProfiler()
+		case <-ctx.Done():
 		}
 	}()
 

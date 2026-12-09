@@ -30,3 +30,23 @@ err = exp.Start(ctx, host)
 // handle err
 rep, err := reporter.NewCollector(&reporter.Config{ReportInterval: 5 * time.Second}, exp)
 ```
+
+## Internal metrics
+
+This receiver reports its internal metrics through the Collector's own telemetry, with
+the instrumentation scope `go.opentelemetry.io/ebpf-profiler`. They are not part of
+a pipeline. The series are listed in [metrics/metrics.json](../metrics/metrics.json).
+
+```yaml
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 'localhost'
+                port: 8888
+```
+
+With `level: none` the receiver gets a no-op meter and reports nothing.
