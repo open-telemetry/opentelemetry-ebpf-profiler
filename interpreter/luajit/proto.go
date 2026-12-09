@@ -96,6 +96,13 @@ func newProto(rm remotememory.RemoteMemory, pt libpf.Address) (*proto, error) {
 	if bad(p.lineinfo) || bad(p.uvinfo) || bad(p.varinfo) {
 		return nil, errors.New("invalid GCproto object")
 	}
+	// The debug info is either absent (all NULL, e.g. stripped bytecode) or
+	// laid out back to back as lineinfo, uvinfo, varinfo. The section sizes
+	// below are derived from that layout, so reject anything else.
+	hasDebugInfo := p.lineinfo != 0 || p.uvinfo != 0 || p.varinfo != 0
+	if hasDebugInfo && (p.lineinfo == 0 || p.uvinfo < p.lineinfo || p.varinfo < p.uvinfo) {
+		return nil, errors.New("invalid GCproto debug info pointers")
+	}
 
 	// string data is stored after the GCstr object
 	p.name = rm.String(p.chunkname + sizeofGCstr)
@@ -118,19 +125,26 @@ func newProto(rm remotememory.RemoteMemory, pt libpf.Address) (*proto, error) {
 	if err := rm.Read(p.ptAddr+sizeofGCproto, pfunsafe.FromSlice(p.bc)); err != nil {
 		return nil, err
 	}
-	if p.lineinfo != 0 {
+	if err := validateBytecode(p.bc); err != nil {
+		return nil, err
+	}
+	// lineinfo has no entry for the leading FUNC* header instruction, so it
+	// holds sizebc-1 entries.
+	// https://github.com/openresty/luajit2/blob/7952882d/src/lj_parse.c#L1420
+	if p.lineinfo != 0 && p.sizebc > 1 {
+		nli := p.sizebc - 1
 		if p.numline < 256 {
-			p.lineinfo8 = make([]uint8, p.sizebc)
+			p.lineinfo8 = make([]uint8, nli)
 			if err := rm.Read(p.lineinfo, pfunsafe.FromSlice(p.lineinfo8)); err != nil {
 				return nil, err
 			}
 		} else if p.numline < 65536 {
-			p.lineinfo16 = make([]uint16, p.sizebc)
+			p.lineinfo16 = make([]uint16, nli)
 			if err := rm.Read(p.lineinfo, pfunsafe.FromSlice(p.lineinfo16)); err != nil {
 				return nil, err
 			}
 		} else {
-			p.lineinfo32 = make([]uint32, p.sizebc)
+			p.lineinfo32 = make([]uint32, nli)
 			if err := rm.Read(p.lineinfo, pfunsafe.FromSlice(p.lineinfo32)); err != nil {
 				return nil, err
 			}
@@ -195,6 +209,17 @@ func newProto(rm remotememory.RemoteMemory, pt libpf.Address) (*proto, error) {
 	return p, nil
 }
 
+// validateBytecode checks that every instruction has a valid opcode, so the
+// bytecode helpers can index bcMode without bounds checks, like LuaJIT does.
+func validateBytecode(bc []uint32) error {
+	for i, ins := range bc {
+		if op := bcOp(ins); op >= BC__MAX {
+			return fmt.Errorf("invalid opcode %d at bytecode position %d", op, i)
+		}
+	}
+	return nil
+}
+
 func (p *proto) getName() string {
 	if p == nil {
 		return ""
@@ -202,25 +227,36 @@ func (p *proto) getName() string {
 	return p.name
 }
 
+// getLine returns the source line for bytecode position pc, or 0 if it is
+// unknown. pc 0 is the FUNC* header instruction, which has no lineinfo entry.
 // https://github.com/openresty/luajit2/blob/7952882d/src/lj_debug.c#L123
 func (p *proto) getLine(pc uint32) uint32 {
-	if p == nil || p.lineinfo == 0 || pc > p.sizebc || pc == 0 {
+	if p == nil || p.lineinfo == 0 || pc > p.sizebc {
 		return 0
 	}
 	first := p.firstline
 	if pc == p.sizebc {
 		return first + p.numline
 	}
-	pc--
 	if pc == 0 {
 		return first
 	}
-	if p.numline < 256 {
-		return first + uint32(p.lineinfo8[pc])
-	} else if p.numline < 65536 {
-		return first + uint32(p.lineinfo16[pc])
+	pc--
+	switch {
+	case p.numline < 256:
+		if int(pc) < len(p.lineinfo8) {
+			return first + uint32(p.lineinfo8[pc])
+		}
+	case p.numline < 65536:
+		if int(pc) < len(p.lineinfo16) {
+			return first + uint32(p.lineinfo16[pc])
+		}
+	default:
+		if int(pc) < len(p.lineinfo32) {
+			return first + p.lineinfo32[pc]
+		}
 	}
-	return first + p.lineinfo32[pc]
+	return 0
 }
 
 func (p *proto) getVarname(slot, pc uint32) (string, error) {
@@ -228,10 +264,16 @@ func (p *proto) getVarname(slot, pc uint32) (string, error) {
 }
 
 func (p *proto) getUpvalueName(slot uint32) string {
+	if int(slot) >= len(p.upvalueNames) {
+		return ""
+	}
 	return p.upvalueNames[slot]
 }
 
 func (p *proto) getConstant(idx uint32) string {
+	if int(idx) >= len(p.constants) {
+		return ""
+	}
 	return p.constants[idx]
 }
 
@@ -303,26 +345,23 @@ func (p *proto) getFunctionName(pc uint32) (string, error) {
 	return p.getSlotName(pc, slot)
 }
 
-// Parse a ULEB128 encoded number from a byte slice and return
-// remaining bytes and the number.
-//
-//nolint:gocritic
-func parseULEB128(b []byte) ([]byte, uint32) {
-	v := uint32(b[0])
-	b = b[1:]
-	if v >= 0x80 {
-		shift := 0
-		v &= 0x7f
-		for {
-			shift += 7
-			v |= uint32(b[0]&0x7f) << shift
-			b = b[1:]
-			if b[0] < 0x80 {
-				break
-			}
+// maxULEB128Len is the longest encoding of a uint32 as ULEB128.
+const maxULEB128Len = 5
+
+// parseULEB128 decodes a ULEB128 encoded number from the start of b and
+// returns the remaining bytes and the number. It mirrors lj_buf_ruleb128,
+// but returns an error instead of reading past the end of b.
+// https://github.com/openresty/luajit2/blob/7952882d/src/lj_buf.c#L293
+func parseULEB128(b []byte) ([]byte, uint32, error) {
+	var v uint32
+	for i := 0; i < len(b) && i < maxULEB128Len; i++ {
+		c := b[i]
+		v |= uint32(c&0x7f) << (7 * i)
+		if c < 0x80 {
+			return b[i+1:], v, nil
 		}
 	}
-	return b, v
+	return nil, 0, errors.New("truncated or overlong ULEB128 value")
 }
 
 // unsafeParseString gets the first null-terminated
@@ -348,9 +387,19 @@ var varnames = []string{
 	"(for state)",
 	"(for control)"}
 
+// parseVarinfo returns the name of the local variable in slot at bytecode
+// position pc, or "" if there is none. b is the varinfo section of a GCproto,
+// which is nil if the prototype has no debug info.
+// https://github.com/openresty/luajit2/blob/7952882d/src/lj_debug.c#L156
 func parseVarinfo(b []byte, pc, slot uint32) (string, error) {
+	if len(b) == 0 {
+		return "", nil
+	}
 	var lastpc uint32
 	for {
+		if len(b) == 0 {
+			return "", errors.New("malformed varinfo: missing terminator")
+		}
 		var name string
 		vn := int(b[0])
 		if vn <= len(varnames) {
@@ -367,15 +416,21 @@ func parseVarinfo(b []byte, pc, slot uint32) (string, error) {
 				return "", fmt.Errorf("malformed data while parsing varinfo: %w", err)
 			}
 		}
+		// Skip the varname byte or the string's null terminator.
 		b = b[1:]
 		var pcdelta uint32
-		b, pcdelta = parseULEB128(b)
+		var err error
+		if b, pcdelta, err = parseULEB128(b); err != nil {
+			return "", fmt.Errorf("malformed varinfo startpc: %w", err)
+		}
 		startpc := lastpc + pcdelta
 		lastpc = startpc
 		if startpc > pc {
 			break
 		}
-		b, pcdelta = parseULEB128(b)
+		if b, pcdelta, err = parseULEB128(b); err != nil {
+			return "", fmt.Errorf("malformed varinfo endpc: %w", err)
+		}
 		endpc := startpc + pcdelta
 		if pc < endpc {
 			if slot == 0 {

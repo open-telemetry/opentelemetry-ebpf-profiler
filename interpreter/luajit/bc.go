@@ -1,3 +1,6 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
 package luajit // import "go.opentelemetry.io/ebpf-profiler/interpreter/luajit"
 
 // See https://github.com/openresty/luajit2/blob/7952882d/src/lj_bc.h#L34
