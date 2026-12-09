@@ -287,4 +287,12 @@ func TestValidateBytecode(t *testing.T) {
 	}))
 	require.Error(t, validateBytecode([]uint32{insAD(BC_FUNCF, 4, 0), BC__MAX}))
 	require.Error(t, validateBytecode([]uint32{insAD(BC_FUNCF, 4, 0), 0xff}))
+	require.Error(t, validateBytecode([]uint32{insAD(BC_GGET, 0, 0)}))
+
+	// Builds with the BNOT..BSAR bytecodes number the header 7 higher. It is
+	// rewritten to our numbering and the bitwise opcodes (BAND here) pass.
+	bc := []uint32{insAD(BC_FUNCV+bcNumBitOps, 4, 0), ins(BC_FUNCF+1, 0, 1, 2)}
+	require.NoError(t, validateBytecode(bc))
+	require.Equal(t, insAD(BC_FUNCV, 4, 0), bc[0])
+	require.Error(t, validateBytecode([]uint32{insAD(BC_FUNCC+bcNumBitOps, 0, 0)}))
 }

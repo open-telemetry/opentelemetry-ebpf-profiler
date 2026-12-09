@@ -209,12 +209,30 @@ func newProto(rm remotememory.RemoteMemory, pt libpf.Address) (*proto, error) {
 	return p, nil
 }
 
-// validateBytecode checks that every instruction has a valid opcode, so the
-// bytecode helpers can index bcMode without bounds checks, like LuaJIT does.
+// bcNumBitOps is the number of bitwise opcodes (BNOT..BSAR) that some
+// LuaJIT 2.1 builds, e.g. the one in openresty 1.31.9.1, insert before
+// BC_FUNCF, shifting the FUNC* opcodes up.
+const bcNumBitOps = 7
+
+// validateBytecode checks the opcodes so the bytecode helpers can index bcMode
+// without bounds checks, like LuaJIT does. The leading FUNC* header may use
+// either numbering and is rewritten to the one bcMode uses. The bitwise
+// opcodes are below BC__MAX and are looked up as the FUNC* opcodes they
+// alias, which LuaJIT never encounters there, so this only affects naming.
 func validateBytecode(bc []uint32) error {
-	for i, ins := range bc {
+	if len(bc) == 0 {
+		return nil
+	}
+	switch op := bcOp(bc[0]); {
+	case op >= BC_FUNCF && op <= BC_JFUNCV:
+	case op >= BC_FUNCF+bcNumBitOps && op <= BC_JFUNCV+bcNumBitOps:
+		bc[0] -= bcNumBitOps
+	default:
+		return fmt.Errorf("invalid function header opcode %d", op)
+	}
+	for i, ins := range bc[1:] {
 		if op := bcOp(ins); op >= BC__MAX {
-			return fmt.Errorf("invalid opcode %d at bytecode position %d", op, i)
+			return fmt.Errorf("invalid opcode %d at bytecode position %d", op, i+1)
 		}
 	}
 	return nil
