@@ -9,6 +9,7 @@ package beam // import "go.opentelemetry.io/ebpf-profiler/interpreter/beam"
 // that share the same bytecode, such as Elixir and Gleam.
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -392,7 +393,22 @@ func (i *beamInstance) SynchronizeMappings(ebpf interpreter.EbpfHandler, _ repor
 }
 
 func (i *beamInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
-	return ebpf.DeleteProcData(libpf.BEAM, pid)
+	err := ebpf.DeleteProcData(libpf.BEAM, pid)
+	failed := 0
+	for prefix := range i.prefixes {
+		if err2 := ebpf.DeletePidInterpreterMapping(pid, prefix); err2 != nil {
+			log.Debugf("Failed to remove page 0x%x/%d for PID %d: %v",
+				prefix.Key, prefix.Length, pid, err2)
+			failed++
+		}
+	}
+	if failed > 0 {
+		err = errors.Join(err, fmt.Errorf("failed to remove %d pages", failed))
+	}
+	if err != nil {
+		return fmt.Errorf("failed to detach beamInstance from PID %d: %w", pid, err)
+	}
+	return nil
 }
 
 func (i *beamInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ libpf.FrameMapping) error {

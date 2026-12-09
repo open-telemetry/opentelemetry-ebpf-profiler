@@ -458,7 +458,10 @@ func (pm *ProcessManager) processTrace(e *traceEvent) {
 		return
 	}
 
-	trace := pm.handleDecodedTrace(e, entry.Meta)
+	trace, meta := pm.handleDecodedTrace(e, entry.Meta)
+	ctx.ResourceKey = meta.ResourceKey()
+	ctx.EnvVars = meta.EnvVars
+	ctx.ResourceAttrs = meta.ResourceAttrs
 
 	// The context aliases the pooled record: pool the event only after the
 	// hook ran.
@@ -466,11 +469,13 @@ func (pm *ProcessManager) processTrace(e *traceEvent) {
 	pm.tracePool.Put(e)
 }
 
-// handleDecodedTrace processes and reports the given decoded trace event.
+// handleDecodedTrace processes and reports the given decoded trace event,
+// returning the trace and the metadata it was reported with.
 // Process metadata is looked up here rather than at trace-receive time; if
 // the process already exited, the trace is reported without enrichment.
 // Not re-entrant: frameCache is not synced.
-func (pm *ProcessManager) handleDecodedTrace(e *traceEvent, profileType *samples.TypeMetadata) *libpf.Trace {
+func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
+	profileType *samples.TypeMetadata) (*libpf.Trace, *samples.TraceEventMeta) {
 	procMeta, resourceAttrs := pm.metaForPID(e.PID)
 	meta := &samples.TraceEventMeta{
 		Timestamp:      libpf.UnixTime64(times.KTime(e.KTime).UnixNano()),
@@ -553,5 +558,5 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent, profileType *samples
 		log.Errorf("Failed to report trace event: %v", err)
 	}
 
-	return trace
+	return trace, meta
 }
