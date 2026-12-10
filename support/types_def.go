@@ -33,6 +33,7 @@ const (
 	FrameMarkerLuaJIT  = C.FRAME_MARKER_LUAJIT
 	FrameMarkerBEAM    = C.FRAME_MARKER_BEAM
 	FrameMarkerGo      = C.FRAME_MARKER_GO
+	FrameMarkerCUDA    = C.FRAME_MARKER_CUDA
 )
 
 const (
@@ -69,6 +70,11 @@ const (
 	PIDEventFlagThreadCtx uint64 = C.PID_EVENT_FLAG_THREAD_CTX
 
 	ReportedPIDRefreshFlag uint32 = C.REPORTED_PID_REFRESH_FLAG
+)
+
+const (
+	SysAnalysisReadMem  = C.SYS_ANALYSIS_READ_MEM
+	SysAnalysisReadTask = C.SYS_ANALYSIS_READ_TASK
 )
 
 const UnwindInfoMaxEntries = C.UNWIND_INFO_MAX_ENTRIES
@@ -358,4 +364,5 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_UnwindThreadContextErrReadThreadCtxBuf:     metrics.IDUnwindThreadContextErrReadThreadCtxBuf,
 	C.metricID_UnwindThreadContextReadSuccesses:           metrics.IDUnwindThreadContextReadSuccesses,
 	C.metricID_UnwindThreadContextAttrsTruncated:          metrics.IDUnwindThreadContextAttrsTruncated,
+	C.metricID_NestedEventDrop:                            metrics.IDNestedEventDrop,
 }

@@ -1372,6 +1372,7 @@ func (t *Tracer) AttachTracer(targetCPUs []int) error {
 	}
 
 	perfAttribute := new(perf.Attr)
+	perfAttribute.Options.Disabled = true
 	perfAttribute.SetSampleFreq(uint64(t.samplesPerSecond))
 	if err := perf.CPUClock.Configure(perfAttribute); err != nil {
 		return fmt.Errorf("failed to configure software perf event: %v", err)
@@ -1393,17 +1394,22 @@ func (t *Tracer) AttachTracer(targetCPUs []int) error {
 
 	events := t.perfEntrypoints.WLock()
 	defer t.perfEntrypoints.WUnlock(&events)
+	closePerfEvents := func() {
+		terminatePerfEvents(*events)
+		*events = nil
+	}
 	for _, id := range targetCPUs {
 		perfEvent, err := perf.Open(perfAttribute, perf.AllThreads, id, nil)
 		if err != nil {
-			terminatePerfEvents(*events)
+			closePerfEvents()
 			return fmt.Errorf("failed to attach to perf event on CPU %d: %v", id, err)
 		}
+		// Track the opened event so it is closed even if SetBPF fails.
+		*events = append(*events, perfEvent)
 		if err := perfEvent.SetBPF(uint32(tracerProg.FD())); err != nil {
-			terminatePerfEvents(*events)
+			closePerfEvents()
 			return fmt.Errorf("failed to attach eBPF program to perf event: %v", err)
 		}
-		*events = append(*events, perfEvent)
 	}
 
 	return nil

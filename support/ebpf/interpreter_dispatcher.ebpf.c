@@ -20,7 +20,7 @@ struct per_cpu_records_t {
 } per_cpu_records SEC(".maps");
 
 // per_cpu_records_kp is a second per-CPU record used by the probe unwinder.
-// At load time loadProbeUnwinders repoints its get_per_cpu_record() from
+// At load time loadProbeUnwinders repoints its record_get() from
 // per_cpu_records to this map, so a perf sampler interrupting an in-flight uprobe
 // unwind (uprobes are not covered by bpf_prog_active) cannot clobber its record.
 struct per_cpu_records_kp_t {
@@ -476,7 +476,7 @@ static EBPF_INLINE void maybe_add_golang_labels(PerCPURecord *record)
 SEC("multi/unwind_stop")
 static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
 {
-  PerCPURecord *record = get_per_cpu_record();
+  PerCPURecord *record __free(record) = record_get();
   if (!record)
     return -1;
   Trace *trace       = &record->trace;
@@ -527,6 +527,7 @@ static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
   // this is trivial.
   if (filter_error_frames) {
     if (trace->num_frames == 1 && trace->kernel_frame_end == 0 && state->unwind_error) {
+      // Trace dropped instead of sent.
       return 0;
     }
   }
@@ -538,7 +539,7 @@ static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
   // Thread context overrides both IDs from maybe_add_otel_span_trace_id unless
   // both thread context IDs are zero.
   maybe_add_thread_context_info(trace);
-  send_trace(ctx, trace);
+  record_send(record);
 
   return 0;
 }

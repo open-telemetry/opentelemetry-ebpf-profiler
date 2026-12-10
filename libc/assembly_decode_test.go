@@ -246,6 +246,28 @@ func TestFSBase(t *testing.T) {
 			},
 			fsBase: 2864,
 		},
+		"tls_set / arm64 / mov imm clobbers x0": {
+			machine:  elf.EM_AARCH64,
+			funcName: "tls_set",
+			code: []byte{
+				0xf6, 0x03, 0x00, 0xaa, // mov	x22, x0
+				0x00, 0x02, 0x80, 0xd2, // mov	x0, #16
+				0x01, 0x78, 0x41, 0xf9, // ldr	x1, [x0, #752]
+				0xc3, 0x1a, 0x47, 0xf9, // ldr	x3, [x22, #3632]
+			},
+			fsBase: 3632,
+		},
+		"tls_set / arm64 / ldr clobbers x0": {
+			machine:  elf.EM_AARCH64,
+			funcName: "tls_set",
+			code: []byte{
+				0xf4, 0x03, 0x00, 0xaa, // mov	x20, x0
+				0xc0, 0xb4, 0x43, 0xf9, // ldr	x0, [x6, #1896]
+				0x01, 0x78, 0x41, 0xf9, // ldr	x1, [x0, #752]
+				0x83, 0x1a, 0x47, 0xf9, // ldr	x3, [x20, #3632]
+			},
+			fsBase: 3632,
+		},
 	}
 
 	for name, test := range testCases {

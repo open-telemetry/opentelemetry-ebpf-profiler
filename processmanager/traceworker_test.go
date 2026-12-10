@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
+	"go.opentelemetry.io/ebpf-profiler/process"
+	"go.opentelemetry.io/ebpf-profiler/process/processcontext"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/times"
@@ -171,4 +174,51 @@ func TestHandleTraceRejectsMalformedRecords(t *testing.T) {
 	require.ErrorIs(t, pm.HandleTrace(make([]byte, traceRecordMaxSize+1)),
 		ErrRecordUnexpectedSize)
 	require.Empty(t, capture.traces)
+}
+
+type resourceHooks struct {
+	StubTraceHandlerHooks
+	got TraceContext
+}
+
+func (h *resourceHooks) PostHandleTrace(ctx *TraceContext, _ *libpf.Trace) { h.got = *ctx }
+
+// TestPostHandleTraceGetsResource verifies that the post hook sees the
+// resource the trace was reported under.
+func TestPostHandleTraceGetsResource(t *testing.T) {
+	capture := &traceCapture{}
+	pm, _ := newTestWorkerPM(t, capture)
+	hooks := &resourceHooks{}
+	originID, err := pm.origins.Register(&OriginEntry{
+		Meta: &samples.TypeMetadata{
+			SampleTypes:  []samples.SampleType{{Type: "samples", Unit: "count"}},
+			AppendValues: samples.AppendFirstContextValue,
+		},
+		Hooks: hooks,
+	})
+	require.NoError(t, err)
+
+	envVars := map[libpf.String]libpf.String{libpf.Intern("ENV"): libpf.Intern("prod")}
+	attrs := attribute.NewSet(attribute.String("service.name", "app"))
+	pm.mu.Lock()
+	pm.pidToProcessInfo[123] = &processInfo{
+		meta: process.Meta{
+			Executable:   libpf.Intern("/bin/app"),
+			ContainerID:  libpf.Intern("c1"),
+			EnvVariables: envVars,
+		},
+		processContext: processcontext.Info{ResourceAttrs: attrs},
+	}
+	pm.mu.Unlock()
+
+	require.NoError(t, pm.HandleTraceSync(testRecord(t, originID, 123)))
+
+	require.Equal(t, samples.ResourceKey{
+		PID:            123,
+		ExecutablePath: libpf.Intern("/bin/app"),
+		ContainerID:    libpf.Intern("c1"),
+	}, hooks.got.ResourceKey)
+	require.Equal(t, []samples.ResourceKey{hooks.got.ResourceKey}, capture.keys)
+	require.Equal(t, envVars, hooks.got.EnvVars)
+	require.Equal(t, attrs.Equivalent(), hooks.got.ResourceAttrs.Equivalent())
 }

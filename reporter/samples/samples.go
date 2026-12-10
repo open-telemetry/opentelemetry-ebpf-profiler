@@ -30,6 +30,15 @@ type TraceEventMeta struct {
 	TraceID       libpf.TraceID
 }
 
+// ResourceKey returns the key of the resource the event belongs to.
+func (m *TraceEventMeta) ResourceKey() ResourceKey {
+	return ResourceKey{
+		ContainerID:    m.ContainerID,
+		ExecutablePath: m.ExecutablePath,
+		PID:            int64(m.PID),
+	}
+}
+
 // TraceEvents holds known information about a trace.
 type TraceEvents struct {
 	Labels     map[libpf.String]libpf.String

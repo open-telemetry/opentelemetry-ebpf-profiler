@@ -2317,5 +2317,12 @@
     "field": "agent.stack_delta_inner_bytes",
     "unit": "By",
     "id": 316
+  },
+  {
+    "description": "Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU",
+    "type": "counter",
+    "name": "NestedEventDrop",
+    "field": "bpf.nested_event_drop",
+    "id": 317
   }
 ]
