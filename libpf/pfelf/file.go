@@ -44,7 +44,6 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
-	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf/internal/mmap"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/libpf/readatbuf"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
@@ -235,19 +234,16 @@ type fileResources struct {
 
 	// cache is the page cache owned by the File, or nil.
 	cache *readatbuf.Reader
-
-	// mmap is the owned memory mapping, or nil.
-	mmap *mmap.ReaderAt
 }
 
 // newFileResources creates the reference-counted holder for the owned
 // resources, with the File's own reference taken. Returns nil when there
 // is nothing to own.
-func newFileResources(closer io.Closer, cache *readatbuf.Reader, mmap *mmap.ReaderAt) *fileResources {
-	if closer == nil && cache == nil && mmap == nil {
+func newFileResources(closer io.Closer, cache *readatbuf.Reader) *fileResources {
+	if closer == nil && cache == nil {
 		return nil
 	}
-	res := &fileResources{closer: closer, cache: cache, mmap: mmap}
+	res := &fileResources{closer: closer, cache: cache}
 	res.refCount.Store(1)
 	return res
 }
@@ -272,27 +268,12 @@ func (r *fileResources) Close() error {
 		r.cache.InvalidateCache()
 		r.cache = nil
 	}
-	if r.mmap != nil {
-		// Ignore munmap errors: the mapping is also released by a finalizer.
-		_ = r.mmap.Close()
-		r.mmap = nil
-	}
 	if r.closer == nil {
 		return nil
 	}
 	c := r.closer
 	r.closer = nil
 	return c.Close()
-}
-
-// SetDontNeed sets the flag MADV_DONTNEED on the owned memory mapping.
-func (r *fileResources) SetDontNeed() {
-	if r.mmap == nil {
-		return
-	}
-	if err := r.mmap.SetMadvDontNeed(); err != nil {
-		log.Errorf("Failed to set MADV_DONTNEED: %v", err)
-	}
 }
 
 // Close closes the File. If the caller has taken references on the File via
@@ -379,10 +360,8 @@ func newFile(r io.ReaderAt, closer io.Closer,
 	// Normalize the source to a ViewAtReader. Sources that already provide
 	// views (modulestore chunk caches, out-of-tree mappings) are borrowed
 	// as-is. Raw sources are wrapped in a small page cache so that random
-	// access reads do not hit the kernel for every read. An os.File is also
-	// memory mapped, and the mapping serves only the Prog and Section reads.
+	// access reads do not hit the kernel for every read.
 	var ownedCache *readatbuf.Reader
-	var ownedMmap *mmap.ReaderAt
 	var elfReader libpf.ViewAtReader
 
 	if view, ok := r.(libpf.ViewAtReader); ok {
@@ -398,14 +377,10 @@ func newFile(r io.ReaderAt, closer io.Closer,
 		elfReader = cache
 		ownedCache = cache
 	}
-	if osFile, ok := r.(*os.File); ok {
-		ownedMmap, _ = mmap.OpenFile(osFile)
-	}
-
 	f := &File{
 		InsideCore:    loadAddress != 0,
 		elfReader:     elfReader,
-		resources:     newFileResources(closer, ownedCache, ownedMmap),
+		resources:     newFileResources(closer, ownedCache),
 		debuglinkPath: notYetProcessed,
 		notesError:    errNotProcessed,
 		golangVersion: strNotProcessed,
@@ -462,7 +437,7 @@ func newFile(r io.ReaderAt, closer io.Closer,
 			Memsz:  ph.Memsz,
 			Align:  ph.Align,
 		}
-		p.elfReader = f.getReader()
+		p.elfReader = f.elfReader
 
 		if p.Type == elf.PT_LOAD {
 			if p.Vaddr < virtualBase {
@@ -595,15 +570,6 @@ func (f *File) Underlying() libpf.ViewAtReader {
 	return f.elfReader
 }
 
-// getReader returns the view source for the Prog and Section data reads:
-// the memory mapping when available, else the File's reader.
-func (f *File) getReader() libpf.ViewAtReader {
-	if f.resources != nil && f.resources.mmap != nil {
-		return f.resources.mmap
-	}
-	return f.elfReader
-}
-
 // LoadSections loads the ELF file sections
 func (f *File) LoadSections() error {
 	if f.InsideCore {
@@ -648,7 +614,7 @@ func (f *File) LoadSections() error {
 			Entsize:   sh.Entsize,
 			FileSize:  sh.Size,
 		}
-		s.elfReader = f.getReader()
+		s.elfReader = f.elfReader
 	}
 
 	// Load the section name string table
@@ -709,7 +675,7 @@ func (f *File) ProgByVirtualAddress(addr uint64) *Prog {
 }
 
 // VirtualMemory returns a slice for the request data at a virtual address.
-// The slice may point to mmapped data or be a newly allocated slice.
+// The slice may point to stable reader data or be a newly allocated slice.
 // The maxSize is the limit for allocating the memory from heap.
 func (f *File) VirtualMemory(addr int64, sz, maxSize int) ([]byte, error) {
 	if sz == 0 {
@@ -719,7 +685,7 @@ func (f *File) VirtualMemory(addr int64, sz, maxSize int) ([]byte, error) {
 		offset := addr - int64(ph.Vaddr)
 		if offset+int64(sz) <= int64(ph.Filesz) {
 			// The view is stable, so it stays valid even if it outlives
-			// further reads on the File, mirroring the mmap semantics.
+			// further reads on the File.
 			if s, ok := ph.elfReader.(libpf.StableViewer); ok {
 				if view := s.StableViewAt(int64(ph.Off)+offset, sz); view != nil {
 					return view, nil
