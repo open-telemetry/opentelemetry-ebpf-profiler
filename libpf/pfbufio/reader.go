@@ -332,8 +332,8 @@ func (r *Reader) Read(p []byte) (n int, err error) {
 			continue
 		}
 
-		// 2. Buffer is empty. Check if we've reached the limit.
-		if r.nlim != r.nbuf || r.off >= r.limit {
+		// 2. Buffer is empty. Check if we've reached the section limit.
+		if r.nlim != r.nbuf || r.off >= r.slimit {
 			if n > 0 {
 				// Return what we have, next call will hit EOF
 				return n, nil
@@ -348,6 +348,8 @@ func (r *Reader) Read(p []byte) (n int, err error) {
 				toRead = r.slimit - r.off
 			}
 			fn, ferr := r.source.ReadAt(p[n:n+int(toRead)], r.off)
+			// The consumed buffer is no longer adjacent to 'off'.
+			r.flush()
 			r.off += int64(fn)
 			n += fn
 			return n, ferr

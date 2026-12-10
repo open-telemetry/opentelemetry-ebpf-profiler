@@ -46,6 +46,9 @@ const (
 	moduleDataSectionName = ".go.module"
 )
 
+// errNoPclntab is returned if the file has no locatable .gopclntab data.
+var errNoPclntab = errors.New("no gopclntab found")
+
 func goMagicToVersion(magic uint32) uint8 {
 	// pclntab header magic bytes identifying Go version
 	switch magic {
@@ -156,14 +159,13 @@ func pclntabHeaderSignature(arch elf.Machine) []byte {
 // reader. Call reset() to position the decoder at the start of a table, and
 // to set the minimum valid decoded value for the table type.
 func newPcvalDecoder(rdr libpf.ViewAtReader, start, end int64, quantum uint8) pcvalDecoder {
-	p := pcvalDecoder{
+	return pcvalDecoder{
 		rdr:     rdr,
 		start:   start,
 		end:     end,
 		val:     -1,
 		quantum: quantum,
 	}
-	return p
 }
 
 func (p *pcvalDecoder) reset(offset, minValid int32) {
@@ -203,11 +205,15 @@ func (p *pcvalDecoder) mapValue(offset int32, pcDiff uint) (int32, error) {
 }
 
 func (p *pcvalDecoder) fill() error {
-	if p.cur >= p.end {
-		return io.EOF
+	// io.EOF is reserved for the end-of-table marker.
+	if p.cur < p.start || p.cur >= p.end {
+		return io.ErrUnexpectedEOF
 	}
-	buf, err := p.rdr.ViewAt(int64(p.cur), 1)
-	if len(buf) == 0 {
+	buf, err := p.rdr.ViewAt(p.cur, 1)
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	if err != nil {
 		return err
 	}
 	n := min(p.end-p.cur, int64(len(buf)))
@@ -366,7 +372,7 @@ func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, data []byte, err erro
 		// It seems the Go binary was stripped. So we use the heuristic approach.
 		start, end = searchGoPclntab(ef)
 		if start == 0 {
-			return 0, 0, nil, errors.New("failed to search gopclntab")
+			return 0, 0, nil, errNoPclntab
 		}
 	} else if start >= end {
 		return 0, 0, nil, fmt.Errorf("invalid .gopclntab symbols: %v-%v", start, end)
@@ -432,46 +438,48 @@ func (g *Gopclntab) walkFuncMap(visitor func(pc, endPc uint64, fun *pclntabFunc)
 	descRdr.InitSlideView(g.readerAt, g.pclntabOffset+g.pclnOffset, g.pclntabSize-g.pclnOffset)
 	defer descRdr.Release()
 
-	var pcSize int
-	var readOffset func() uint64
-	var decodeFuncPc func(data []byte) uint64
-
 	textStart := uint64(g.textStart)
+	pcSize := 8
+	decode := binary.LittleEndian.Uint64
 	if g.version >= go1_18 {
 		// 32-bit offsets
 		pcSize = 4
-		readOffset = func() uint64 { return uint64(mapRdr.Uint32()) }
-		decodeFuncPc = func(data []byte) uint64 {
-			return textStart + uint64(binary.LittleEndian.Uint32(data))
+		decode = func(data []byte) uint64 {
+			return uint64(binary.LittleEndian.Uint32(data))
 		}
-	} else {
-		// pointer type
-		pcSize = 8
-		readOffset = mapRdr.Uint64
-		decodeFuncPc = binary.LittleEndian.Uint64
 	}
 
-	startPc := readOffset() + textStart
+	data, err := mapRdr.ReadN(pcSize)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to read function map: %v", err)
+	}
+	startPc := decode(data) + textStart
 	pc := startPc
 	for i := 0; i < g.numFuncs; i++ {
-		funcOff := readOffset()
+		// Read the function descriptor offset, and the end PC.
+		data, err = mapRdr.ReadN(2 * pcSize)
+		if err != nil {
+			return 0, 0, fmt.Errorf("failed to read function map: %v", err)
+		}
+		funcOff := decode(data)
+		endPc := decode(data[pcSize:]) + textStart
+
 		// Seek to, and read the function descriptor: its entry PC, and the
 		// pclntabFunc structure.
-		if _, err := descRdr.Seek(int64(funcOff), io.SeekStart); err != nil {
+		if _, err = descRdr.Seek(int64(funcOff), io.SeekStart); err != nil {
 			return 0, 0, fmt.Errorf("func %v descriptor is invalid: %v", i, err)
 		}
-		data, err := descRdr.ReadN(pcSize + int(unsafe.Sizeof(pclntabFunc{})))
+		data, err = descRdr.ReadN(pcSize + int(unsafe.Sizeof(pclntabFunc{})))
 		if err != nil {
 			return 0, 0, fmt.Errorf("func %v descriptor is invalid: %v", i, err)
 		}
-		funcPc := decodeFuncPc(data)
+		funcPc := decode(data) + textStart
 		fun := (*pclntabFunc)(unsafe.Pointer(&data[pcSize]))
 		if pc != funcPc {
 			return 0, 0, fmt.Errorf("func %v descriptor is invalid (pc %x/%x)",
 				i, pc, funcPc)
 		}
-		endPc := readOffset() + textStart
-		if err := visitor(pc, endPc, fun); err != nil {
+		if err = visitor(pc, endPc, fun); err != nil {
 			return 0, 0, err
 		}
 		pc = endPc
@@ -532,6 +540,7 @@ func (g *Gopclntab) LookupSymbols(symbols []libpf.Symbol) error {
 }
 
 // NewGopclntab parses and returns the parsed data for further operations.
+// Returns errNoPclntab when the file contains no gopclntab data.
 func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 	pclntabOffset, pclntabSize, data, err := locateGoPclntab(ef)
 	if err != nil {
@@ -611,12 +620,13 @@ func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 	g.pctabOffset = int64(hdro.pctabOffset)
 	g.pclnOffset = int64(hdro.pclnOffset)
 
-	if g.funcnameOffset >= g.cuOffset ||
+	if g.funcnameOffset < 0 ||
+		g.funcnameOffset >= g.cuOffset ||
 		g.cuOffset >= g.filetabOffset ||
 		g.filetabOffset >= g.pctabOffset ||
 		g.pctabOffset >= g.pclnOffset ||
 		g.pclnOffset >= pclntabSize ||
-		int64(g.numFuncs+1)*int64(g.funcMapSize) > pclntabSize-g.pclnOffset {
+		hdr.numFuncs >= uint64(pclntabSize-g.pclnOffset)/uint64(g.funcMapSize) {
 		return nil, fmt.Errorf("corrupt header (%x < %x < %x < %x < %x)",
 			g.funcnameOffset, g.cuOffset, g.filetabOffset, g.pctabOffset, g.pclnOffset)
 	}
@@ -904,12 +914,13 @@ func resolveCUStrategies(g *Gopclntab,
 	return cuStrategy, nil
 }
 
-func resolveFunctionUnwindInfo(r libpf.ViewAtReader, g *Gopclntab, arch elf.Machine, useFP bool) (map[int32]*sdtypes.UnwindInfo, error) {
+func resolveFunctionUnwindInfo(g *Gopclntab, arch elf.Machine,
+	useFP bool) (map[int32]*sdtypes.UnwindInfo, error) {
 	rdr := pfbufio.Reader{}
 	defer rdr.Release()
 
 	functionInfo := make(map[int32]*sdtypes.UnwindInfo)
-	rdr.InitSlideView(r, g.pclntabOffset+g.funcnameOffset, g.cuOffset-g.funcnameOffset)
+	rdr.InitSlideView(g.readerAt, g.pclntabOffset+g.funcnameOffset, g.cuOffset-g.funcnameOffset)
 	err := rdr.WalkAllStrings(func(offs int64, funcName string) error {
 		if info := getFunctionUnwindInfo(funcName, arch, useFP); info != nil {
 			functionInfo[int32(offs)] = info
@@ -926,6 +937,9 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		return nil
 	}
 	g, err := NewGopclntab(ee.file)
+	if errors.Is(err, errNoPclntab) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -985,7 +999,7 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		return fmt.Errorf("unsupported ELF architecture (%x)", arch)
 	}
 
-	funcUnwindInfo, err := resolveFunctionUnwindInfo(ee.file.Underlying(), g, arch, useFP)
+	funcUnwindInfo, err := resolveFunctionUnwindInfo(g, arch, useFP)
 	if err != nil {
 		return fmt.Errorf("funcnametab: %v", err)
 	}
@@ -1048,7 +1062,11 @@ func (ee *elfExtractor) parseGoPclntab() error {
 		// Generate stack deltas as the information is available
 		pcvalDecoder.reset(fun.pcspOff, pcspMinimumValue)
 		if err := parsePcsp(&bb, &pcvalDecoder, fileStrategy); err != io.EOF {
-			return err
+			return fmt.Errorf("func %x pcspOff: %w", pc, err)
+		}
+		if len(bb.Deltas) == 0 {
+			return fmt.Errorf("func %x pcspOff: pcval table at offset %d has no valid first entry",
+				pc, fun.pcspOff)
 		}
 		ee.intervals.Add(bb)
 		return nil

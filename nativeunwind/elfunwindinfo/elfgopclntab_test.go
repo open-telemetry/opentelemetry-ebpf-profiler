@@ -62,12 +62,12 @@ func TestPcvalInvalid(t *testing.T) {
 	data := []byte{0x81}
 	p := newPcvalDecoder(libpf.NewBytesView(data), 0, int64(len(data)), 1)
 	_, _, err := p.step()
-	require.ErrorIs(t, err, io.EOF)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.Equal(t, int32(-1), p.val)
 	// The decoder stays at the end of the data: a repeated step keeps
-	// reporting the end of the table.
+	// reporting the truncation.
 	_, _, err = p.step()
-	require.ErrorIs(t, err, io.EOF)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.Equal(t, int32(-1), p.val)
 }
 
@@ -181,42 +181,46 @@ func TestTextStart(t *testing.T) {
 	require.Equal(t, runtimeTextAddr, gStripped.textStart)
 }
 
+func TestGopclntabNotFound(t *testing.T) {
+	ef, err := pfelf.Open("testdata/test.so")
+	require.NoError(t, err)
+	defer ef.Close()
+
+	_, err = NewGopclntab(ef)
+	require.ErrorIs(t, err, errNoPclntab)
+}
+
 // TestPcvalBounds verifies that an out-of-range pcval offset, which is
 // untrusted data from the pclntab function descriptor, is rejected rather
 // than reading out of bounds. The negative cases must not panic with "slice
 // bounds out of range".
 func TestPcvalBounds(t *testing.T) {
-	data := []byte{0x02, 0x19, 0x00}
+	// The pctab area [3, 6) is preceded by a valid table.
+	data := []byte{0x02, 0x19, 0x00, 0x02, 0x19, 0x00}
+	const start, end = 3, 6
 	for _, test := range []struct {
-		name      string
-		offs      int32
-		outOfBnds bool
+		name    string
+		offs    int32
+		wantErr error
 	}{
-		{"negative", -1, true},
-		{"minInt32", math.MinInt32, true},
-		{"maxInt32", math.MaxInt32, false},
-		// An offset of exactly len(pctab) or past it yields io.EOF from the
-		// bounded reader rather than an out of range slice.
-		{"atEnd", int32(len(data)), false},
+		{"negative", -start, io.ErrUnexpectedEOF},
+		{"minInt32", math.MinInt32, io.ErrUnexpectedEOF},
+		{"maxInt32", math.MaxInt32, io.ErrUnexpectedEOF},
+		{"atEnd", end - start, io.ErrUnexpectedEOF},
 		// In bounds, but pointing at the end-of-table marker.
-		{"terminator", 2, false},
+		{"terminator", 2, io.EOF},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			p := newPcvalDecoder(libpf.NewBytesView(data), 0, int64(len(data)), 1)
+			p := newPcvalDecoder(libpf.NewBytesView(data), start, end, 1)
 			p.reset(test.offs, 0)
 			_, _, err := p.step()
-			require.Error(t, err)
-			if test.outOfBnds {
-				assert.ErrorContains(t, err, "out of bounds")
-			} else {
-				assert.ErrorIs(t, err, io.EOF)
-			}
+			require.ErrorIs(t, err, test.wantErr)
 		})
 	}
 
 	// A valid offset still decodes the table: the first entry starts at pc 0
 	// with the value 0 in effect up to 0x19.
-	p := newPcvalDecoder(libpf.NewBytesView(data), 0, int64(len(data)), 1)
+	p := newPcvalDecoder(libpf.NewBytesView(data), start, end, 1)
 	p.reset(0, 0)
 	pc, val, err := p.step()
 	require.NoError(t, err)

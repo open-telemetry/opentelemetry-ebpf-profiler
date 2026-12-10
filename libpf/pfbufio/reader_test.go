@@ -279,6 +279,37 @@ func TestReader_SeekWithinBufferedData(t *testing.T) {
 		require.Equal(t, data[3:8], buf)
 	})
 
+	t.Run("AfterDirectRead", func(t *testing.T) {
+		large := make([]byte, 1024*1024)
+		for i := range large {
+			large[i] = byte(i ^ i>>8 ^ i>>16)
+		}
+		r := Reader{}
+		r.Init(libpf.NewBytesView(large), 0, int64(len(large)))
+		defer r.Release()
+
+		_, err := r.ReadByte()
+		require.NoError(t, err)
+		_, err = r.Discard(r.nlim - r.pos)
+		require.NoError(t, err)
+
+		buf := make([]byte, 200*1024)
+		start := r.Tell()
+		n, err := r.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, len(buf), n)
+		require.Equal(t, large[start:start+int64(n)], buf)
+
+		pos := r.Tell() - 100
+		require.Equal(t, start+int64(n)-100, pos)
+		_, err = r.Seek(pos, io.SeekStart)
+		require.NoError(t, err)
+		require.Equal(t, pos, r.Tell())
+		b, err := r.ReadN(100)
+		require.NoError(t, err)
+		require.Equal(t, large[pos:pos+100], b)
+	})
+
 	t.Run("SectionLimitsBufferedData", func(t *testing.T) {
 		r := Reader{}
 		r.Init(cached, 0, int64(len(data)))
@@ -328,6 +359,48 @@ func TestReader_SeekWithinBufferedData(t *testing.T) {
 			require.NoError(t, err)
 		}
 		require.Equal(t, data[100:256], out)
+	})
+}
+
+func TestReader_LargeReadInSection(t *testing.T) {
+	data := make([]byte, 1024*1024)
+	for i := range data {
+		data[i] = byte(i ^ i>>8 ^ i>>16)
+	}
+	const sectionLen = 100 * 1024
+
+	t.Run("EOFAtSectionEnd", func(t *testing.T) {
+		r := Reader{}
+		r.Init(libpf.NewBytesView(data), 0, int64(len(data)))
+		defer r.Release()
+		require.NoError(t, r.StartSection(sectionLen))
+
+		out, err := io.ReadAll(io.Reader(&r))
+		require.NoError(t, err)
+		require.Equal(t, data[:sectionLen], out)
+
+		buf := make([]byte, maxBufferSize)
+		n, err := r.Read(buf)
+		require.Zero(t, n)
+		require.ErrorIs(t, err, io.EOF)
+
+		r.EndSection()
+		n, err = r.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, data[sectionLen:sectionLen+n], buf[:n])
+	})
+
+	t.Run("SeekPastSectionEnd", func(t *testing.T) {
+		r := Reader{}
+		r.Init(libpf.NewBytesView(data), 0, int64(len(data)))
+		defer r.Release()
+		require.NoError(t, r.StartSection(1000))
+
+		_, err := r.Seek(5000, io.SeekStart)
+		require.NoError(t, err)
+		n, err := r.Read(make([]byte, 2*maxBufferSize))
+		require.Zero(t, n)
+		require.ErrorIs(t, err, io.EOF)
 	})
 }
 
