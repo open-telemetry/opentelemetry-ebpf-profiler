@@ -37,6 +37,8 @@ const (
 	Go InterpreterType = support.FrameMarkerGo
 	// BEAM identifies the BEAM interpreter.
 	BEAM InterpreterType = support.FrameMarkerBEAM
+	// CUDA identifies CUDA code.
+	CUDA InterpreterType = support.FrameMarkerCUDA
 )
 
 // Pseudo-interpreters without a corresponding frame type.
@@ -74,6 +76,7 @@ var interpreterTypeToString = map[InterpreterType]string{
 	ThreadContext: "thread-context",
 	LuaJIT:        "luajit",
 	Go:            "go",
+	CUDA:          "cuda",
 }
 
 var stringToInterpreterType = make(map[string]InterpreterType, len(interpreterTypeToString))

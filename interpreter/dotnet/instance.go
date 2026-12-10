@@ -261,18 +261,38 @@ func (i *dotnetInstance) addRange(ebpf interpreter.EbpfHandler, pid libpf.PID,
 		unwinder = support.ProgUnwindDotnet10
 	}
 
-	rs := dotnetRangeSection{
-		prefixes: prefixes,
-	}
-	i.ranges[lowAddress] = rs
-
-	for _, prefix := range rs.prefixes {
+	var rs dotnetRangeSection
+	for _, prefix := range prefixes {
 		err := ebpf.UpdatePidInterpreterMapping(pid, prefix, unwinder,
 			host.FileID(stubTypeOrHdrMap), uint64(mapBase))
 		if err != nil {
 			log.Debugf("Failed to update interpreter mapping: %v", err)
+			continue
+		}
+		rs.prefixes = append(rs.prefixes, prefix)
+	}
+	i.ranges[lowAddress] = rs
+}
+
+func (i *dotnetInstance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	failed := 0
+	for _, rs := range i.ranges {
+		for _, prefix := range rs.prefixes {
+			if err := ebpf.DeletePidInterpreterMapping(pid, prefix); err != nil {
+				log.Debugf("Failed to remove page 0x%x/%d for PID %d: %v",
+					prefix.Key, prefix.Length, pid, err)
+				failed++
+			}
 		}
 	}
+	if failed > 0 {
+		return fmt.Errorf("failed to remove %d pages of dotnetInstance from PID %d",
+			failed, pid)
+	}
+	return nil
 }
 
 // walkRangeList processes stub ranges from a RangeList

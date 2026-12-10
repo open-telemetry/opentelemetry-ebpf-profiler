@@ -45,7 +45,7 @@ func newTestDecodePM(t *testing.T) (*ProcessManager, uint16) {
 func (pm *ProcessManager) decodeRecord(t *testing.T, raw []byte) *traceEvent {
 	t.Helper()
 	e := pm.tracePool.Get().(*traceEvent)
-	*e = traceEvent{}
+	*e = traceEvent{raw: e.raw}
 	e.recordLen = copy(e.rawBytes(), raw)
 	require.NoError(t, validateRecord(e.rawBytes()[:e.recordLen]))
 	require.NoError(t, pm.decodeTrace(e))

@@ -97,3 +97,15 @@ func TestTraceHashCustomLabels(t *testing.T) {
 	trace.Frames = nil
 	assert.Equal(t, hash, trace.Hash())
 }
+
+func TestTraceHashStringBoundary(t *testing.T) {
+	newTrace := func(functionName, sourceFile string) *Trace {
+		trace := &Trace{}
+		trace.Frames.Append(&Frame{
+			FunctionName: Intern(functionName),
+			SourceFile:   Intern(sourceFile),
+		})
+		return trace
+	}
+	assert.NotEqual(t, newTrace("a\x00b", "c").Hash(), newTrace("a", "b\x00c").Hash())
+}
