@@ -56,26 +56,6 @@ sudo apt-get install qemu-system-x86 qemu-system-arm ipxe-qemu
 Cross compilation needs the target architecture's C compiler. `run-tests.sh`
 uses `sudo` when `/dev/kvm` is inaccessible. Without KVM, QEMU is much slower.
 
-## Stress Testing System Analysis
-Under multi-threaded TCG with several vCPUs, a freshly attached system
-analysis probe occasionally never fires, and the tracer reattaches it.
-`TestSystemAnalysisStress` attaches `read_task_struct` and issues a request,
-thousands of times. It needs an arm64 guest without KVM: an arm64 host without
-`/dev/kvm`, or another host with `QEMU_ARCH=aarch64`.
-
-```sh
-CGO_ENABLED=0 GOARCH=arm64 go test -ldflags='-extldflags=-static' -trimpath -c \
-  -tags osusergo,netgo,static_build,integration \
-  -o ./support/tracer.test ./tracer
-./support/stress-system-analysis.sh 6.16 12000
-```
-
-12000 requests take about 6 minutes. The test logs each request that needed
-reattaching, and fails only if one stays unhandled after all reattaches.
-`QEMU_SMP` and `QEMU_EXTRA_ARGS` set up control runs where the issue does not
-show up, such as `QEMU_SMP=1` or
-`QEMU_SMP=4 QEMU_EXTRA_ARGS="-accel tcg,thread=single"`.
-
 ## Test a Custom Kernel Image
 Kernel images can be built with [cilium/ci-kernels](https://github.com/cilium/ci-kernels).
 Place the image at `$KERN_DIR/<version>/vmlinuz` and pass its version to
