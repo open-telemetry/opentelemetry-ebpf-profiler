@@ -551,12 +551,13 @@ func initializeMapsAndPrograms(kmod *kallsyms.Module, cfg *Config, origins *pm.O
 	}
 
 	// Load the tail call destinations so custom probes can use it.
-	// probeUnwinderJobs repoints the probe unwinder's per_cpu_records references
-	// to per_cpu_records_kp so a perf sampler can't clobber an in-flight uprobe unwind;
-	// the perf unwinder keeps per_cpu_records.
+	var kprobeMaps map[int]*cebpf.Map
+	kprobeMaps, err = kprobeMapReplacements(ebpfMaps)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	probeJobs, err = probeUnwinderJobs(coll, ebpfMaps["kprobe_progs"], tailCallProgs,
-		ebpfMaps["perf_progs"].FD(), ebpfMaps["per_cpu_records"].FD(),
-		ebpfMaps["per_cpu_records_kp"])
+		ebpfMaps["perf_progs"].FD(), kprobeMaps)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to prepare kprobe eBPF programs: %v", err)
 	}
@@ -932,16 +933,38 @@ func progArrayReferences(perfTailCallMapFD int, insns asm.Instructions) []int {
 	return insNos
 }
 
+// kprobeMapRedirects maps each map of the perf unwinders to the one the kprobe-typed
+// probe unwinders use instead: per_cpu_records_kp, so a perf sampler can't clobber
+// an in-flight uprobe unwind, and the one setting record_slot_by_mode, so that
+// record_get() picks the slot of per_cpu_records_kp by the mode of ctx.
+var kprobeMapRedirects = map[string]string{
+	"per_cpu_records": "per_cpu_records_kp",
+	".rodata.rec":     ".rodata.rec_kp",
+}
+
+// kprobeMapReplacements resolves kprobeMapRedirects in maps, keyed by the FD of
+// the replaced map.
+func kprobeMapReplacements(maps map[string]*cebpf.Map) (map[int]*cebpf.Map, error) {
+	replacements := make(map[int]*cebpf.Map, len(kprobeMapRedirects))
+	for from, to := range kprobeMapRedirects {
+		fromMap, toMap := maps[from], maps[to]
+		if fromMap == nil || toMap == nil {
+			return nil, fmt.Errorf("%s or %s map not available", from, to)
+		}
+		replacements[fromMap.FD()] = toMap
+	}
+	return replacements, nil
+}
+
 // loadProbeUnwinders reuses large parts of perfUnwinderJobs. Unwinder programs
 // live in the type-less "multi" section; the probe path loads kprobe-typed
 // alias copies and adjusts the tail call maps if needed.
 func loadProbeUnwinders(coll *cebpf.CollectionSpec, ebpfProgs map[string]*cebpf.Program,
 	tailcallMap *cebpf.Map, progs []ProgLoaderHelper,
 	bpfVerifierLogLevel uint32, maxConcurrentLoads int, perfTailCallMapFD int,
-	perCPURecordsFD int, perCPURecordsKprobeMap *cebpf.Map,
+	kprobeMaps map[int]*cebpf.Map,
 ) error {
-	jobs, err := probeUnwinderJobs(coll, tailcallMap, progs, perfTailCallMapFD,
-		perCPURecordsFD, perCPURecordsKprobeMap)
+	jobs, err := probeUnwinderJobs(coll, tailcallMap, progs, perfTailCallMapFD, kprobeMaps)
 	if err != nil {
 		return err
 	}
@@ -950,9 +973,9 @@ func loadProbeUnwinders(coll *cebpf.CollectionSpec, ebpfProgs map[string]*cebpf.
 
 // probeUnwinderJobs rewrites the probe program specifications and collects their load
 // jobs. It only prepares the jobs, it does not load anything into the kernel.
+// kprobeMaps comes from kprobeMapReplacements.
 func probeUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
-	progs []ProgLoaderHelper, perfTailCallMapFD int,
-	perCPURecordsFD int, perCPURecordsKprobeMap *cebpf.Map,
+	progs []ProgLoaderHelper, perfTailCallMapFD int, kprobeMaps map[int]*cebpf.Map,
 ) ([]progEntry, error) {
 	jobs := make([]progEntry, 0, len(progs))
 	for _, unwindProg := range progs {
@@ -975,11 +998,12 @@ func probeUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 				}
 			}
 
-			// Repoint per_cpu_records to the probe unwinder's own record map.
-			recInsns := progArrayReferences(perCPURecordsFD, progSpec.Instructions)
-			for _, ins := range recInsns {
-				if err := progSpec.Instructions[ins].AssociateMap(perCPURecordsKprobeMap); err != nil {
-					return nil, fmt.Errorf("failed to rewrite per_cpu_records ptr: %v", err)
+			// Repoint the maps the probe unwinder has its own copy of.
+			for fd, m := range kprobeMaps {
+				for _, ins := range progArrayReferences(fd, progSpec.Instructions) {
+					if err := progSpec.Instructions[ins].AssociateMap(m); err != nil {
+						return nil, fmt.Errorf("failed to rewrite map ptr: %v", err)
+					}
 				}
 			}
 		}

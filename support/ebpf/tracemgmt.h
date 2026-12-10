@@ -40,6 +40,12 @@ extern u32 vma_vm_flags_offset;
 // origin_id_sampling is declared in native_stack_trace.ebpf.c
 extern u16 origin_id_sampling;
 
+// record_slot_by_mode is declared in interpreter_dispatcher.ebpf.c
+extern bool record_slot_by_mode;
+
+// record_slot_by_mode_kp is declared in interpreter_dispatcher.ebpf.c
+extern bool record_slot_by_mode_kp;
+
 // pid_ns_translation_mode is declared in native_stack_trace.ebpf.c
 extern u8 pid_ns_translation_mode;
 
@@ -455,102 +461,6 @@ static inline EBPF_INLINE bool report_pid(void *ctx, u64 pid_tgid, int ratelimit
   // and we can simply return success.
   event_send_trigger(ctx, EVENT_TYPE_GENERIC_PID);
   return true;
-}
-
-#ifndef TESTING_COREDUMP
-static inline EBPF_INLINE bool ptregs_is_usermode(struct pt_regs *regs);
-#endif
-
-// Return the per-cpu record for the running chain. Preemptible uprobes
-// (user-mode ctx) use slot 1 if the map has it, so they do not block kprobes.
-// Tracepoints pass a NULL ctx, as their ctx is not pt_regs. The return value
-// can never be NULL; checks only exist to pass the verifier.
-//
-// Only to be used in "multi" programs, assigned to an auto-cleanup variable:
-//   PerCPURecord *record __free(record) = record_get(ctx);
-static inline EBPF_INLINE PerCPURecord *record_get(UNUSED struct pt_regs *ctx)
-{
-  int key = 0;
-#ifndef TESTING_COREDUMP
-  key                  = ctx ? ptregs_is_usermode(ctx) : 0;
-  PerCPURecord *record = bpf_map_lookup_elem(&per_cpu_records, &key);
-  if (record) {
-    return record;
-  }
-  key = 0;
-#endif
-  return bpf_map_lookup_elem(&per_cpu_records, &key);
-}
-
-// Release the claim taken by record_acquire(); atomic decrement, no-op in
-// the coredump build.
-static inline EBPF_INLINE void record_release(PerCPURecord *record)
-{
-#ifndef TESTING_COREDUMP
-  // Decrement via atomic add: BPF xadd has no sub on kernels < 5.12.
-  __sync_fetch_and_add(&record->inUse, (u32)-1);
-#endif
-}
-
-static inline EBPF_INLINE void __free_record(PerCPURecord **owner)
-{
-  if (*owner) {
-    record_release(*owner);
-  }
-}
-
-// Claim the record for a new unwind and reset it to pristine state. Returns
-// NULL when another in-flight unwind already owns it: the caller drops the
-// event (counted by the NestedEventDrop metric).
-static inline EBPF_INLINE PerCPURecord *record_acquire(struct pt_regs *ctx)
-{
-  PerCPURecord *record = record_get(ctx);
-  if (!record)
-    return record;
-
-#ifndef TESTING_COREDUMP
-  // Use BPF xadd without result check. Better primitives require 5.12+ kernel.
-  __sync_fetch_and_add(&record->inUse, 1);
-  if (record->inUse != 1) {
-    __sync_fetch_and_add(&record->inUse, (u32)-1);
-    increment_metric(metricID_NestedEventDrop);
-    return NULL;
-  }
-#endif
-  record->state = (UnwindState){
-    .error_metric = -1,
-    .unwind_error = ERR_OK,
-  };
-  record->perlUnwindState.stackinfo         = 0;
-  record->perlUnwindState.cop               = 0;
-  record->pythonUnwindState.py_frame        = 0;
-  record->phpUnwindState.zend_execute_data  = 0;
-  record->rubyUnwindState.stack_ptr         = 0;
-  record->rubyUnwindState.last_stack_frame  = 0;
-  record->rubyUnwindState.cfunc_saved_frame = 0;
-  record->rubyUnwindState.jit_detected      = false;
-  record->unwindersDone                     = 0;
-  record->tailCalls                         = 0;
-  record->ratelimitAction                   = RATELIMIT_ACTION_DEFAULT;
-  record->usesAnonymousMappings             = false;
-  record->goOffsets                         = (GoRuntimeOffsets){};
-
-  Trace *trace             = &record->trace;
-  trace->context_value_end = 0;
-  trace->kernel_frame_end  = 0;
-  trace->frame_data_end    = 0;
-  trace->golang_label_end  = 0;
-  trace->thread_label_end  = 0;
-  trace->variable_data_end = 0;
-  trace->num_frames        = 0;
-  trace->pid               = 0;
-  trace->tid               = 0;
-
-  trace->trace_id.as_int.hi = 0;
-  trace->trace_id.as_int.lo = 0;
-  trace->span_id.as_int     = 0;
-
-  return record;
 }
 
 // unwinder_is_done checks if a given unwinder program is done for the trace
@@ -1213,6 +1123,94 @@ static inline EBPF_INLINE ErrorCode get_usermode_regs(struct pt_regs *ctx, Unwin
 }
 
 #endif // TESTING_COREDUMP
+
+// Return the per-cpu record for the running chain. With record_slot_by_mode,
+// which is set only for the kprobe-typed programs, preemptible uprobes (user-mode
+// ctx) use slot 1 so they do not block kprobes. ctx is not read otherwise, so
+// tracepoints, whose ctx is not pt_regs, pass NULL. The return value can never
+// be NULL; checks only exist to pass the verifier.
+//
+// Only to be used in "multi" programs, assigned to an auto-cleanup variable:
+//   PerCPURecord *record __free(record) = record_get(ctx);
+static inline EBPF_INLINE PerCPURecord *record_get(UNUSED struct pt_regs *ctx)
+{
+  int key = 0;
+#ifndef TESTING_COREDUMP
+  key = record_slot_by_mode && ptregs_is_usermode(ctx);
+#endif
+  return bpf_map_lookup_elem(&per_cpu_records, &key);
+}
+
+// Release the claim taken by record_acquire(); atomic decrement, no-op in
+// the coredump build.
+static inline EBPF_INLINE void record_release(PerCPURecord *record)
+{
+#ifndef TESTING_COREDUMP
+  // Decrement via atomic add: BPF xadd has no sub on kernels < 5.12.
+  __sync_fetch_and_add(&record->inUse, (u32)-1);
+#endif
+}
+
+static inline EBPF_INLINE void __free_record(PerCPURecord **owner)
+{
+  if (*owner) {
+    record_release(*owner);
+  }
+}
+
+// Claim the record for a new unwind and reset it to pristine state. Returns
+// NULL when another in-flight unwind already owns it: the caller drops the
+// event (counted by the NestedEventDrop metric).
+static inline EBPF_INLINE PerCPURecord *record_acquire(struct pt_regs *ctx)
+{
+  PerCPURecord *record = record_get(ctx);
+  if (!record)
+    return record;
+
+#ifndef TESTING_COREDUMP
+  // Use BPF xadd without result check. Better primitives require 5.12+ kernel.
+  __sync_fetch_and_add(&record->inUse, 1);
+  if (record->inUse != 1) {
+    __sync_fetch_and_add(&record->inUse, (u32)-1);
+    increment_metric(metricID_NestedEventDrop);
+    return NULL;
+  }
+#endif
+  record->state = (UnwindState){
+    .error_metric = -1,
+    .unwind_error = ERR_OK,
+  };
+  record->perlUnwindState.stackinfo         = 0;
+  record->perlUnwindState.cop               = 0;
+  record->pythonUnwindState.py_frame        = 0;
+  record->phpUnwindState.zend_execute_data  = 0;
+  record->rubyUnwindState.stack_ptr         = 0;
+  record->rubyUnwindState.last_stack_frame  = 0;
+  record->rubyUnwindState.cfunc_saved_frame = 0;
+  record->rubyUnwindState.jit_detected      = false;
+  record->unwindersDone                     = 0;
+  record->tailCalls                         = 0;
+  record->ratelimitAction                   = RATELIMIT_ACTION_DEFAULT;
+  record->usesAnonymousMappings             = false;
+  record->goOffsets                         = (GoRuntimeOffsets){};
+
+  Trace *trace             = &record->trace;
+  trace->context_value_end = 0;
+  trace->kernel_frame_end  = 0;
+  trace->frame_data_end    = 0;
+  trace->golang_label_end  = 0;
+  trace->thread_label_end  = 0;
+  trace->variable_data_end = 0;
+  trace->num_frames        = 0;
+  trace->pid               = 0;
+  trace->tid               = 0;
+
+  trace->trace_id.as_int.hi = 0;
+  trace->trace_id.as_int.lo = 0;
+  trace->span_id.as_int     = 0;
+
+  return record;
+}
 
 // prepare_trace resets the per-CPU record and fills in the trace header. It
 // returns NULL if the trace should be dropped. Callers must adopt the
