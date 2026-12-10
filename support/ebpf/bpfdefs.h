@@ -27,6 +27,10 @@ extern u32 with_debug_output;
   //   _value: The initial value for the variable.
   #define BPF_RODATA_VAR(_type, _name, _value) _type _name = _value;
 
+  // BPF_RODATA_SEC_VAR is BPF_RODATA_VAR placing the variable in the ".rodata.*"
+  // section _sec, which is loaded as a map of its own.
+  #define BPF_RODATA_SEC_VAR(_sec, _type, _name, _value) _type _name = _value;
+
   // tools/coredump uses CGO to build the eBPF code. Provide here the glue to
   // dispatch the BPF API to helpers implemented in ebpfhelpers.go.
   #define SEC(NAME)
@@ -130,6 +134,11 @@ bpf_get_stack(UNUSED void *ctx, UNUSED void *buf, UNUSED u32 size, UNUSED u64 fl
   //   _value: The initial value for the variable.
   #define BPF_RODATA_VAR(_type, _name, _value)                                                     \
     _type _name __attribute__((section(".rodata.var"), used)) = _value;
+
+  // BPF_RODATA_SEC_VAR is BPF_RODATA_VAR placing the variable in the ".rodata.*"
+  // section _sec, which is loaded as a map of its own.
+  #define BPF_RODATA_SEC_VAR(_sec, _type, _name, _value)                                           \
+    _type _name __attribute__((section(_sec), used)) = _value;
 
 // definitions of bpf helper functions we need, as found in
 // https://elixir.bootlin.com/linux/v4.11/source/samples/bpf/bpf_helpers.h
