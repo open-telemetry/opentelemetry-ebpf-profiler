@@ -110,8 +110,9 @@ int tracepoint__sys_exit_prctl(void *ctx)
     value |= PID_EVENT_FLAG_THREAD_CTX;
   }
 
-  // OTEP 4719 fixes the address once published, so merging with a pending refresh
-  // is safe.
+  // OTEP 4719 updates the context in place, so a pending refresh holds the current
+  // address. A same-path exec may republish elsewhere before the drain. The stale
+  // address then fails to read and user space falls back to a full sync.
   if (report_pid(ctx, ((u64)pid << 32) | tid, RATELIMIT_ACTION_DEFAULT, value)) {
     increment_metric(metricID_NumSyncsFromPrctl);
   }
