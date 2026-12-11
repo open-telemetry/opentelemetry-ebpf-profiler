@@ -424,3 +424,20 @@ func TestVisitSymbolsLongNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"", "main"}, names)
 }
+
+func TestRelativeRelocations(t *testing.T) {
+	ef := getPFELF(t, "testdata/relative-relocs")
+	defer ef.Close()
+
+	ptrAddr, err := ef.LookupSymbolAddress("relocated_ptr")
+	require.NoError(t, err)
+	target, err := ef.LookupSymbolAddress("target")
+	require.NoError(t, err)
+
+	// lld leaves the slot zero in the file: only the relocation has the value.
+	assert.Zero(t, ef.GetRemoteMemory().Ptr(libpf.Address(ptrAddr)))
+
+	relocs, err := ef.RelativeRelocations()
+	require.NoError(t, err)
+	assert.Equal(t, libpf.Address(target), relocs[libpf.Address(ptrAddr)])
+}

@@ -3,17 +3,23 @@
 CC ?= cc
 OBJCOPY ?= objcopy
 STRIP ?= strip
+CLANG ?= $(shell command -v clang-17 || echo clang)
 
 BINARIES=fixed-address \
 	go-binary \
 	go-binary-no-buildinfo-section \
 	go-binary-no-sections \
-	without-debug-syms
+	without-debug-syms \
+	relative-relocs
 
 all: $(BINARIES)
 
 clean:
 	rm -f $(BINARIES)
+
+# lld stores RELATIVE-relocated pointers as zero in the file; ld.bfd stores the value.
+relative-relocs: relative-relocs.c
+	$(CLANG) -fPIE -pie -fuse-ld=lld -rdynamic -Wl,-z,nopack-relative-relocs $< -o $@
 
 without-debug-syms: test.c
 	$(CC) $< -s -o $@
