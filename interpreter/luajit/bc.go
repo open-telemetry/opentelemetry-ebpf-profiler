@@ -66,8 +66,16 @@ func getSlotOrMetaname(ins uint32) (slot uint32, metaname string) {
 func bcModeAIsBase(op uint32) bool {
 	return bcModeA(op) == BCMbase
 }
+
+// bcIsBitOp reports whether op is a bitwise opcode in LuaJIT builds that have
+// them. They number where bcMode has the FUNC* entries, which only appear as
+// the header at bc[0] that the backwards slot walk never reaches.
+func bcIsBitOp(op uint32) bool {
+	return op >= BC_FUNCF && op < BC_FUNCF+bcNumBitOps
+}
+
 func bcModeAIsDst(op uint32) bool {
-	return bcModeA(op) == BCMdst
+	return bcModeA(op) == BCMdst || bcIsBitOp(op)
 }
 
 var ljMetaNames = []string{
