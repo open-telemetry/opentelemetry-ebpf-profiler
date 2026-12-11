@@ -72,3 +72,15 @@ func TestParseAllocSpecRejectsWrongContract(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFreeSpec(t *testing.T) {
+	spec, err := parseFreeSpec(usdt.AttachmentPoint{Arguments: "8@%rdi", Machine: elf.EM_X86_64})
+	require.NoError(t, err)
+	assert.Equal(t, uint8(1), spec.Count)
+
+	_, err = parseFreeSpec(usdt.AttachmentPoint{
+		Arguments: "8@%rdi 8@%rsi 8@%rdx",
+		Machine:   elf.EM_X86_64,
+	})
+	assert.Error(t, err)
+}
