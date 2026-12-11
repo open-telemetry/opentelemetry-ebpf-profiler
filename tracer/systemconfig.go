@@ -745,7 +745,7 @@ func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Conf
 // RODATA variable.
 func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *pm.OriginRegistry) error {
 	if cfg.SamplesPerSecond == 0 {
-	    // No need to request a origin ID if sampling is disabled.
+		// No need to request an origin ID if sampling is disabled.
 		return nil
 	}
 	sampling, err := origins.Register(&pm.OriginEntry{
@@ -756,7 +756,7 @@ func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *pm.OriginReg
 				Period: &samples.Period{
 					Type:  "cpu",
 					Unit:  "nanoseconds",
-					Value: period,
+					Value: 1e9 / int64(cfg.SamplesPerSecond),
 				},
 			}},
 			AppendValues: samples.AppendFirstContextValue,
