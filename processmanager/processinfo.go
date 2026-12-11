@@ -581,6 +581,57 @@ func (c *interpreterMappingCollector) mappings() []process.RawMapping {
 	return c.collected
 }
 
+// RefreshProcessContext reads the context at an announced address, running a full sync on
+// exec, read failure or a late thread context schema.
+// Low page-offset bits carry support.PIDEventFlag* flags from eBPF.
+// Must not run concurrently with SynchronizeProcess: both read-modify-write processContext.
+func (pm *ProcessManager) RefreshProcessContext(pr process.Process, address uint64) {
+	hasThreadContext := address&support.PIDEventFlagThreadCtx != 0
+	address &= support.PIDEventAddrMask
+
+	pid := pr.PID()
+	pm.mu.RLock()
+	if _, exiting := pm.exitEvents[pid]; exiting {
+		pm.mu.RUnlock()
+		log.Debugf("PID %v waiting for cleanup, aborting RefreshProcessContext", pid)
+		pm.ebpf.RemoveReportedPID(pid)
+		return
+	}
+	info := pm.pidToProcessInfo[pid]
+	if info == nil {
+		// The first full synchronization reads the context.
+		pm.mu.RUnlock()
+		return
+	}
+	old, exe := info.processContext, info.meta.Executable
+	pm.mu.RUnlock()
+
+	// An exec also invalidates mappings, interpreters and env vars.
+	if newExe, _ := pr.GetExe(); newExe != libpf.NullString && newExe != exe {
+		pm.SynchronizeProcess(pr)
+		return
+	}
+
+	updated, err := processcontext.Refresh(address, pid, pr.GetRemoteMemory(), old)
+	if err != nil {
+		// A republish after SDK shutdown or a same-path exec can leave a merged,
+		// stale address. The maps hold the current one.
+		pm.SynchronizeProcess(pr)
+		return
+	}
+
+	pm.mu.Lock()
+	info.processContext = updated
+	pm.mu.Unlock()
+
+	// A schema without an attached TLS variable means the publisher was dlopen'd
+	// after the initial sync.
+	if !hasThreadContext &&
+		old.ThreadLabelDecoder() == nil && updated.ThreadLabelDecoder() != nil {
+		pm.SynchronizeProcess(pr)
+	}
+}
+
 // SynchronizeProcess triggers ProcessManager to update its internal information
 // about a process. It synchronizes executable mappings for the given PID by
 // parsing /proc/PID/maps and building the internal mapping state directly in
@@ -684,7 +735,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		if processcontext.IsContextMapping(m.IsExecutable(), m.Path) {
 			contextMappingAddr = m.Vaddr
 			// The eBPF hook on prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME) will trigger a
-			// PID resynchronization when the process names its context mapping "OTEL_CTX".
+			// context refresh when the process names its context mapping "OTEL_CTX".
 		}
 
 		interpreterMapping := isInterpreterMapping(&m)
