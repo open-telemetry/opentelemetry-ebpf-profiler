@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/elastic/go-freelru"
+
 	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -52,6 +54,8 @@ type luajitData struct {
 
 type luajitInstance struct {
 	interpreter.InstanceStubs
+	rm         remotememory.RemoteMemory
+	protos     *freelru.LRU[libpf.Address, *proto]
 	jitRegions regionMap
 
 	// Currently mapped prefixes for entire memory regions
@@ -67,7 +71,17 @@ var (
 
 func (d *luajitData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PID, _ libpf.Address,
 	rm remotememory.RemoteMemory) (interpreter.Instance, error) {
-	return &luajitInstance{}, nil
+	protos, err := freelru.New[libpf.Address, *proto](interpreter.LruFunctionCacheSize,
+		libpf.Address.Hash32)
+	if err != nil {
+		return nil, err
+	}
+	return &luajitInstance{
+		rm:         rm,
+		protos:     protos,
+		jitRegions: make(regionMap),
+		prefixes:   make(map[regionKey][]lpm.Prefix),
+	}, nil
 }
 
 func (d *luajitData) Unload(_ interpreter.EbpfHandler) {}
@@ -212,4 +226,19 @@ func (l *luajitInstance) processVMs(ebpf interpreter.EbpfHandler, pid libpf.PID)
 	// that we learned about from the eBPF side, and add the traces they contain to the
 	// interpreter mapping. Until then, it is a no-op.
 	return nil
+}
+
+func (l *luajitInstance) getGCproto(pt libpf.Address) (*proto, error) {
+	if pt == 0 {
+		return nil, nil
+	}
+	if gc, ok := l.protos.Get(pt); ok {
+		return gc, nil
+	}
+	gc, err := newProto(l.rm, pt)
+	if err != nil {
+		return nil, err
+	}
+	l.protos.Add(pt, gc)
+	return gc, nil
 }
