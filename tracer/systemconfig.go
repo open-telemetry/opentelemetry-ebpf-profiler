@@ -744,9 +744,9 @@ func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Conf
 // eBPF programs can produce and writes each ID into the corresponding
 // RODATA variable.
 func setOriginIDs(coll *cebpf.CollectionSpec, cfg *Config, origins *pm.OriginRegistry) error {
-	var period int64
-	if cfg.SamplesPerSecond > 0 {
-		period = 1e9 / int64(cfg.SamplesPerSecond)
+	if cfg.SamplesPerSecond == 0 {
+	    // No need to request a origin ID if sampling is disabled.
+		return nil
 	}
 	sampling, err := origins.Register(&pm.OriginEntry{
 		Meta: &samples.TypeMetadata{
