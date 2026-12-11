@@ -1374,6 +1374,10 @@ func terminatePerfEvents(events []*perf.Event) {
 // entry point is always the native tracer. The native tracer will determine when to invoke the
 // interpreter tracers based on address range information.
 func (t *Tracer) AttachTracer(targetCPUs []int) error {
+	if t.samplesPerSecond == 0 {
+		return errors.New("frequency based sampling is disabled (samples_per_second is 0)")
+	}
+
 	tracerProg, ok := t.ebpfProgs["native_tracer_entry"]
 	if !ok {
 		return errors.New("entry program is not available")
