@@ -56,6 +56,9 @@ const (
 	// ProbabilisticThresholdMax defines the upper bound of the probabilistic profiling
 	// threshold.
 	ProbabilisticThresholdMax = 100
+
+	// DefaultSamplesPerSecond is the default rate of the frequency based sampling.
+	DefaultSamplesPerSecond = 20
 )
 
 // PIDNamespaceTranslationMode controls which PID namespaces are translated.
@@ -764,7 +767,14 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 	if err != nil {
 		return fmt.Errorf("failed to determine online CPUs: %v", err)
 	}
-	ringbufSize := uint64(cfg.SamplesPerSecond * len(onlineCPUs) * support.Sizeof_TraceWithData)
+	ringbufRate := cfg.SamplesPerSecond
+	if ringbufRate == 0 {
+		// shortcut: probes share this ring buffer but their rate is unknown when it is
+		// created, as with samples_per_second > 0; size it for the default rate until
+		// probes can declare one.
+		ringbufRate = DefaultSamplesPerSecond
+	}
+	ringbufSize := uint64(ringbufRate * len(onlineCPUs) * support.Sizeof_TraceWithData)
 	adaption["trace_events"] = uint32(min(util.NextPowerOfTwo(ringbufSize), 1<<31))
 
 	for i := support.StackDeltaBucketSmallest; i <= support.StackDeltaBucketLargest; i++ {
