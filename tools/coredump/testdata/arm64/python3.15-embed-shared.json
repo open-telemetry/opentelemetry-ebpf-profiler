@@ -4,7 +4,7 @@
     {
       "lwp": 121702,
       "frames": [
-        "libpython3.15.so.1.0+0x164758",
+        "_PyEval_FrameClearAndPop+48 in libpython3.15.so.1.0+0x164758",
         "recur_fibo+3 in <string>:4",
         "recur_fibo+3 in <string>:4",
         "recur_fibo+3 in <string>:4",
@@ -28,17 +28,17 @@
         "recur_fibo+3 in <string>:4",
         "recur_fibo+3 in <string>:4",
         "<module>+6 in <string>:7",
-        "libpython3.15.so.1.0+0x15036b",
-        "libpython3.15.so.1.0+0x14db6b",
-        "libpython3.15.so.1.0+0x2118a3",
-        "libpython3.15.so.1.0+0x2802f7",
-        "libpython3.15.so.1.0+0x27738b",
-        "libpython3.15.so.1.0+0x277253",
-        "libpython3.15.so.1.0+0xa55c7",
-        "embed_shared+0x843",
+        "_PyEval_EvalFrameDefault+651 in libpython3.15.so.1.0+0x15036b",
+        "_PyEval_Vector+267 in libpython3.15.so.1.0+0x14db6b",
+        "PyEval_EvalCode+195 in libpython3.15.so.1.0+0x2118a3",
+        "run_mod.lto_priv.0+247 in libpython3.15.so.1.0+0x2802f7",
+        "_PyRun_String.constprop.0+235 in libpython3.15.so.1.0+0x27738b",
+        "_PyRun_SimpleString+83 in libpython3.15.so.1.0+0x277253",
+        "PyRun_SimpleStringFlags+23 in libpython3.15.so.1.0+0xa55c7",
+        "main+27 in embed_shared+0x843",
         "libc.so.6+0x2225b",
-        "libc.so.6+0x2233b",
-        "embed_shared+0x72f"
+        "__libc_start_main+155 in libc.so.6+0x2233b",
+        "_start+47 in embed_shared+0x72f"
       ]
     }
   ],

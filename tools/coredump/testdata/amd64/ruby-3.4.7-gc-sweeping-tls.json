@@ -9,18 +9,18 @@
     {
       "lwp": 48549,
       "frames": [
-        "libruby.so.3.4.7+0x139ae0",
-        "libruby.so.3.4.7+0x13c5d9",
-        "libruby.so.3.4.7+0x144cb1",
-        "libruby.so.3.4.7+0x146137",
-        "libruby.so.3.4.7+0x147b08",
-        "libruby.so.3.4.7+0x284a24",
-        "libruby.so.3.4.7+0x28a549",
-        "libruby.so.3.4.7+0x23aaf7",
-        "libruby.so.3.4.7+0x29f640",
-        "libruby.so.3.4.7+0x2fc1eb",
-        "libruby.so.3.4.7+0x302c2e",
-        "libruby.so.3.4.7+0x3103ad",
+        "gc_sweep_step+0 in libruby.so.3.4.7+0x139ae0",
+        "gc_sweep+345 in libruby.so.3.4.7+0x13c5d9",
+        "gc_start+2897 in libruby.so.3.4.7+0x144cb1",
+        "newobj_cache_miss+519 in libruby.so.3.4.7+0x146137",
+        "rb_wb_protected_newobj_of+552 in libruby.so.3.4.7+0x147b08",
+        "str_enc_new+276 in libruby.so.3.4.7+0x284a24",
+        "str_new_frozen_buffer+105 in libruby.so.3.4.7+0x28a549",
+        "rb_reg_search0+311 in libruby.so.3.4.7+0x23aaf7",
+        "str_gsub+128 in libruby.so.3.4.7+0x29f640",
+        "vm_call_cfunc_with_frame+299 in libruby.so.3.4.7+0x2fc1eb",
+        "vm_sendish.constprop.0+206 in libruby.so.3.4.7+0x302c2e",
+        "vm_exec_core+4189 in libruby.so.3.4.7+0x3103ad",
         "(sweeping)+0 in <gc>:0",
         "(garbage collection)+0 in <gc>:0"
       ]
@@ -28,8 +28,8 @@
     {
       "lwp": 48553,
       "frames": [
-        "libc.so.6+0x108f26",
-        "libruby.so.3.4.7+0x2bbdf4",
+        "epoll_wait+86 in libc.so.6+0x108f26",
+        "timer_thread_func+548 in libruby.so.3.4.7+0x2bbdf4",
         "libc.so.6+0x891f4",
         "libc.so.6+0x1098db"
       ]

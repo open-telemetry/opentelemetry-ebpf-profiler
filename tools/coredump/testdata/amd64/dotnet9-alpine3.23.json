@@ -5,9 +5,9 @@
       "lwp": 7207,
       "frames": [
         "ld-musl-x86_64.so.1+0x68ef4",
-        "ld-musl-x86_64.so.1+0x66867",
-        "ld-musl-x86_64.so.1+0x6b5e8",
-        "libSystem.Native.so+0xe64b",
+        "__syscall_cp_c+79 in ld-musl-x86_64.so.1+0x66867",
+        "write+33 in ld-musl-x86_64.so.1+0x6b5e8",
+        "SystemNative_Write+59 in libSystem.Native.so+0xe64b",
         "Interop/Sys.Write+0 in System.Console.dll:0",
         "System.ConsolePal.Write+0 in System.Console.dll:0",
         "System.ConsolePal.WriteFromConsoleStream+0 in System.Console.dll:0",
@@ -22,25 +22,25 @@
         "libcoreclr.so+0x1e8eb1",
         "libcoreclr.so+0x1e9354",
         "libcoreclr.so+0x21336c",
-        "libcoreclr.so+0x1d60ee",
+        "coreclr_execute_assembly+238 in libcoreclr.so+0x1d60ee",
         "libhostpolicy.so+0x31be2",
-        "libhostpolicy.so+0x3305d",
+        "corehost_main+349 in libhostpolicy.so+0x3305d",
         "libhostfxr.so+0x20753",
         "libhostfxr.so+0x1f824",
-        "libhostfxr.so+0x1964e",
+        "hostfxr_main_startupinfo+270 in libhostfxr.so+0x1964e",
         "helloworld+0x8787",
         "helloworld+0x8ad1",
-        "ld-musl-x86_64.so.1+0x41a2f",
+        "libc_start_main_stage2+42 in ld-musl-x86_64.so.1+0x41a2f",
         "helloworld+0x7165"
       ]
     },
     {
       "lwp": 7216,
       "frames": [
-        "ld-musl-x86_64.so.1+0x56188",
+        "ioctl+50 in ld-musl-x86_64.so.1+0x56188",
         "libSystem.Native.so+0x162b8",
         "libSystem.Native.so+0x1506c",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
@@ -48,9 +48,9 @@
       "lwp": 7214,
       "frames": [
         "ld-musl-x86_64.so.1+0x68ef4",
-        "ld-musl-x86_64.so.1+0x66867",
-        "ld-musl-x86_64.so.1+0x65d23",
-        "ld-musl-x86_64.so.1+0x66c04",
+        "__syscall_cp_c+79 in ld-musl-x86_64.so.1+0x66867",
+        "__timedwait_cp+185 in ld-musl-x86_64.so.1+0x65d23",
+        "pthread_cond_timedwait+202 in ld-musl-x86_64.so.1+0x66c04",
         "libcoreclr.so+0x69c776",
         "libcoreclr.so+0x69c3ad",
         "libcoreclr.so+0x6a1183",
@@ -61,7 +61,7 @@
         "libcoreclr.so+0x2d4cac",
         "libcoreclr.so+0x3451a5",
         "libcoreclr.so+0x6a84ba",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
@@ -69,9 +69,9 @@
       "lwp": 7213,
       "frames": [
         "ld-musl-x86_64.so.1+0x68ef4",
-        "ld-musl-x86_64.so.1+0x66867",
-        "ld-musl-x86_64.so.1+0x65d23",
-        "ld-musl-x86_64.so.1+0x66c04",
+        "__syscall_cp_c+79 in ld-musl-x86_64.so.1+0x66867",
+        "__timedwait_cp+185 in ld-musl-x86_64.so.1+0x65d23",
+        "pthread_cond_timedwait+202 in ld-musl-x86_64.so.1+0x66c04",
         "libcoreclr.so+0x69c7df",
         "libcoreclr.so+0x69c3ad",
         "libcoreclr.so+0x6a1183",
@@ -80,7 +80,7 @@
         "libcoreclr.so+0x595858",
         "libcoreclr.so+0x595546",
         "libcoreclr.so+0x6a84ba",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
@@ -88,13 +88,13 @@
       "lwp": 7212,
       "frames": [
         "ld-musl-x86_64.so.1+0x68ef4",
-        "ld-musl-x86_64.so.1+0x66867",
-        "ld-musl-x86_64.so.1+0x423c6",
+        "__syscall_cp_c+79 in ld-musl-x86_64.so.1+0x66867",
+        "open+94 in ld-musl-x86_64.so.1+0x423c6",
         "libcoreclr.so+0x59d7df",
         "libcoreclr.so+0x5982d7",
         "libcoreclr.so+0x5972a6",
         "libcoreclr.so+0x6a84ba",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
@@ -102,13 +102,13 @@
       "lwp": 7211,
       "frames": [
         "ld-musl-x86_64.so.1+0x68ef4",
-        "ld-musl-x86_64.so.1+0x66867",
-        "ld-musl-x86_64.so.1+0x5e446",
+        "__syscall_cp_c+79 in ld-musl-x86_64.so.1+0x66867",
+        "poll+30 in ld-musl-x86_64.so.1+0x5e446",
         "libcoreclr.so+0x59de4b",
         "libcoreclr.so+0x511dfd",
         "libcoreclr.so+0x517051",
         "libcoreclr.so+0x6a84ba",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
@@ -116,30 +116,30 @@
       "lwp": 7210,
       "frames": [
         "ld-musl-x86_64.so.1+0x68ef4",
-        "ld-musl-x86_64.so.1+0x66867",
-        "ld-musl-x86_64.so.1+0x5e446",
+        "__syscall_cp_c+79 in ld-musl-x86_64.so.1+0x66867",
+        "poll+30 in ld-musl-x86_64.so.1+0x5e446",
         "libcoreclr.so+0x69ef5d",
         "libcoreclr.so+0x69e562",
         "libcoreclr.so+0x6a84ba",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
     {
       "lwp": 7209,
       "frames": [
-        "ld-musl-x86_64.so.1+0x56911",
+        "syscall+88 in ld-musl-x86_64.so.1+0x56911",
         "liblttng-ust.so.1.0.0+0xaf54",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     },
     {
       "lwp": 7208,
       "frames": [
-        "ld-musl-x86_64.so.1+0x56911",
+        "syscall+88 in ld-musl-x86_64.so.1+0x56911",
         "liblttng-ust.so.1.0.0+0xaf54",
-        "ld-musl-x86_64.so.1+0x67572",
+        "start+127 in ld-musl-x86_64.so.1+0x67572",
         "ld-musl-x86_64.so.1+0x68ec0"
       ]
     }

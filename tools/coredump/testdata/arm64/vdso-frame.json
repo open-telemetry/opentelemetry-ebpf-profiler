@@ -5,12 +5,12 @@
       "lwp": 1016,
       "frames": [
         "linux-vdso.1.so+0x50c",
-        "linux-vdso.1.so+0x7df",
-        "libc.so.6+0xbbccb",
-        "cpuhog+0x857",
+        "__kernel_clock_gettime+15 in linux-vdso.1.so+0x7df",
+        "clock_gettime+27 in libc.so.6+0xbbccb",
+        "main+47 in cpuhog+0x857",
         "libc.so.6+0x284c3",
-        "libc.so.6+0x28597",
-        "cpuhog+0x72f"
+        "__libc_start_main+151 in libc.so.6+0x28597",
+        "_start+47 in cpuhog+0x72f"
       ]
     }
   ],

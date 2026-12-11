@@ -4,18 +4,18 @@
     {
       "lwp": 7331,
       "frames": [
-        "libc.so.6+0xcf303",
-        "libc.so.6+0xd3c52",
-        "libc.so.6+0xd3b89",
-        "sig+0x1182",
+        "clock_nanosleep+35 in libc.so.6+0xcf303",
+        "nanosleep+18 in libc.so.6+0xd3c52",
+        "sleep+57 in libc.so.6+0xd3b89",
+        "sig_handler+41 in sig+0x1182",
         "libc.so.6+0x3bf8f",
-        "libc.so.6+0xcf303",
-        "libc.so.6+0xd3c52",
-        "libc.so.6+0xd3b89",
-        "sig+0x11bc",
+        "clock_nanosleep+35 in libc.so.6+0xcf303",
+        "nanosleep+18 in libc.so.6+0xd3c52",
+        "sleep+57 in libc.so.6+0xd3b89",
+        "main+54 in sig+0x11bc",
         "libc.so.6+0x27189",
-        "libc.so.6+0x27244",
-        "sig+0x1090"
+        "__libc_start_main+132 in libc.so.6+0x27244",
+        "_start+32 in sig+0x1090"
       ]
     }
   ],

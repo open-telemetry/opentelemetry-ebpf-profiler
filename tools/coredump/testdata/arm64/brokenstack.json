@@ -4,9 +4,9 @@
     {
       "lwp": 32071,
       "frames": [
-        "brokenstack+0x768",
-        "brokenstack+0x77f",
-        "brokenstack+0x7a7",
+        "a+8 in brokenstack+0x768",
+        "b+11 in brokenstack+0x77f",
+        "c+23 in brokenstack+0x7a7",
         "<unwinding aborted due to error native_small_pc>"
       ]
     }

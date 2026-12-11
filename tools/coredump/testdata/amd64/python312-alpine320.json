@@ -4,7 +4,7 @@
     {
       "lwp": 10,
       "frames": [
-        "libpython3.12.so.1.0+0x19b80d",
+        "_PyLong_Subtract+93 in libpython3.12.so.1.0+0x19b80d",
         "fib+3 in //mnt/trash/qwe.py:4",
         "fib+3 in //mnt/trash/qwe.py:4",
         "fib+3 in //mnt/trash/qwe.py:4",
@@ -41,16 +41,16 @@
         "fib+3 in //mnt/trash/qwe.py:4",
         "<module>+6 in //mnt/trash/qwe.py:7",
         "<interpreter trampoline>+0 in <shim>:1",
-        "libpython3.12.so.1.0+0x91617",
-        "libpython3.12.so.1.0+0x1ecfe2",
-        "libpython3.12.so.1.0+0x2136b6",
-        "libpython3.12.so.1.0+0x20c91b",
-        "libpython3.12.so.1.0+0x226f72",
-        "libpython3.12.so.1.0+0x2264f1",
-        "libpython3.12.so.1.0+0x2260d3",
-        "libpython3.12.so.1.0+0x21f742",
-        "libpython3.12.so.1.0+0x1d6ed6",
-        "ld-musl-x86_64.so.1+0x1c709",
+        "_PyEval_EvalFrameDefault.cold+35709 in libpython3.12.so.1.0+0x91617",
+        "PyEval_EvalCode+178 in libpython3.12.so.1.0+0x1ecfe2",
+        "run_eval_code_obj+86 in libpython3.12.so.1.0+0x2136b6",
+        "run_mod+139 in libpython3.12.so.1.0+0x20c91b",
+        "pyrun_file+130 in libpython3.12.so.1.0+0x226f72",
+        "_PyRun_SimpleFileObject+465 in libpython3.12.so.1.0+0x2264f1",
+        "_PyRun_AnyFileObject+67 in libpython3.12.so.1.0+0x2260d3",
+        "Py_RunMain+786 in libpython3.12.so.1.0+0x21f742",
+        "Py_BytesMain+54 in libpython3.12.so.1.0+0x1d6ed6",
+        "libc_start_main_stage2+42 in ld-musl-x86_64.so.1+0x1c709",
         "python3.12+0x1045"
       ]
     }

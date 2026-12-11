@@ -713,6 +713,12 @@ const (
 	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU
 	IDNestedEventDrop = 317
 
+	// Number of successfully symbolized native frames
+	IDNativeSymbolizationSuccess = 318
+
+	// Number of native frames that failed symbolization
+	IDNativeSymbolizationFailure = 319
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 318
+	IDMax = 320
 )
