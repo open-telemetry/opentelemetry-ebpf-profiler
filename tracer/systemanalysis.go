@@ -186,18 +186,18 @@ func (p *systemAnalysisProbes) execute(work uint32, address libpf.SymbolValue, s
 	err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
 	if err == nil && data.Tid != 0 {
 		start = time.Now()
+		deadline := start.Add(systemAnalysisPollTimeout)
 		ticker := time.NewTicker(5 * time.Millisecond)
 		defer ticker.Stop()
-		for {
-			pollStart := time.Now()
-			for {
-				err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
-				if err != nil || data.Tid == 0 || time.Since(pollStart) >= systemAnalysisPollTimeout {
-					break
-				}
-				<-ticker.C
+		for range ticker.C {
+			err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
+			if err != nil || data.Tid == 0 {
+				break
 			}
-			if err != nil || data.Tid == 0 || reattaches == systemAnalysisMaxReattaches {
+			if time.Now().Before(deadline) {
+				continue
+			}
+			if reattaches == systemAnalysisMaxReattaches {
 				break
 			}
 			// Under multi-threaded QEMU TCG, a fresh attach occasionally
@@ -210,6 +210,7 @@ func (p *systemAnalysisProbes) execute(work uint32, address libpf.SymbolValue, s
 			if err = p.reattach(progName); err != nil {
 				return nil, 0, fmt.Errorf("reattach %s: %w", progName, err)
 			}
+			deadline = time.Now().Add(systemAnalysisPollTimeout)
 		}
 		if err == nil && data.Tid == 0 {
 			if reattaches > 0 {
