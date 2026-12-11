@@ -41,7 +41,7 @@ require (
 	go.opentelemetry.io/proto/slim/otlp/profiles/v1development v0.5.0
 	go.uber.org/zap/exp v0.3.0
 	golang.org/x/arch v0.34.0
-	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf
+	golang.org/x/exp v0.0.0-20261210151726-b1bff2ab1152
 	golang.org/x/mod v0.44.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
