@@ -368,7 +368,7 @@ static EBPF_INLINE int walk_perl_stack(PerCPURecord *record, const PerlProcInfo 
 SEC("multi/unwind_perl")
 static EBPF_INLINE int unwind_perl(struct pt_regs *ctx)
 {
-  PerCPURecord *record __free(record) = record_get();
+  PerCPURecord *record __free(record) = record_get(ctx);
   if (!record) {
     return -1;
   }

@@ -209,7 +209,7 @@ leave_php:
 SEC("multi/unwind_php")
 static EBPF_INLINE int unwind_php(struct pt_regs *ctx)
 {
-  PerCPURecord *record __free(record) = record_get();
+  PerCPURecord *record __free(record) = record_get(ctx);
   if (!record)
     return -1;
 
