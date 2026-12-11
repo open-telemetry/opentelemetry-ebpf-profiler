@@ -14,6 +14,7 @@ import (
 #include "./ebpf/usdt_defs.h"
 #include "./ebpf/frametypes.h"
 #include "./ebpf/v8_tracer.h"
+#include "./ebpf/nodejs_thread_context_defs.h"
 #include "./ebpf/luajit.h"
 */
 import "C"
@@ -171,10 +172,17 @@ const (
 	Sizeof_TraceHeader   = C.sizeof_Trace
 	Sizeof_TraceWithData = C.sizeof_Trace + C.sizeof_TraceData
 	Sizeof_GolangLabel   = C.sizeof_GolangLabel
+	Sizeof_NodeThreadCtx = C.sizeof_NodeThreadCtx
 
 	sizeof_PHPProcInfo           = C.sizeof_PHPProcInfo
 	sizeof_RubyProcInfo          = C.sizeof_RubyProcInfo
 	sizeof_ThreadContextProcInfo = C.sizeof_ThreadContextProcInfo
+)
+
+const (
+	// ThreadContextProcInfo schema values from the C header file
+	ThreadCtxSchemaTLSDesc uint8 = C.THREAD_CTX_SCHEMA_TLSDESC
+	ThreadCtxSchemaNodeJS  uint8 = C.THREAD_CTX_SCHEMA_NODEJS
 )
 
 const (
@@ -239,6 +247,17 @@ const (
 	V8DataDeltaMask     = C.V8_DATA_DELTA_MASK
 	V8DataCodeKindShift = C.V8_DATA_CODE_KIND_SHIFT
 	V8DataCodeKindMask  = C.V8_DATA_CODE_KIND_MASK
+
+	NodeTCTaggedSize       = C.NODE_TC_TAGGED_SIZE
+	NodeTCJSMapTableOffset = C.NODE_TC_JSMAP_TABLE_OFFSET
+	NodeTCFixedArrayHeader = C.NODE_TC_FIXED_ARRAY_HEADER
+	NodeTCHashCounts       = C.NODE_TC_HASH_COUNTS
+	NodeTCHashEntrySize    = C.NODE_TC_HASH_ENTRY_SIZE
+	NodeTCHashLoadFactor   = C.NODE_TC_HASH_LOAD_FACTOR
+	NodeTCMaxChain         = C.NODE_TC_MAX_CHAIN
+	NodeTCTestNone         = C.NODE_TC_TEST_NONE
+	NodeTCTestExpected     = C.NODE_TC_TEST_EXPECTED
+	NodeTCTestOther        = C.NODE_TC_TEST_OTHER
 
 	RubyFrameTypeNone     = C.RUBY_FRAME_TYPE_NONE
 	RubyFrameTypeCmeIseq  = C.RUBY_FRAME_TYPE_CME_ISEQ
@@ -360,4 +379,6 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_UnwindThreadContextReadSuccesses:           metrics.IDUnwindThreadContextReadSuccesses,
 	C.metricID_UnwindThreadContextAttrsTruncated:          metrics.IDUnwindThreadContextAttrsTruncated,
 	C.metricID_NestedEventDrop:                            metrics.IDNestedEventDrop,
+	C.metricID_UnwindThreadContextNodeErrRead:             metrics.IDUnwindThreadContextNodeErrRead,
+	C.metricID_UnwindThreadContextNodeErrInvalid:          metrics.IDUnwindThreadContextNodeErrInvalid,
 }

@@ -713,6 +713,18 @@ const (
 	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU
 	IDNestedEventDrop = 317
 
+	// Number of failures to read V8 heap objects on the Node.js thread context walk
+	IDUnwindThreadContextNodeErrRead = 318
+
+	// Number of Node.js thread context walks stopped at an inconsistent V8 object. A low rate is expected from races with V8 updating or moving the objects. A sustained rate indicates a V8 layout mismatch
+	IDUnwindThreadContextNodeErrInvalid = 319
+
+	// Number of ELF files rejected for defining more than one thread context export
+	IDThreadContextExportAmbiguous = 320
+
+	// Number of thread context attaches replacing the export of another ELF file in the same process, whether or not of the same name
+	IDThreadContextExportConflict = 321
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 318
+	IDMax = 322
 )
