@@ -8,6 +8,7 @@ import (
 
 	"github.com/elastic/go-freelru"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
@@ -18,6 +19,9 @@ import (
 )
 
 type perlData struct {
+	// fileID keys the interpreter_offsets entry owned by this data.
+	fileID host.FileID
+
 	// vmStructs reflects the Perl internal class names and the offsets of named field
 	// The struct names are based on the Perl C "struct name", the alternate typedef seen
 	// mostly in code is in parenthesis.
@@ -151,7 +155,10 @@ func (d *perlData) Attach(_ interpreter.EbpfHandler, _ libpf.PID, bias libpf.Add
 	}, nil
 }
 
-func (d *perlData) Unload(_ interpreter.EbpfHandler) {
+func (d *perlData) Unload(ebpf interpreter.EbpfHandler) {
+	if err := ebpf.DeleteInterpreterOffsets(d.fileID); err != nil {
+		log.Warnf("Failed to unload Perl interpreter offsets: %v", err)
+	}
 }
 
 func newData(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
@@ -216,6 +223,7 @@ func newData(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo,
 	}
 
 	d := &perlData{
+		fileID:     info.FileID(),
 		version:    version,
 		stateAddr:  stateAddr,
 		stateInTSD: stateInTSD,

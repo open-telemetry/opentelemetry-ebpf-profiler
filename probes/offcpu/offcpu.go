@@ -17,6 +17,7 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/kallsyms"
+	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/tracer"
 )
@@ -64,7 +65,7 @@ type probe struct {
 }
 
 func (p *probe) Load(_ context.Context, reg tracer.ProbeRegistrar, probeCtx *tracer.ProbeContext) error {
-	originID, err := reg.Register(&tracer.OriginEntry{
+	originID, err := reg.Register(&pm.OriginEntry{
 		Meta: &samples.TypeMetadata{
 			SampleTypes:  []samples.SampleType{{Type: "off_cpu", Unit: "nanoseconds"}},
 			ReportValues: true,
@@ -161,7 +162,7 @@ func (p *probe) attachPrograms(ebpfProgs map[string]*cebpf.Program, probeCtx *tr
 
 	tpLink, err := link.Tracepoint("sched", "sched_switch", tpProg, nil)
 	if err != nil {
-		return fmt.Errorf("attaching sched_switch tracepoint: %w", err)
+		return errors.Join(fmt.Errorf("attaching sched_switch tracepoint: %w", err), p.Unload())
 	}
 	p.links = append(p.links, tpLink)
 

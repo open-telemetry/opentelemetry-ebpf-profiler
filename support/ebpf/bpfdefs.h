@@ -13,6 +13,9 @@ extern u32 with_debug_output;
 #define __type(name, val)  typeof(val) *name
 #define __array(name, val) typeof(val) *name[]
 
+// Kernel style cleanup attribute definition
+#define __free(name) __attribute__((cleanup(__free_##name)))
+
 #if defined(TESTING_COREDUMP)
 
   // BPF_RODATA_VAR declares a global variable in the .rodata section,
@@ -33,7 +36,7 @@ extern u32 with_debug_output;
   #define DEBUG_PRINT(fmt, ...) bpf_log(fmt, ##__VA_ARGS__)
 
 // BPF helpers. Mostly stubs to dispatch the call to Go code with the context ID.
-int bpf_tail_call(void *ctx, void *map, int index);
+int call_unwind_program(void *ctx, int index);
 u64 bpf_ktime_get_ns(void);
 u64 bpf_ktime_get_boot_ns(void);
 int bpf_get_current_comm(void *, int);
@@ -163,18 +166,8 @@ static long (*bpf_probe_read_user)(void *dst, u32 size, const void *unsafe_ptr) 
   BPF_FUNC_probe_read_user;
 static long (*bpf_probe_read_kernel)(void *dst, u32 size, const void *unsafe_ptr) = (void *)
   BPF_FUNC_probe_read_kernel;
-static long (*bpf_send_signal_thread)(u32 sig) = (void *)BPF_FUNC_send_signal_thread;
-
-static inline int bpf_tail_call(void *ctx, void *map, int index)
-{
-  void (*__bpf_tail_call)(void *ctx, void *map, int index) = (void *)BPF_FUNC_tail_call;
-  __bpf_tail_call(ctx, map, index);
-  // Contrary to man bpf-helpers(7), the 'bpf_tail_call' does not return a value.
-  // For coredump test suite to work without setjmp etc, the call sites need to pass down
-  // the return value to the caller. The only reason that execution continues here
-  // is failure, so return an error unconditionally.
-  return -1;
-}
+static long (*bpf_send_signal_thread)(u32 sig)                = (void *)BPF_FUNC_send_signal_thread;
+static void (*bpf_tail_call)(void *ctx, void *map, int index) = (void *)BPF_FUNC_tail_call;
 
   #define bpf_probe_read_user_with_test_fault bpf_probe_read_user
 

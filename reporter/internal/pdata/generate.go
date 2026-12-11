@@ -89,7 +89,7 @@ func (p *Pdata) Generate(tree samples.TraceEventsTree,
 
 		rp := profiles.ResourceProfiles().AppendEmpty()
 		setResourceAttributes(rp.Resource().Attributes(), resource, toEvents.EnvVars,
-			toEvents.ResourceAttrs)
+			toEvents.ResourceAttrs, agentName, agentVersion)
 		rp.SetSchemaUrl(semconv.SchemaURL)
 
 		sp := rp.ScopeProfiles().AppendEmpty()
@@ -368,13 +368,17 @@ func setSampleValues(sample pprofile.Sample, values []int64, index, width int) {
 }
 
 func setResourceAttributes(dst pcommon.Map, resourceKey samples.ResourceKey,
-	envVars map[libpf.String]libpf.String, resourceAttrs attribute.Set) {
-	// container.id, process.pid, process.executable.{path,name}
-	dst.EnsureCapacity(resourceAttrs.Len() + len(envVars) + 4)
+	envVars map[libpf.String]libpf.String, resourceAttrs attribute.Set,
+	agentName, agentVersion string) {
+	// container.id, process.pid, process.executable.{path,name},
+	// telemetry.distro.{name,version}
+	dst.EnsureCapacity(resourceAttrs.Len() + len(envVars) + 6)
 	for iter := resourceAttrs.Iter(); iter.Next(); {
 		kv := iter.Attribute()
 		setAttributeValue(dst.PutEmpty(string(kv.Key)), kv.Value)
 	}
+	dst.PutStr(string(semconv.TelemetryDistroNameKey), agentName)
+	dst.PutStr(string(semconv.TelemetryDistroVersionKey), agentVersion)
 	if resourceKey.ContainerID != libpf.NullString {
 		dst.PutStr(string(semconv.ContainerIDKey), resourceKey.ContainerID.String())
 	}

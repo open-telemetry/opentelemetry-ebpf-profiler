@@ -128,7 +128,7 @@ struct interpreter_offsets_t {
   __uint(type, BPF_MAP_TYPE_HASH);
   __type(key, u64);
   __type(value, OffsetRange);
-  __uint(max_entries, 32);
+  __uint(max_entries, 256);
 } interpreter_offsets SEC(".maps");
 
 // Maps fileID to the location of the stack delta data of the executable in the
@@ -146,7 +146,7 @@ struct exe_id_to_stackdelta_meta_t {
 SEC("multi/unwind_native")
 static EBPF_INLINE int unwind_native(struct pt_regs *ctx)
 {
-  PerCPURecord *record = get_per_cpu_record();
+  PerCPURecord *record __free(record) = record_get();
   if (!record)
     return -1;
 
@@ -196,7 +196,7 @@ static EBPF_INLINE int unwind_native(struct pt_regs *ctx)
   // Tail call needed for recursion, switching to interpreter unwinder, or reporting
   // trace due to end-of-trace or error. The unwinder program index is set accordingly.
   record->state.unwind_error = error;
-  return tail_call(ctx, record, unwinder);
+  return record_tail_call(record, ctx, unwinder);
 }
 
 SEC("perf_event/native_tracer_entry")
