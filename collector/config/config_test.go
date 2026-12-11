@@ -64,11 +64,11 @@ func TestValidate(t *testing.T) {
 			wantErr: "invalid monitor interval: -1s",
 		},
 		{
-			name: "zero sampling frequency",
+			name: "negative sampling frequency",
 			configure: func(cfg *Config) {
-				cfg.SamplesPerSecond = 0
+				cfg.SamplesPerSecond = -1
 			},
-			wantErr: "invalid sampling frequency: 0",
+			wantErr: "invalid sampling frequency: -1",
 		},
 		{
 			name: "zero frame cache size",
