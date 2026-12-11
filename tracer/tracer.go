@@ -245,6 +245,9 @@ type Config struct {
 	SamplesPerSecond int
 	// MapScaleFactor is the scaling factor for eBPF map sizes.
 	MapScaleFactor int
+	// StackDeltaInnerBytesQuota caps the memory of the stack delta BPF maps in bytes.
+	// Executables beyond the cap are deferred until quota is freed. Zero disables the cap.
+	StackDeltaInnerBytesQuota uint64
 	// FrameCacheSize is the maximum size of the user-mode frame cache.
 	FrameCacheSize uint32
 	// FilterErrorFrames indicates whether error frames should be filtered.
@@ -352,19 +355,20 @@ func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
 	lifecycleCtx, lifecycleCancel := context.WithCancel(ctx)
 	// Tracer.Close stops the trace producers before processManager.Close().
 	processManager, err := pm.New(pm.Config{
-		InterpretersConfig:    cfg.InterpretersConfig,
-		MonitorInterval:       cfg.Intervals.MonitorInterval(),
-		ExecutableUnloadDelay: cfg.Intervals.ExecutableUnloadDelay(),
-		EbpfHandler:           ebpfHandler,
-		TraceReporter:         cfg.TraceReporter,
-		ExecutableReporter:    cfg.ExecutableReporter,
-		StackDeltaProvider:    elfunwindinfo.NewStackDeltaProvider(),
-		KernelSymbolizer:      kernelSymbolizer,
-		FrameCacheSize:        cfg.FrameCacheSize,
-		FilterErrorFrames:     cfg.FilterErrorFrames,
-		IncludeEnvVars:        cfg.IncludeEnvVars,
-		ProcessMetaEnrichers:  cfg.ProcessMetaEnrichers,
-		Origins:               origins,
+		InterpretersConfig:        cfg.InterpretersConfig,
+		MonitorInterval:           cfg.Intervals.MonitorInterval(),
+		ExecutableUnloadDelay:     cfg.Intervals.ExecutableUnloadDelay(),
+		EbpfHandler:               ebpfHandler,
+		TraceReporter:             cfg.TraceReporter,
+		ExecutableReporter:        cfg.ExecutableReporter,
+		StackDeltaProvider:        elfunwindinfo.NewStackDeltaProvider(),
+		KernelSymbolizer:          kernelSymbolizer,
+		FrameCacheSize:            cfg.FrameCacheSize,
+		FilterErrorFrames:         cfg.FilterErrorFrames,
+		IncludeEnvVars:            cfg.IncludeEnvVars,
+		ProcessMetaEnrichers:      cfg.ProcessMetaEnrichers,
+		Origins:                   origins,
+		StackDeltaInnerBytesQuota: cfg.StackDeltaInnerBytesQuota,
 	})
 	if err != nil {
 		lifecycleCancel()

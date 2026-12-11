@@ -76,6 +76,8 @@ type Config struct {
 	// Origins assigns origin IDs and their metadata and hooks; nil creates
 	// an empty registry.
 	Origins *OriginRegistry
+	// StackDeltaInnerBytesQuota caps the memory of the stack delta BPF maps. Zero disables it.
+	StackDeltaInnerBytesQuota uint64
 }
 
 // New creates a new ProcessManager which is responsible for keeping track of loading
@@ -107,7 +109,8 @@ func New(cfg Config) (*ProcessManager, error) {
 		return nil, fmt.Errorf("unable to create frameCache: %v", err)
 	}
 
-	em, err := eim.NewExecutableInfoManager(cfg.StackDeltaProvider, cfg.EbpfHandler, cfg.InterpretersConfig)
+	em, err := eim.NewExecutableInfoManager(cfg.StackDeltaProvider, cfg.EbpfHandler,
+		cfg.InterpretersConfig, cfg.StackDeltaInnerBytesQuota)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create ExecutableInfoManager: %v", err)
 	}
@@ -163,7 +166,7 @@ func New(cfg Config) (*ProcessManager, error) {
 		}
 	})
 
-	collectInterpreterMetrics(lifecycleCtx, pm, cfg.MonitorInterval)
+	collectInterpreterMetrics(lifecycleCtx, pm, cfg.MonitorInterval, cfg.StackDeltaInnerBytesQuota != 0)
 
 	// HandleTrace is a drop point: submitted traces are processed on a
 	// dedicated worker goroutine.
@@ -199,12 +202,21 @@ func updateMetricSummary(ii interpreter.Instance, summary metrics.Summary) error
 // collectInterpreterMetrics starts a goroutine that periodically fetches and reports
 // interpreter metrics. The goroutine is tracked on the manager's WaitGroup.
 func collectInterpreterMetrics(ctx context.Context, pm *ProcessManager,
-	monitorInterval time.Duration,
+	monitorInterval time.Duration, quotaEnabled bool,
 ) {
+	// The stack delta quota snapshot is refreshed only when the quota is enabled,
+	// regardless of whether metrics are enabled.
 	if !metrics.Enabled() {
+		if quotaEnabled {
+			periodiccaller.StartTracked(ctx, &pm.workersWG, monitorInterval, pm.eim.UpdateStackDeltaInnerBytesSnapshot)
+		}
 		return
 	}
 	periodiccaller.StartTracked(ctx, &pm.workersWG, monitorInterval, func() {
+		if quotaEnabled {
+			pm.eim.UpdateStackDeltaInnerBytesSnapshot()
+		}
+
 		pm.mu.RLock()
 		defer pm.mu.RUnlock()
 
