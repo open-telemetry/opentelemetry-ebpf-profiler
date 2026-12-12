@@ -746,6 +746,15 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	elapsed := time.Since(start)
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
+	if err != nil && !errors.Is(err, process.ErrCallbackStopped) {
+		// newFrameMapping took a reference on the executable of each new mapping,
+		// but the branches below discard this read, so nothing would ever drop
+		// those references and the executables would stay in the eBPF maps.
+		for _, m := range mpAdd {
+			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+		}
+	}
+
 	if err != nil {
 		switch {
 		case errors.Is(err, process.ErrCallbackStopped):
