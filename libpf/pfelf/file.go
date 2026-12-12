@@ -901,6 +901,8 @@ const (
 	RelDTPMOD64
 	// RelTPOFF64 matches TP-relative relocations (R_AARCH64_TLS_TPREL64, R_X86_64_TPOFF64).
 	RelTPOFF64
+	// RelRelative matches base-relative relocations (R_AARCH64_RELATIVE, R_X86_64_RELATIVE).
+	RelRelative
 )
 
 // classifyRelocAarch64 returns the RelocType for an AARCH64 relocation.
@@ -912,6 +914,8 @@ func classifyRelocAarch64(rela ElfReloc) RelocType {
 		return RelDTPMOD64
 	case elf.R_AARCH64_TLS_TPREL64:
 		return RelTPOFF64
+	case elf.R_AARCH64_RELATIVE:
+		return RelRelative
 	default:
 		return 0
 	}
@@ -926,6 +930,8 @@ func classifyRelocX86_64(rela ElfReloc) RelocType {
 		return RelDTPMOD64
 	case elf.R_X86_64_TPOFF64:
 		return RelTPOFF64
+	case elf.R_X86_64_RELATIVE:
+		return RelRelative
 	default:
 		return 0
 	}
@@ -938,6 +944,19 @@ func (f *File) VisitTLSRelocations(visitor func(ElfReloc, string) bool) error {
 	return f.VisitRelocations(func(r ElfReloc, name string, _ RelocType) bool {
 		return visitor(r, name)
 	}, RelTLSDESC)
+}
+
+// RelativeRelocations returns the link-time values that the dynamic loader
+// stores through RELATIVE relocations, keyed by address. Linkers such as lld
+// can leave these slots zero in the file, so a pointer read from the file is
+// only valid after this map is applied.
+func (f *File) RelativeRelocations() (map[libpf.Address]libpf.Address, error) {
+	values := make(map[libpf.Address]libpf.Address)
+	err := f.VisitRelocations(func(r ElfReloc, _ string, _ RelocType) bool {
+		values[libpf.Address(r.Off)] = libpf.Address(r.Addend)
+		return true
+	}, RelRelative)
+	return values, err
 }
 
 // VisitRelocations visits all relocations whose type matches the relTypes
