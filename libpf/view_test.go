@@ -194,6 +194,34 @@ func TestStringFromViewAssemblyCap(t *testing.T) {
 	}
 }
 
+func TestStringFromViewLargeViews(t *testing.T) {
+	// The reader may serve views larger than the small assembly buffer:
+	// the string must be assembled without dropping any of the view data.
+	var sb strings.Builder
+	for i := 0; sb.Len() < 12000; i++ {
+		fmt.Fprintf(&sb, "%d,", i)
+	}
+	want := sb.String()
+	data := append([]byte(want), 0)
+	for _, region := range []uint{4097, 5000, 8192, 11999} {
+		v := &fakeViewReader{data: data, region: region}
+		s, err := libpf.StringFromView(v, 0, int64(len(data)))
+		require.NoError(t, err, "region %d", region)
+		require.Equal(t, want, s, "region %d", region)
+
+		is, err := libpf.InternFromView(v, 0, int64(len(data)))
+		require.NoError(t, err, "region %d", region)
+		require.Equal(t, want, is.String(), "region %d", region)
+	}
+
+	// A first view exceeding the maximum string length is reported as a
+	// missing string.
+	data = append([]byte(strings.Repeat("x", 80000)), 0)
+	v := &fakeViewReader{data: data, region: 70000}
+	_, err := libpf.StringFromView(v, 0, int64(len(data)))
+	require.ErrorIs(t, err, libpf.ErrNoString)
+}
+
 func TestStringFromViewErrorPropagation(t *testing.T) {
 	// A read failure is not masked as ErrNoString: it is returned wrapped,
 	// both on the first request and in the multi-view assembly path.

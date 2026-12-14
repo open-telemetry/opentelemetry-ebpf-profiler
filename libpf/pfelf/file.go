@@ -708,34 +708,6 @@ func (f *File) ProgByVirtualAddress(addr uint64) *Prog {
 	return nil
 }
 
-// VirtualMemory returns a slice for the request data at a virtual address.
-// The slice may point to mmapped data or be a newly allocated slice.
-// The maxSize is the limit for allocating the memory from heap.
-func (f *File) VirtualMemory(addr int64, sz, maxSize int) ([]byte, error) {
-	if sz == 0 {
-		return nil, nil
-	}
-	if ph := f.ProgByVirtualAddress(uint64(addr)); ph != nil {
-		offset := addr - int64(ph.Vaddr)
-		if offset+int64(sz) <= int64(ph.Filesz) {
-			// The view is stable, so it stays valid even if it outlives
-			// further reads on the File, mirroring the mmap semantics.
-			if s, ok := ph.elfReader.(libpf.StableViewer); ok {
-				if view := s.StableViewAt(int64(ph.Off)+offset, sz); view != nil {
-					return view, nil
-				}
-			}
-		}
-		if sz > maxSize {
-			return nil, fmt.Errorf("virtual memory area too large (%d) to copy", sz)
-		}
-		buf := make([]byte, sz)
-		n, err := ph.ReadAt(buf, offset)
-		return buf[:n], err
-	}
-	return nil, fmt.Errorf("no matching segment for 0x%x", uint64(addr))
-}
-
 // SymbolData reads and returns the data associated with given dynamic symbol.
 // The maximum data read is capped to maxSize.
 func (f *File) SymbolData(name libpf.SymbolName, maxSize uint) (*libpf.Symbol, []byte, error) {
@@ -1238,14 +1210,17 @@ func (f *File) readAndMatchSymbol(n uint32, name libpf.SymbolName) (libpf.Symbol
 		f.symbolsAddr+int64(n)*symSz); err != nil {
 		return libpf.Symbol{}, false
 	}
-	slen := len(name)
-	sname, err := f.VirtualMemory(f.stringsAddr+int64(sym.Name), slen+1, maxBytesSmallSection)
-	if err != nil {
+	// Verify that name matches. The read is bounded to the expected name
+	// and its terminator: a longer string is reported as missing.
+	nameAddr := uint64(f.stringsAddr) + uint64(sym.Name)
+	ph := f.ProgByVirtualAddress(nameAddr)
+	if ph == nil || nameAddr-ph.Vaddr >= ph.Filesz {
 		return libpf.Symbol{}, false
 	}
-
-	// Verify that name matches
-	if sname[slen] != 0 || pfunsafe.ToString(sname[:slen]) != string(name) {
+	nameOff := int64(ph.Off + nameAddr - ph.Vaddr)
+	endOff := min(int64(ph.Off+ph.Filesz), nameOff+int64(len(name))+1)
+	sname, err := libpf.UnsafeStringFromView(ph.elfReader, nameOff, endOff)
+	if err != nil || sname != string(name) {
 		return libpf.Symbol{}, false
 	}
 

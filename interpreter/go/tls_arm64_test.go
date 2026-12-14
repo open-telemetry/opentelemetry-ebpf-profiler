@@ -60,7 +60,8 @@ func TestExtractRuntimeIsCgo(t *testing.T) {
 			require.NotZero(t, syms[0].Address)
 
 			pc := int64(syms[0].Address)
-			b, err := f.VirtualMemory(pc, 32, 32)
+			b := make([]byte, 32)
+			_, err = f.ReadAt(b, pc)
 			require.NoError(t, err)
 
 			runtimeCgo, consumed, err := extractRuntimeIsCgo(f, b, pc)

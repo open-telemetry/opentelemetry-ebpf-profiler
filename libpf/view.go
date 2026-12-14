@@ -21,8 +21,8 @@ var ErrNotContiguous = errors.New("requested range is not contiguous within a si
 // ErrNoString is returned by the string view helpers if a NUL-terminated
 // string is not found within the given bounds, or offs is invalid. An
 // empty string is a valid result: only the error reports absence.
-// Multi-view strings are capped to the 4 KiB assembly buffer: longer
-// strings are reported as missing. Other read errors are returned wrapped.
+// Strings are capped to the 64 KiB assembly buffer: longer strings are
+// reported as missing. Other read errors are returned wrapped.
 var ErrNoString = errors.New("NUL-terminated string not found")
 
 // PinHandle identifies an outstanding pinned view created by PinAt. The
@@ -109,7 +109,16 @@ func stringFromView(v ViewAtReader, offs, endOff int64) ([]byte, bool, error) {
 	// buffer; it is exchanged for the large one to assemble the rare long
 	// ones (e.g. Go function names of generic instantiations), which also
 	// bounds the string length.
-	buf := GetBuffer(size4k)
+	// The first view may already exceed the small buffer when the reader
+	// serves large contiguous views.
+	bufSize := size4k
+	if len(chunk) > size4k {
+		if len(chunk) > size64k {
+			return nil, false, ErrNoString
+		}
+		bufSize = size64k
+	}
+	buf := GetBuffer(bufSize)
 	used := copy(buf, chunk)
 	offs += int64(len(chunk))
 	for offs < endOff {

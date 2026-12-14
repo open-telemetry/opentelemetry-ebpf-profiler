@@ -23,6 +23,7 @@ import (
 
 	lru "github.com/elastic/go-freelru"
 
+	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/hash"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
@@ -362,6 +363,9 @@ func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, err error) {
 	p := ef.ProgByVirtualAddress(uint64(start))
 	if p == nil {
 		return 0, 0, errors.New(".gopclntab virtual address is unmappable")
+	}
+	if uint64(end)-p.Vaddr > p.Filesz {
+		return 0, 0, fmt.Errorf(".gopclntab end %v is outside its segment", end)
 	}
 	return int64(p.Off) + int64(start) - int64(p.Vaddr), int64(end - start), nil
 }
@@ -847,9 +851,10 @@ func (g *Gopclntab) Symbolize(pc uint64) (sourceFile libpf.String, line uint, fu
 		if g.readerAt == nil || g.initFailed {
 			return libpf.NullString, 0, libpf.NullString
 		}
-		if g.initSymbolization() != nil {
+		if err := g.initSymbolization(); err != nil {
 			// Initialization failed (e.g. corrupt function lookup map): do
 			// not retry it for every symbolization call.
+			log.Debugf("Failed to initialize .gopclntab symbolization: %v", err)
 			g.initFailed = true
 			return libpf.NullString, 0, libpf.NullString
 		}
