@@ -13,34 +13,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/nativeunwind"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/process"
-	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/times"
 )
-
-// loadCountingEbpfHandler counts the executables whose stack deltas are in the eBPF maps.
-type loadCountingEbpfHandler struct {
-	testEbpfHandler
-	loaded int
-}
-
-func (h *loadCountingEbpfHandler) UpdateExeIDToStackDeltas(
-	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc, uint64,
-) (uint16, error) {
-	h.loaded++
-	return 1, nil
-}
-
-func (h *loadCountingEbpfHandler) DeleteExeIDToStackDeltas(host.FileID, uint16) error {
-	h.loaded--
-	return nil
-}
 
 // oneBlockDeltaProvider returns the same stack deltas for every file.
 type oneBlockDeltaProvider struct{}
@@ -95,7 +75,7 @@ func TestSynchronizeProcessReleasesExecutablesOfAFailedMappingsRead(t *testing.T
 		"main thread exited, other thread unreadable": process.ErrNoMappings,
 	} {
 		t.Run(name, func(t *testing.T) {
-			ebpf := &loadCountingEbpfHandler{}
+			ebpf := &testEbpfHandler{}
 			pm, err := New(Config{
 				InterpretersConfig:    interpreterconfig.NoInterpreters(),
 				MonitorInterval:       time.Hour,
@@ -122,12 +102,12 @@ func TestSynchronizeProcessReleasesExecutablesOfAFailedMappingsRead(t *testing.T
 				elfPath: elfPath,
 				iterErr: iterErr,
 			})
-			require.Equal(t, 1, ebpf.loaded, "the mapping's stack deltas were not loaded")
+			require.Equal(t, 1, ebpf.loadedStackDeltas, "the mapping's stack deltas were not loaded")
 
 			pm.processPIDExit(123)
 			pm.processedUntil(times.GetKTime())
 			require.NoError(t, pm.eim.CleanupUnused(0))
-			require.Zero(t, ebpf.loaded,
+			require.Zero(t, ebpf.loadedStackDeltas,
 				"stack deltas of a mapping from a failed read stay in the eBPF maps")
 		})
 	}
