@@ -746,13 +746,20 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	elapsed := time.Since(start)
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
+	if errors.Is(err, process.ErrCallbackStopped) {
+		// Defensive: the current callback does not stop early, but the
+		// IterateMappings contract allows it. Treat as non-fatal and
+		// continue with whatever mappings were collected so far.
+		err = nil
+	}
+
 	if err != nil {
+		// newFrameMapping took a reference on the executable of each new mapping.
+		// The branches below discard this read, so nothing else would drop them.
+		for _, m := range mpAdd {
+			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+		}
 		switch {
-		case errors.Is(err, process.ErrCallbackStopped):
-			// Defensive: the current callback does not stop early, but the
-			// IterateMappings contract allows it. Treat as non-fatal and
-			// continue with whatever mappings were collected so far.
-			err = nil
 		case os.IsPermission(err):
 			// Ignore the synchronization completely in case of permission
 			// error. This implies the process is still alive, but we cannot
