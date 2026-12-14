@@ -64,22 +64,6 @@ type ViewAtReader interface {
 	Unpin(h PinHandle)
 }
 
-// StableViewer is an optional interface that ViewAtReader implementations
-// backed by naturally stable storage (for example memory mappings or
-// in-memory data) may implement.
-//
-// Implementations serving views from evictable caches (for example page
-// caches) must not implement it, as callers rely on StableViewAt views
-// without any release obligation.
-type StableViewer interface {
-	// StableViewAt returns a zero-copy view of length bytes starting at
-	// offs, valid until the reader is closed. It performs no I/O, and
-	// carries no release obligation. It returns nil if the range is out
-	// of bounds or the storage cannot be borrowed; callers must fall
-	// back to copying in that case. A non-positive length is invalid.
-	StableViewAt(offs int64, length int) []byte
-}
-
 // stringFromView reads a NUL-terminated string at offs from v. The returned
 // bool reports ownership of the returned memory: false for a transient view
 // backing, true for a pooled buffer that the caller must copy and release
