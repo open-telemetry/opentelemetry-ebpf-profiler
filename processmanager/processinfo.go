@@ -647,6 +647,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 			}
 		}
 	}
+	previousAnonymousMappingsWanted := collectAnonymousMappings
 	pm.mu.Unlock()
 
 	// Create a lookup map for the old mappings
@@ -752,6 +753,15 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		err = nil
 	}
 
+	// The error paths below keep the interpreters attached in the callback.
+	if collectAnonymousMappings != previousAnonymousMappingsWanted {
+		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
+			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
+		} else {
+			previousAnonymousMappingsWanted = collectAnonymousMappings
+		}
+	}
+
 	if err != nil {
 		// newFrameMapping took a reference on the executable of each new mapping.
 		// The branches below discard this read, so nothing else would drop them.
@@ -803,13 +813,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	pm.mu.Lock()
 	pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, numChanges)
 	collectAnonymousMappings = pm.processRemovedInterpreters(pid, interpretersValid)
-	// Compare with the flag value in the eBPF map. If this function cannot read all
-	// mappings, it keeps the new interpreters but does not change the flag.
-	if collectAnonymousMappings != info.anonymousMappingsWanted {
+	if collectAnonymousMappings != previousAnonymousMappingsWanted {
 		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
 			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
-		} else {
-			info.anonymousMappingsWanted = collectAnonymousMappings
 		}
 	}
 	pm.mu.Unlock()

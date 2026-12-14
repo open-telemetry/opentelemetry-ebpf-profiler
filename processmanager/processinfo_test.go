@@ -22,7 +22,6 @@ import (
 	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/reporter"
-	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
@@ -422,32 +421,26 @@ func TestSynchronizeProcessUpdatesAnonymousMappingInterest(t *testing.T) {
 	}
 
 	tests := map[string]struct {
-		// writtenFlag is the flag value in the dummy pid_page entry at the start of the test.
-		writtenFlag       bool
 		interpreterMapped bool
+		iterErr           error
 		wantFlags         []uint64
 	}{
-		"unmapped interpreter clears the written flag": {
-			writtenFlag: true,
-			wantFlags:   []uint64{0},
+		"unmapped interpreter clears the flag": {
+			wantFlags: []uint64{0},
 		},
-		"mapped interpreter writes the unwritten flag": {
-			// The flag is not set for an attached interpreter. SynchronizeProcess
-			// causes this state when it cannot read all mappings.
-			interpreterMapped: true,
-			wantFlags:         []uint64{support.PIDPageMappingInfoFlagUsesAnonymousMappings},
-		},
-		"mapped interpreter keeps the written flag": {
-			writtenFlag:       true,
+		"mapped interpreter keeps the flag": {
 			interpreterMapped: true,
 		},
-		"unmapped interpreter keeps the unwritten flag": {},
+		// The failed read keeps the interpreter attached.
+		"failed read keeps the flag": {
+			iterErr: process.ErrNoMappings,
+		},
 	}
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			info := &processInfo{anonymousMappingsWanted: tc.writtenFlag}
-			pr := &testProcess{pid: pid}
+			info := &processInfo{}
+			pr := &exitingProcess{testProcess: testProcess{pid: pid}, iterErr: tc.iterErr}
 			if tc.interpreterMapped {
 				info.mappings = []Mapping{{
 					Vaddr:  libpf.Address(interpreterMapping.Vaddr),
@@ -475,8 +468,6 @@ func TestSynchronizeProcessUpdatesAnonymousMappingInterest(t *testing.T) {
 				exitEvents:       make(map[libpf.PID]times.KTime),
 			}
 
-			// The second call does not write the flag.
-			pm.SynchronizeProcess(pr)
 			pm.SynchronizeProcess(pr)
 
 			var flags []uint64
