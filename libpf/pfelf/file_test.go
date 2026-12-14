@@ -323,9 +323,9 @@ func TestFileBorrowedMappingTake(t *testing.T) {
 	assert.NotEmpty(t, view)
 }
 
-// elfFixture builds a minimal ELF64 object with a .symtab of the given
-// symbol names.
-func elfFixture(t *testing.T, names []string) []byte {
+// elfFixture builds a minimal ELF64 object with the given .strtab, and a
+// .symtab with one symbol for each of the given name offsets into it.
+func elfFixture(t *testing.T, strtab []byte, symNameOffs []uint32) []byte {
 	t.Helper()
 	type ehdr struct {
 		Ident                      [16]byte
@@ -357,17 +357,9 @@ func elfFixture(t *testing.T, names []string) []byte {
 		shstrtab = append(shstrtab, 0)
 	}
 
-	strtab := []byte{0}
-	symNameOffs := make([]uint32, len(names))
-	for i, name := range names {
-		symNameOffs[i] = uint32(len(strtab))
-		strtab = append(strtab, name...)
-		strtab = append(strtab, 0)
-	}
-
 	// Layout: ehdr, phdr, strtab, symtab, shstrtab, section headers.
 	symtabOff := 120 + len(strtab)
-	symtabSize := (len(names) + 1) * 24
+	symtabSize := (len(symNameOffs) + 1) * 24
 	shstrtabOff := symtabOff + symtabSize
 	shoff := shstrtabOff + len(shstrtab)
 
@@ -414,11 +406,14 @@ func elfFixture(t *testing.T, names []string) []byte {
 	return buf.Bytes()
 }
 
-func TestVisitSymbolsLongNames(t *testing.T) {
-	// A name longer than the 4 KiB assembly buffer is skipped: the walk
-	// must continue with the remaining symbols.
-	longName := strings.Repeat("L", 5000)
-	ef, err := NewFile(bytes.NewReader(elfFixture(t, []string{longName, "main"})), 0, false)
+func TestVisitSymbolsUnreadableName(t *testing.T) {
+	// A symbol whose name cannot be read is skipped: the walk must continue
+	// with the remaining symbols.
+	// The name of the first symbol is outside of the string table.
+	strtab := []byte("\x00main\x00")
+	data := elfFixture(t, strtab, []uint32{uint32(len(strtab)), 1})
+
+	ef, err := NewFile(bytes.NewReader(data), 0, false)
 	require.NoError(t, err)
 	defer ef.Close()
 
