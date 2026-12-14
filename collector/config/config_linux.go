@@ -103,6 +103,10 @@ func (cfg *Config) Validate() error {
 	if cfg.SamplesPerSecond < 0 {
 		return fmt.Errorf("invalid sampling frequency: %d", cfg.SamplesPerSecond)
 	}
+	if cfg.SamplesPerSecond == 0 && len(cfg.Probes) == 0 {
+		return errors.New("samples_per_second is 0 and no probes are configured, " +
+			"no stack traces would be collected")
+	}
 
 	if cfg.FrameCacheSize < minFrameCacheSize || cfg.FrameCacheSize > maxFrameCacheSize {
 		return fmt.Errorf("invalid frame cache size %d (min: %d, max: %d)",

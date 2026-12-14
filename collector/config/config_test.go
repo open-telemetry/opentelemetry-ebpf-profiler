@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/confmap"
 
 	"go.opentelemetry.io/ebpf-profiler/tracer"
@@ -69,6 +70,21 @@ func TestValidate(t *testing.T) {
 				cfg.SamplesPerSecond = -1
 			},
 			wantErr: "invalid sampling frequency: -1",
+		},
+		{
+			name: "zero sampling frequency without probes",
+			configure: func(cfg *Config) {
+				cfg.SamplesPerSecond = 0
+			},
+			wantErr: "samples_per_second is 0 and no probes are configured, " +
+				"no stack traces would be collected",
+		},
+		{
+			name: "zero sampling frequency with probes",
+			configure: func(cfg *Config) {
+				cfg.SamplesPerSecond = 0
+				cfg.Probes = []component.ID{component.MustNewID("oncpu_selector")}
+			},
 		},
 		{
 			name: "zero frame cache size",
