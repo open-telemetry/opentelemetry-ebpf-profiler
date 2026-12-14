@@ -210,6 +210,15 @@ func (tp *testProcess) Open(string) (fs.File, error) {
 	return nil, errors.New("not implemented")
 }
 
+// attachedODFIs returns the identifiers of the interpreters attached to pid.
+func (pm *ProcessManager) attachedODFIs(pid libpf.PID) []util.OnDiskFileIdentifier {
+	var odfis []util.OnDiskFileIdentifier
+	for _, ai := range pm.pidToProcessInfo[pid].attachedInterpreters() {
+		odfis = append(odfis, ai.odfi)
+	}
+	return odfis
+}
+
 func TestAssignLibcInfoMergesLibcInfo(t *testing.T) {
 	assert := assert.New(t)
 
@@ -222,13 +231,8 @@ func TestAssignLibcInfoMergesLibcInfo(t *testing.T) {
 	interp := TestInstance{}
 
 	pm := ProcessManager{
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {
-				odid: &interp,
-			},
-		},
 		pidToProcessInfo: map[libpf.PID]*processInfo{
-			pid: {},
+			pid: {interpreters: &[]attachedInterpreter{{odfi: odid, instance: &interp}}},
 		},
 	}
 
@@ -272,7 +276,6 @@ func TestHandleNewInterpreterRecordsAnonymousMappingInterestLocally(t *testing.T
 	oid := util.OnDiskFileIdentifier{DeviceID: 1, InodeNum: 2}
 	pm := &ProcessManager{
 		ebpf:             &testEbpfHandler{},
-		interpreters:     make(map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance),
 		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {}},
 	}
 	data := &testInterpreterData{
@@ -286,7 +289,7 @@ func TestHandleNewInterpreterRecordsAnonymousMappingInterestLocally(t *testing.T
 	anonymousMappingsWanted, err := pm.handleNewInterpreter(
 		process.New(pid, pid), 0, oid, data, false)
 	require.NoError(err)
-	require.Contains(pm.interpreters[pid], oid)
+	require.Contains(pm.attachedODFIs(pid), oid)
 	require.True(anonymousMappingsWanted)
 }
 
@@ -297,7 +300,6 @@ func TestHandleNewInterpreterDoesNotAssignOnAttachFailure(t *testing.T) {
 	attachErr := errors.New("attach failed")
 	pm := &ProcessManager{
 		ebpf:             &testEbpfHandler{},
-		interpreters:     make(map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance),
 		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {}},
 	}
 	data := &testInterpreterData{
@@ -312,7 +314,7 @@ func TestHandleNewInterpreterDoesNotAssignOnAttachFailure(t *testing.T) {
 		process.New(pid, pid), 0, oid, data, false)
 	require.ErrorIs(err, attachErr)
 	require.False(anonymousMappingsWanted)
-	require.NotContains(pm.interpreters, pid)
+	require.Empty(pm.attachedODFIs(pid))
 }
 
 func TestHandleNewInterpreterKeepsExistingInterpreter(t *testing.T) {
@@ -322,10 +324,9 @@ func TestHandleNewInterpreterKeepsExistingInterpreter(t *testing.T) {
 	newOID := util.OnDiskFileIdentifier{DeviceID: 1, InodeNum: 2}
 	pm := &ProcessManager{
 		ebpf: &testEbpfHandler{},
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {oldOID: &TestInstance{usesAnonymousMappings: true}},
-		},
-		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {}},
+		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {
+			interpreters: &[]attachedInterpreter{{odfi: oldOID, instance: &TestInstance{usesAnonymousMappings: true}}},
+		}},
 	}
 	data := &testInterpreterData{
 		attach: func(interpreter.EbpfHandler, libpf.PID, libpf.Address,
@@ -338,8 +339,8 @@ func TestHandleNewInterpreterKeepsExistingInterpreter(t *testing.T) {
 	anonymousMappingsWanted, err := pm.handleNewInterpreter(
 		process.New(pid, pid), 0, newOID, data, true)
 	require.NoError(err)
-	require.Contains(pm.interpreters[pid], oldOID)
-	require.Contains(pm.interpreters[pid], newOID)
+	require.Contains(pm.attachedODFIs(pid), oldOID)
+	require.Contains(pm.attachedODFIs(pid), newOID)
 	require.True(anonymousMappingsWanted)
 }
 
@@ -351,15 +352,15 @@ func TestProcessRemovedInterpretersClearsAnonymousMappingInterest(t *testing.T) 
 	pm := &ProcessManager{
 		ebpf:                     ebpf,
 		interpreterTracerEnabled: true,
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {oid: &TestInstance{usesAnonymousMappings: true}},
-		},
+		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {
+			interpreters: &[]attachedInterpreter{{odfi: oid, instance: &TestInstance{usesAnonymousMappings: true}}},
+		}},
 	}
 
 	anonymousMappingsWanted := pm.processRemovedInterpreters(
 		pid, libpf.Set[util.OnDiskFileIdentifier]{})
 
-	require.NotContains(pm.interpreters, pid)
+	require.Empty(pm.attachedODFIs(pid))
 	require.False(anonymousMappingsWanted)
 }
 
@@ -372,19 +373,19 @@ func TestProcessRemovedInterpretersKeepsAnonymousMappingInterestWhenInterpreterR
 	pm := &ProcessManager{
 		ebpf:                     ebpf,
 		interpreterTracerEnabled: true,
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {
-				keptOID:    &TestInstance{usesAnonymousMappings: true},
-				removedOID: &TestInstance{usesAnonymousMappings: true},
+		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {
+			interpreters: &[]attachedInterpreter{
+				{odfi: keptOID, instance: &TestInstance{usesAnonymousMappings: true}},
+				{odfi: removedOID, instance: &TestInstance{usesAnonymousMappings: true}},
 			},
-		},
+		}},
 	}
 
 	anonymousMappingsWanted := pm.processRemovedInterpreters(pid,
 		libpf.Set[util.OnDiskFileIdentifier]{keptOID: libpf.Void{}})
 
-	require.Contains(pm.interpreters[pid], keptOID)
-	require.NotContains(pm.interpreters[pid], removedOID)
+	require.Contains(pm.attachedODFIs(pid), keptOID)
+	require.NotContains(pm.attachedODFIs(pid), removedOID)
 	require.True(anonymousMappingsWanted)
 }
 
@@ -395,17 +396,17 @@ func TestProcessPIDExitRemovesInterpreters(t *testing.T) {
 	pm := &ProcessManager{
 		ebpf:                     ebpf,
 		interpreterTracerEnabled: true,
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {
-				{DeviceID: 1, InodeNum: 2}: &TestInstance{usesAnonymousMappings: true},
-			},
-		},
-		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {}},
-		exitEvents:       make(map[libpf.PID]times.KTime),
+		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {
+			interpreters: &[]attachedInterpreter{{
+				odfi:     util.OnDiskFileIdentifier{DeviceID: 1, InodeNum: 2},
+				instance: &TestInstance{usesAnonymousMappings: true},
+			}},
+		}},
+		exitEvents: make(map[libpf.PID]times.KTime),
 	}
 
 	pm.processPIDExit(pid)
-	require.NotContains(pm.interpreters, pid)
+	require.Empty(pm.attachedODFIs(pid))
 }
 
 func TestSynchronizeProcessUpdatesAnonymousMappingInterest(t *testing.T) {
@@ -416,11 +417,10 @@ func TestSynchronizeProcessUpdatesAnonymousMappingInterest(t *testing.T) {
 	pm := &ProcessManager{
 		ebpf:                     ebpf,
 		interpreterTracerEnabled: true,
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {oid: &TestInstance{usesAnonymousMappings: true}},
-		},
-		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {}},
-		exitEvents:       make(map[libpf.PID]times.KTime),
+		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {
+			interpreters: &[]attachedInterpreter{{odfi: oid, instance: &TestInstance{usesAnonymousMappings: true}}},
+		}},
+		exitEvents: make(map[libpf.PID]times.KTime),
 	}
 
 	pm.SynchronizeProcess(&testProcess{pid: pid})
@@ -449,11 +449,9 @@ func TestSynchronizeProcessSkipsDllMappingsWithoutAnonymousMappingInterest(t *te
 	pm := &ProcessManager{
 		ebpf:                     &testEbpfHandler{},
 		interpreterTracerEnabled: true,
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {oid: instance},
-		},
 		pidToProcessInfo: map[libpf.PID]*processInfo{
 			pid: {
+				interpreters: &[]attachedInterpreter{{odfi: oid, instance: instance}},
 				mappings: []Mapping{
 					{
 						Vaddr:  libpf.Address(interpreterMapping.Vaddr),
@@ -579,7 +577,6 @@ func TestSynchronizeProcessRunEnrichers(t *testing.T) {
 
 	pm := &ProcessManager{
 		ebpf:             &testEbpfHandler{},
-		interpreters:     make(map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance),
 		pidToProcessInfo: make(map[libpf.PID]*processInfo),
 		exitEvents:       make(map[libpf.PID]times.KTime),
 		metaEnrichers:    []process.MetaEnricher{enricher},

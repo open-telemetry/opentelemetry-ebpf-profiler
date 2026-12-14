@@ -114,7 +114,6 @@ func New(cfg Config) (*ProcessManager, error) {
 
 	lifecycleCtx, cancel := context.WithCancel(context.Background())
 
-	interpreters := make(map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance)
 	var ks kallsyms.Resolver
 	if cfg.KernelSymbolizer != nil {
 		ks = cfg.KernelSymbolizer
@@ -136,7 +135,6 @@ func New(cfg Config) (*ProcessManager, error) {
 	pm := &ProcessManager{
 		interpreterTracerEnabled: em.NumInterpreterLoaders() > 0,
 		eim:                      em,
-		interpreters:             interpreters,
 		exitEvents:               make(map[libpf.PID]times.KTime),
 		pidToProcessInfo:         make(map[libpf.PID]*processInfo),
 		ebpf:                     cfg.EbpfHandler,
@@ -210,11 +208,11 @@ func collectInterpreterMetrics(ctx context.Context, pm *ProcessManager,
 
 		summary := make(metrics.Summary)
 
-		for pid := range pm.interpreters {
-			for addr, ii := range pm.interpreters[pid] {
-				if err := updateMetricSummary(ii, summary); err != nil {
+		for pid, info := range pm.pidToProcessInfo {
+			for _, ai := range info.attachedInterpreters() {
+				if err := updateMetricSummary(ai.instance, summary); err != nil {
 					log.Errorf("Failed to get/reset metrics for PID %d at 0x%x: %v",
-						pid, addr, err)
+						pid, ai.odfi, err)
 				}
 			}
 		}
@@ -261,12 +259,13 @@ func (pm *ProcessManager) symbolizeFrame(pid libpf.PID, data []uint64, frames *l
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
-	if len(pm.interpreters[pid]) == 0 {
+	interpreters := pm.pidToProcessInfo[pid].attachedInterpreters()
+	if len(interpreters) == 0 {
 		return errPIDGone
 	}
 
-	for _, instance := range pm.interpreters[pid] {
-		if err := instance.Symbolize(data, frames, mapping); err != nil {
+	for _, ai := range interpreters {
+		if err := ai.instance.Symbolize(data, frames, mapping); err != nil {
 			if errors.Is(err, interpreter.ErrMismatchInterpreterType) {
 				// The interpreter type of instance did not match the type of frame.
 				// So continue with the next interpreter instance for this PID.
@@ -545,8 +544,8 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
 	}
 	pm.mu.RLock()
 	// Release resources that were used to symbolize this stack.
-	for _, instance := range pm.interpreters[pid] {
-		if err := instance.ReleaseResources(); err != nil {
+	for _, ai := range pm.pidToProcessInfo[pid].attachedInterpreters() {
+		if err := ai.instance.ReleaseResources(); err != nil {
 			log.Warnf("Failed to release resources for %d: %v", pid, err)
 		}
 	}
