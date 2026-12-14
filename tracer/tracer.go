@@ -548,7 +548,8 @@ func initializeMapsAndPrograms(kmod *kallsyms.Module, cfg *Config, origins *pm.O
 	// the probe unwinders only depend on already loaded maps. Collect the load jobs
 	// of both so that all of them are verified by the kernel concurrently.
 	var perfJobs, probeJobs []progEntry
-	perfJobs, err = perfUnwinderJobs(coll, ebpfMaps["perf_progs"], tailCallProgs)
+	perfJobs, err = perfUnwinderJobs(coll, ebpfMaps["perf_progs"], tailCallProgs,
+		cfg.SamplesPerSecond > 0)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to prepare perf eBPF programs: %v", err)
 	}
@@ -876,8 +877,9 @@ func progSpecForJob(coll *cebpf.CollectionSpec, job ProgLoaderHelper,
 
 // perfUnwinderJobs collects the load jobs for all perf eBPF programs and their tail
 // call targets. It only prepares the jobs, it does not load anything into the kernel.
+// The sampling entry program is only needed if frequency based sampling is enabled.
 func perfUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
-	tailCallProgs []ProgLoaderHelper,
+	tailCallProgs []ProgLoaderHelper, samplingEnabled bool,
 ) ([]progEntry, error) {
 	progs := make([]ProgLoaderHelper, len(tailCallProgs)+3)
 	copy(progs, tailCallProgs)
@@ -897,7 +899,7 @@ func perfUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 		ProgLoaderHelper{
 			Name:             "native_tracer_entry",
 			NoTailCallTarget: true,
-			Enable:           cfg.SamplesPerSecond > 0,
+			Enable:           samplingEnabled,
 		})
 
 	jobs := make([]progEntry, 0, len(progs))
