@@ -27,12 +27,23 @@ struct py_procs_t {
 } py_procs SEC(".maps");
 
 // Record a Python frame
-static EBPF_INLINE ErrorCode push_python(UnwindState *state, Trace *trace, u64 file, u64 line)
+static EBPF_INLINE ErrorCode
+push_python(UnwindState *state, Trace *trace, u64 file, u64 line, u32 tlbc_index, u64 instr)
 {
-  u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, 0, 2);
-  if (!data) {
-    return ERR_STACK_LENGTH_EXCEEDED;
+  if (tlbc_index) {
+    u64 *data =
+      push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, tlbc_index, 3);
+    if (!data)
+      return ERR_STACK_LENGTH_EXCEEDED;
+    data[0] = file;
+    data[1] = line;
+    data[2] = instr;
+    return ERR_OK;
   }
+
+  u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, 0, 2);
+  if (!data)
+    return ERR_STACK_LENGTH_EXCEEDED;
   data[0] = file;
   data[1] = line;
   return ERR_OK;
@@ -106,18 +117,27 @@ static EBPF_INLINE ErrorCode process_python_frame(
   // try to construct one below by hashing together a few fields. These fields are
   // selected in the *hope* that no collisions occur between code objects.
 
-  int py_f_lasti = 0;
+  int py_f_lasti = -1;
+  s32 tlbc_index = 0;
+  u64 prev_instr = 0;
   if (pyinfo->lasti_is_codeunit) {
     // With Python 3.11 the element f_lasti not only got renamed but also its
     // type changed from int to a _Py_CODEUNIT* and needs to be translated to lastI.
     // It is a direct pointer to the bytecode, so calculate the byte code index.
     // sizeof(_Py_CODEUNIT) == 2.
     // https://github.com/python/cpython/commit/ef6a482b0285870c45f39c9b17ed827362b334ae
-    u64 prev_instr = *(u64 *)(&pss->frame[pyinfo->PyFrameObject_f_lasti]);
-    s64 instr_diff = (s64)prev_instr - (s64)py_codeobject - pyinfo->PyCodeObject_sizeof;
-    if (instr_diff < -2 || instr_diff > 0x10000000)
-      instr_diff = -2;
-    py_f_lasti = (int)instr_diff >> 1;
+    prev_instr = *(u64 *)(&pss->frame[pyinfo->PyFrameObject_f_lasti]);
+
+    u8 tlbc_offset = pyinfo->PyFrameObject_tlbc_index;
+    if (py_codeobject && tlbc_offset && tlbc_offset <= sizeof(pss->frame) - sizeof(s32))
+      tlbc_index = *(s32 *)&pss->frame[tlbc_offset];
+
+    if (tlbc_index == 0) {
+      s64 instr_diff = (s64)prev_instr - (s64)py_codeobject - pyinfo->PyCodeObject_sizeof;
+      if (instr_diff < -2 || instr_diff > 0x10000000)
+        instr_diff = -2;
+      py_f_lasti = (int)instr_diff >> 1;
+    }
 
     // Python 3.11+ the frame object has some field that can be used to determine
     // if this is the last frame in the interpreter loop. This generalized test
@@ -173,7 +193,8 @@ static EBPF_INLINE ErrorCode process_python_frame(
 
 push_frame:
   DEBUG_PRINT("Pushing Python %lx %lu", file_id, lineno);
-  ErrorCode error = push_python(&record->state, trace, file_id, lineno);
+  ErrorCode error = push_python(
+    &record->state, trace, file_id, lineno, tlbc_index > 0 ? (u32)tlbc_index : 0, prev_instr);
   if (error) {
     DEBUG_PRINT("failed to push python frame");
     return error;
@@ -289,10 +310,11 @@ python_step_python(PerCPURecord *record, const PyProcInfo *pyinfo, void **py_fra
   return ERR_OK;
 }
 
+// Keep the native step out of the loop body to limit verifier complexity.
 // python_step_native processes one native frame at an interpreter boundary
 // and updates *unwinder. Native-only commands are handed to PROG_UNWIND_NATIVE via
 // *delegate_command.
-static EBPF_INLINE ErrorCode
+static __attribute__((noinline)) ErrorCode
 python_step_native(PerCPURecord *record, int *unwinder, bool *delegate_command)
 {
   Trace *trace      = &record->trace;
