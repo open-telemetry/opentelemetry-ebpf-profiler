@@ -157,6 +157,10 @@ type SnapshotSample struct {
 	TraceHash     libpf.TraceHash
 	Frames        libpf.Frames
 	ContextValues []uint64
+
+	// TraceID and SpanID link the sample to a span if neither is zero.
+	TraceID libpf.TraceID
+	SpanID  libpf.SpanID
 }
 
 // Period describes how a profile was sampled.

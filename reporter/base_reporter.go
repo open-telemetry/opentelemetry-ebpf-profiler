@@ -135,8 +135,9 @@ func (b *baseReporter) SetSnapshotSource(source samples.SnapshotSource) {
 //
 // Snapshot rows describe the state of a process at one instant rather than
 // individual events, so they carry no thread, CPU or per-event timestamp. Their
-// SampleKey holds only the trace hash, and ts (the collection interval end) is
-// used as the single timestamp.
+// SampleKey adds the trace and span IDs to the trace hash so that rows of
+// different spans do not merge. ts (the collection interval end) is used as the
+// single timestamp.
 func (b *baseReporter) mergeSnapshots(tree samples.TraceEventsTree, ts time.Time) {
 	if b.snapshotSource == nil {
 		return
@@ -150,7 +151,11 @@ func (b *baseReporter) mergeSnapshots(tree samples.TraceEventsTree, ts time.Time
 		}
 		for _, row := range sp.Samples {
 			events := b.snapshotEventsFor(tree, sp.ProfileType, row)
-			sampleKey := samples.SampleKey{Hash: row.TraceHash}
+			sampleKey := samples.SampleKey{
+				Hash:    row.TraceHash,
+				TraceID: row.TraceID,
+				SpanID:  row.SpanID,
+			}
 			meta := &samples.TraceEventMeta{
 				ProfileType:   sp.ProfileType,
 				ContextValues: row.ContextValues,
