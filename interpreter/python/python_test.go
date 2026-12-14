@@ -4,11 +4,18 @@
 package python
 
 import (
+	"bytes"
+	"encoding/binary"
 	"reflect"
 	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/remotememory"
 )
 
 func TestWalkLineTable(t *testing.T) {
@@ -17,6 +24,114 @@ func TestWalkLineTable(t *testing.T) {
 	for index, want := range []uint32{1, 1, 1, 0, 3, 3, 2, 0} {
 		assert.Equal(t, want, walkLineTable(m, uint32(index)), "code unit %d", index)
 	}
+}
+
+func TestReadTLBCOffsets(t *testing.T) {
+	const runtimeAddress = 16
+	tests := []struct {
+		minor              uint16
+		owner, index, code int
+	}{
+		{14, 288, 304, 392},
+		{15, 352, 368, 456},
+	}
+	for _, tt := range tests {
+		t.Run("3."+strconv.Itoa(int(tt.minor)), func(t *testing.T) {
+			memory := make([]byte, runtimeAddress+tt.code+8)
+			version := pythonVer(3, tt.minor)
+			versionHex := uint64(version)<<16 | 0xf0
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+8:], versionHex)
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.owner:], 79)
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.index:], 76)
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.code:], 232)
+			rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(memory)}
+			index, code, owner, err := readTLBCOffsets(rm, runtimeAddress, version)
+			require.NoError(t, err)
+			assert.Equal(t, uint8(76), index)
+			assert.Equal(t, uint8(232), code)
+			assert.Equal(t, uint8(79), owner)
+
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+8:], versionHex-1<<16)
+			_, _, _, err = readTLBCOffsets(rm, runtimeAddress, version)
+			require.ErrorContains(t, err, "does not match")
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+8:], versionHex)
+
+			rm.ReaderAt = bytes.NewReader(memory[:len(memory)-1])
+			_, _, _, err = readTLBCOffsets(rm, runtimeAddress, version)
+			require.Error(t, err)
+
+			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.code:], 256)
+			rm.ReaderAt = bytes.NewReader(memory)
+			_, _, _, err = readTLBCOffsets(rm, runtimeAddress, version)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestThreadLocalBytecodeIndex(t *testing.T) {
+	const code, array, base = 8, 256, 512
+	memory := make([]byte, array+24)
+	binary.LittleEndian.PutUint64(memory[code+32:], 8)
+	binary.LittleEndian.PutUint64(memory[code+224:], array)
+	binary.LittleEndian.PutUint64(memory[array:], 2)
+	binary.LittleEndian.PutUint64(memory[array+16:], base)
+
+	instance := pythonInstance{
+		d:  &pythonData{},
+		rm: remotememory.RemoteMemory{ReaderAt: bytes.NewReader(memory)},
+	}
+	instance.d.vmStructs.PyVarObject.ObSize = 32
+	instance.d.vmStructs.ThreadLocalBytecode.CodeArray = 224
+
+	tests := []struct {
+		name  string
+		instr libpf.Address
+		index uint64
+		want  uint32
+	}{
+		{"bytecode offset", base + 6, 1, 3},
+		{"index out of bounds", base + 6, 2, unknownBytecodeIndex},
+		{"instruction before bytecode", base - 2, 1, unknownBytecodeIndex},
+		{"instruction beyond bytecode", base + 16, 1, unknownBytecodeIndex},
+		{"unaligned instruction", base + 3, 1, unknownBytecodeIndex},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := instance.threadLocalBytecodeIndex(code, tt.instr, tt.index)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestSymbolizeMissingThreadLocalBytecode(t *testing.T) {
+	const code, array, base = 8, 256, 512
+	memory := make([]byte, array+24)
+	binary.LittleEndian.PutUint64(memory[code+32:], 8)
+	binary.LittleEndian.PutUint64(memory[code+224:], array)
+	binary.LittleEndian.PutUint64(memory[array:], 2)
+
+	d := &pythonData{version: pythonVer(3, 15)}
+	d.vmStructs.PyVarObject.ObSize = 32
+	d.vmStructs.ThreadLocalBytecode.CodeArray = 224
+	inst, err := d.Attach(nil, 0, 0, remotememory.RemoteMemory{ReaderAt: bytes.NewReader(memory)})
+	require.NoError(t, err)
+	p := inst.(*pythonInstance)
+	p.addrToCodeObject.Add(code, &pythonCodeObject{
+		ebpfChecksum: 1, firstLineNo: 100, lineTable: []byte{0xd8, 0, 0},
+	})
+	frame := libpf.NewEbpfFrame(libpf.PythonFrame, 0, 4, 1)
+	frame[1], frame[2], frame[3] = code, 1, base
+	var frames libpf.Frames
+	require.Error(t, p.Symbolize(frame, &frames, libpf.FrameMapping{}))
+	require.Empty(t, frames)
+	assert.Equal(t, uint64(1), p.failCount.Load())
+	assert.Zero(t, p.successCount.Load())
+
+	// Retry the same frame with the bytecode copy available.
+	binary.LittleEndian.PutUint64(memory[array+16:], base)
+	require.NoError(t, p.Symbolize(frame, &frames, libpf.FrameMapping{}))
+	require.Len(t, frames, 1)
+	assert.Equal(t, libpf.SourceLineno(101), frames[0].Value().SourceLine)
 }
 
 func TestValidateMaxValue(t *testing.T) {

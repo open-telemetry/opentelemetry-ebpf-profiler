@@ -41,8 +41,8 @@ type elfInfo struct {
 type frameCacheKey struct {
 	// pid is the PID of the process if the frame had FRAME_FLAG_PID_SPECIFIC set
 	pid libpf.PID
-	// data is the frame data: frame header and the two first variable fields
-	data [3]uint64
+	// data contains the frame header followed by the first three variable fields.
+	data [4]uint64
 }
 
 const kernelFrameCacheKeyLength = 3
@@ -52,7 +52,7 @@ const kernelFrameCacheKeyLength = 3
 // remaining words are the raw address and kallsyms generation.
 func kernelFrameCacheKey(address libpf.Address, generation kallsyms.Generation) frameCacheKey {
 	return frameCacheKey{
-		data: [kernelFrameCacheKeyLength]uint64{
+		data: [4]uint64{
 			libpf.NewEbpfFrameHeader(libpf.KernelFrame, 0, kernelFrameCacheKeyLength, 0),
 			uint64(address),
 			uint64(generation),

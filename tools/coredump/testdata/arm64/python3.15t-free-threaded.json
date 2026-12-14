@@ -1,0 +1,108 @@
+{
+  "coredump-ref": "7c5a5177ed722154439b65d86310298e617c51dcb034ee5dffb96547502d5c78",
+  "threads": [
+    {
+      "lwp": 13897,
+      "frames": [
+        "leaf+2 in /src/tools/coredump/testsources/python/free_threaded.py:10",
+        "worker+1 in /src/tools/coredump/testsources/python/free_threaded.py:14",
+        "<module>+23 in /src/tools/coredump/testsources/python/free_threaded.py:24",
+        "python3.15t+0x258c30",
+        "python3.15t+0x267f77",
+        "python3.15t+0x26803f",
+        "python3.15t+0x2ddf9b",
+        "python3.15t+0x2de38b",
+        "python3.15t+0x2de867",
+        "python3.15t+0x2e001f",
+        "python3.15t+0x2e13e3",
+        "python3.15t+0x30f617",
+        "python3.15t+0x30fb17",
+        "python3.15t+0x30fb9b",
+        "python3.15t+0x9dd33",
+        "libc.so.6+0x2225b",
+        "libc.so.6+0x2233b",
+        "python3.15t+0x9dc2f"
+      ]
+    },
+    {
+      "lwp": 13899,
+      "frames": [
+        "leaf+2 in /src/tools/coredump/testsources/python/free_threaded.py:10",
+        "worker+1 in /src/tools/coredump/testsources/python/free_threaded.py:14",
+        "Thread.run+11 in /tmp/Python-3.15.0/Lib/threading.py:1160",
+        "python3.15t+0x26194c",
+        "python3.15t+0x267f77",
+        "python3.15t+0x101b7b",
+        "python3.15t+0x102f23",
+        "python3.15t+0x105153",
+        "python3.15t+0x28a2d7",
+        "python3.15t+0x11230f",
+        "python3.15t+0x101f2b",
+        "python3.15t+0x2538cb",
+        "Thread._bootstrap_inner+17 in /tmp/Python-3.15.0/Lib/threading.py:1218",
+        "Thread._bootstrap+14 in /tmp/Python-3.15.0/Lib/threading.py:1180",
+        "python3.15t+0x25a6ab",
+        "python3.15t+0x267f77",
+        "python3.15t+0x101b7b",
+        "python3.15t+0x102f23",
+        "python3.15t+0x105153",
+        "python3.15t+0x103883",
+        "python3.15t+0x103a27",
+        "python3.15t+0x103aa3",
+        "python3.15t+0x392647",
+        "python3.15t+0x2fbd5b",
+        "libc.so.6+0x86257",
+        "libc.so.6+0xee16b"
+      ]
+    },
+    {
+      "lwp": 13900,
+      "frames": [
+        "leaf+2 in /src/tools/coredump/testsources/python/free_threaded.py:10",
+        "worker+1 in /src/tools/coredump/testsources/python/free_threaded.py:14",
+        "Thread.run+11 in /tmp/Python-3.15.0/Lib/threading.py:1160",
+        "python3.15t+0x26194c",
+        "python3.15t+0x267f77",
+        "python3.15t+0x101b7b",
+        "python3.15t+0x102f23",
+        "python3.15t+0x105153",
+        "python3.15t+0x28a2d7",
+        "python3.15t+0x11230f",
+        "python3.15t+0x101f2b",
+        "python3.15t+0x2538cb",
+        "Thread._bootstrap_inner+17 in /tmp/Python-3.15.0/Lib/threading.py:1218",
+        "Thread._bootstrap+14 in /tmp/Python-3.15.0/Lib/threading.py:1180",
+        "python3.15t+0x25a6ab",
+        "python3.15t+0x267f77",
+        "python3.15t+0x101b7b",
+        "python3.15t+0x102f23",
+        "python3.15t+0x105153",
+        "python3.15t+0x103883",
+        "python3.15t+0x103a27",
+        "python3.15t+0x103aa3",
+        "python3.15t+0x392647",
+        "python3.15t+0x2fbd5b",
+        "libc.so.6+0x86257",
+        "libc.so.6+0xee16b"
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "ref": "d7258813a80e6d84cb690c977acd39422f30cd7252602aaf70566d40c2e8ca33",
+      "local-path": "/tmp/Python-3.15.0/python3.15t"
+    },
+    {
+      "ref": "fc40e38df5df54fccfaa4fc3040dba6e299721a3d3e7b1024da8ae0ccd584170",
+      "local-path": "/usr/lib/aarch64-linux-gnu/libc.so.6"
+    },
+    {
+      "ref": "a8afb2d1f4a0c5e14c0fc82f794ec839eafe29738907aa92895410f57630bbe2",
+      "local-path": "/usr/lib/aarch64-linux-gnu/libm.so.6"
+    },
+    {
+      "ref": "e2fa552fc16cd677a7a2642944da3c00f8e53613d49d39ae6274c2e551d0fade",
+      "local-path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+    }
+  ]
+}
