@@ -22,6 +22,7 @@ import (
 	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/reporter"
+	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
@@ -409,28 +410,84 @@ func TestProcessPIDExitRemovesInterpreters(t *testing.T) {
 }
 
 func TestSynchronizeProcessUpdatesAnonymousMappingInterest(t *testing.T) {
-	require := require.New(t)
 	pid := libpf.PID(123)
 	oid := util.OnDiskFileIdentifier{DeviceID: 1, InodeNum: 2}
-	ebpf := &testEbpfHandler{}
-	pm := &ProcessManager{
-		ebpf:                     ebpf,
-		interpreterTracerEnabled: true,
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			pid: {oid: &TestInstance{usesAnonymousMappings: true}},
-		},
-		pidToProcessInfo: map[libpf.PID]*processInfo{pid: {}},
-		exitEvents:       make(map[libpf.PID]times.KTime),
+	interpreterMapping := process.RawMapping{
+		Vaddr:  0x1000,
+		Length: 0x1000,
+		Flags:  elf.PF_R | elf.PF_X,
+		Device: oid.DeviceID,
+		Inode:  oid.InodeNum,
+		Path:   "/tmp/interpreter",
 	}
 
-	pm.SynchronizeProcess(&testProcess{pid: pid})
+	tests := map[string]struct {
+		// writtenFlag is the flag value in the dummy pid_page entry at the start of the test.
+		writtenFlag       bool
+		interpreterMapped bool
+		wantFlags         []uint64
+	}{
+		"unmapped interpreter clears the written flag": {
+			writtenFlag: true,
+			wantFlags:   []uint64{0},
+		},
+		"mapped interpreter writes the unwritten flag": {
+			// The flag is not set for an attached interpreter. SynchronizeProcess
+			// causes this state when it cannot read all mappings.
+			interpreterMapped: true,
+			wantFlags:         []uint64{support.PIDPageMappingInfoFlagUsesAnonymousMappings},
+		},
+		"mapped interpreter keeps the written flag": {
+			writtenFlag:       true,
+			interpreterMapped: true,
+		},
+		"unmapped interpreter keeps the unwritten flag": {},
+	}
 
-	require.Equal([]struct {
-		pid    libpf.PID
-		prefix lpm.Prefix
-		fileID uint64
-		bias   uint64
-	}{{pid: pid, prefix: dummyPrefix}}, ebpf.pidPageMappingInfoUpdates)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			info := &processInfo{anonymousMappingsWanted: tc.writtenFlag}
+			pr := &testProcess{pid: pid}
+			if tc.interpreterMapped {
+				info.mappings = []Mapping{{
+					Vaddr:  libpf.Address(interpreterMapping.Vaddr),
+					Length: interpreterMapping.Length,
+					Device: interpreterMapping.Device,
+					Inode:  interpreterMapping.Inode,
+					FrameMapping: libpf.NewFrameMapping(libpf.FrameMappingData{
+						File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
+							FileID:   libpf.NewFileID(1, 0),
+							FileName: libpf.Intern("interpreter"),
+						}),
+						End: libpf.Address(interpreterMapping.Length),
+					}),
+				}}
+				pr.mappings = []process.RawMapping{interpreterMapping}
+			}
+			ebpf := &testEbpfHandler{}
+			pm := &ProcessManager{
+				ebpf:                     ebpf,
+				interpreterTracerEnabled: true,
+				interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
+					pid: {oid: &TestInstance{usesAnonymousMappings: true}},
+				},
+				pidToProcessInfo: map[libpf.PID]*processInfo{pid: info},
+				exitEvents:       make(map[libpf.PID]times.KTime),
+			}
+
+			// The second call does not write the flag.
+			pm.SynchronizeProcess(pr)
+			pm.SynchronizeProcess(pr)
+
+			var flags []uint64
+			for _, u := range ebpf.pidPageMappingInfoUpdates {
+				require.Equal(t, pid, u.pid)
+				require.Equal(t, dummyPrefix, u.prefix)
+				flags = append(flags, u.fileID)
+			}
+			require.Equal(t, tc.wantFlags, flags)
+		})
+	}
 }
 
 func TestSynchronizeProcessSkipsDllMappingsWithoutAnonymousMappingInterest(t *testing.T) {

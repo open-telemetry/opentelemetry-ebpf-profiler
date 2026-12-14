@@ -214,4 +214,6 @@ type processInfo struct {
 	mappings []Mapping
 	// C-library Thread Specific Data information
 	libcInfo *libc.LibcInfo
+	// anonymousMappingsWanted is a copy of the flag value in the dummy pid_page entry.
+	anonymousMappingsWanted bool
 }
