@@ -897,7 +897,7 @@ func perfUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 		ProgLoaderHelper{
 			Name:             "native_tracer_entry",
 			NoTailCallTarget: true,
-			Enable:           true,
+			Enable:           cfg.SamplesPerSecond > 0,
 		})
 
 	jobs := make([]progEntry, 0, len(progs))
