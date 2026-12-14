@@ -59,8 +59,7 @@ const (
 
 const (
 	DeltaCommandFlag = C.STACK_DELTA_COMMAND_FLAG
-
-	MergeOpcodeNegative = C.MERGEOPCODE_NEGATIVE
+	DeltaGlobalFlag  = C.STACK_DELTA_GLOBAL_FLAG
 )
 
 const (
@@ -145,6 +144,7 @@ type StackDelta C.StackDelta
 type StackDeltaPair C.StackDeltaPair
 type StackDeltaMeta C.StackDeltaMeta
 type StackDeltaPageDesc C.StackDeltaPageDesc
+type StackDeltaRule C.StackDeltaRule
 type SystemAnalysis C.SystemAnalysis
 type TSDInfo C.TSDInfo
 type TLSVarInfo C.TLSVarInfo
@@ -193,6 +193,13 @@ const (
 	UnwindFlagFrame    uint8 = C.UNWIND_FLAG_FRAME
 	UnwindFlagLeafOnly uint8 = C.UNWIND_FLAG_LEAF_ONLY
 	UnwindFlagDerefCfa uint8 = C.UNWIND_FLAG_DEREF_CFA
+
+	// DeltaRule flags from the C header file
+	DeltaRuleBaseFP uint8 = C.STACK_DELTA_RULE_BASE_FP
+	DeltaRuleFrame  uint8 = C.STACK_DELTA_RULE_FRAME
+	DeltaRuleRALR   uint8 = C.STACK_DELTA_RULE_RA_LR
+
+	DeltaMergeNegative uint8 = C.STACK_DELTA_MERGE_NEGATIVE
 
 	// UnwindCommands from the C header file
 	UnwindCommandInvalid      int32 = C.UNWIND_COMMAND_INVALID

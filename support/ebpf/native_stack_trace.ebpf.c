@@ -75,8 +75,9 @@ BPF_RODATA_VAR(PIDNamespaceLayout, pid_namespace_layout, {})
 // origin_id_sampling is set during load time.
 BPF_RODATA_VAR(u16, origin_id_sampling, 0)
 
-// Maps fileID to the stack delta data of the executable. The inner map is a
-// template: BPF_F_INNER_MAP allows each inner map to have its own size.
+// Maps fileID to the stack delta map of the executable, see the stack delta
+// map layout in types.h. The inner map is a template: BPF_F_INNER_MAP allows
+// each inner map to have its own size.
 struct exe_id_to_stack_deltas_t {
   __uint(type, BPF_MAP_TYPE_HASH_OF_MAPS);
   __type(key, u64);

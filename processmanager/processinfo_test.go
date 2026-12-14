@@ -111,7 +111,8 @@ func (h *testEbpfHandler) UpdateUnwindInfo(uint16, sdtypes.UnwindInfo) error {
 }
 
 func (h *testEbpfHandler) UpdateExeIDToStackDeltas(
-	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc, uint64,
+	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc,
+	[]pmebpf.StackDeltaRule, uint64,
 ) (uint32, error) {
 	h.loadedStackDeltas++
 	// Zero entries means no stack deltas were loaded, so the manager would never unload them.

@@ -420,27 +420,48 @@ func (impl *ebpfMapsImpl) UpdateUnwindInfo(index uint16, value sdtypes.UnwindInf
 			cebpf.UpdateAny))
 }
 
-// Compile-time assertions that a flat delta list is byte-identical to
-// StackDeltaPair entries, so it can be reinterpreted as pairs without a copy.
+// Compile-time assertions mirroring the ones in support/ebpf/types.h.
 var (
-	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaPair{})/(2*unsafe.Sizeof(support.StackDelta{}))-1]
-	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDeltaPair{}.First)]
-	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDeltaPair{}.Second)/unsafe.Sizeof(support.StackDelta{})-1]
-	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDelta{}.AddrLow)]
-	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDelta{}.UnwindInfo)/2-1]
-	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaMeta{})/unsafe.Sizeof(support.StackDeltaPair{})-1]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaMeta{})-8]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaPageDesc{})-8]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaRule{})-8]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaPair{})-8]
 )
 
+// batchInsert writes the 8-byte entries of the parts to the consecutive indexes of
+// an array map starting from zero, without copying them.
+func batchInsert(m *cebpf.Map, parts ...[]byte) error {
+	buf := libpf.GetBuffer(65536)
+	defer libpf.PutBuffer(buf)
+	keys := unsafe.Slice((*uint32)(unsafe.Pointer(unsafe.SliceData(buf))), len(buf)/4)
+	key := uint32(0)
+	for _, part := range parts {
+		entries := unsafe.Slice((*[8]byte)(unsafe.Pointer(unsafe.SliceData(part))), len(part)/8)
+		for len(entries) > 0 {
+			n := min(len(entries), len(keys))
+			for index := range n {
+				keys[index] = key
+				key++
+			}
+			if _, err := m.BatchUpdate(ptrCastMarshaler[uint32](keys[:n]),
+				ptrCastMarshaler[[8]byte](entries[:n]),
+				&cebpf.BatchOptions{Flags: uint64(cebpf.UpdateAny)}); err != nil {
+				return err
+			}
+			entries = entries[n:]
+		}
+	}
+	return nil
+}
+
 // UpdateExeIDToStackDeltas creates a nested map for fileID in the eBPF map exeIDTostack_deltas,
-// and inserts the meta entry, the page descriptors and the stack delta pairs into it.
+// and fills it: see the stack delta map layout in support/ebpf/types.h.
 // Returns the size of the nested map or error.
 func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltas []ebpfapi.StackDelta, pageDescs []ebpfapi.StackDeltaPageDesc,
-	firstPage uint64,
+	rules []ebpfapi.StackDeltaRule, firstPage uint64,
 ) (numEntries uint32, err error) {
-	// The meta entry and the page descriptors precede the pairs.
-	pairBase := 1 + len(pageDescs)
-	n := pairBase + (len(deltas)+1)/2
+	n := 1 + len(pageDescs) + len(rules) + (len(deltas)+1)/2
 	if n > maxStackDeltaEntries {
 		return 0, fmt.Errorf("too many stack delta entries: %d > %d", n, maxStackDeltaEntries)
 	}
@@ -480,62 +501,23 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 		}
 	}()
 
-	// The compile-time assertions above let the flat delta list be reinterpreted
-	// as pairs without a copy; only a final odd delta needs its own update.
-	if bulkPairs := len(deltas) / 2; bulkPairs > 0 {
-		pairs := unsafe.Slice(
-			(*support.StackDeltaPair)(unsafe.Pointer(unsafe.SliceData(deltas))), bulkPairs)
-		pairKeys := make([]uint32, bulkPairs)
-		for index := range pairKeys {
-			pairKeys[index] = uint32(pairBase + index)
-		}
-		_, err = innerMap.BatchUpdate(
-			ptrCastMarshaler[uint32](pairKeys),
-			ptrCastMarshaler[support.StackDeltaPair](pairs),
-			&cebpf.BatchOptions{Flags: uint64(cebpf.UpdateAny)})
-		if err != nil {
-			return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasBatchUpdate,
-				fmt.Errorf("failed to batch insert %d elements for 0x%x "+
-					"into exeIDTostack_deltas: %v",
-					bulkPairs, fileID, err))
-		}
-	}
-	if len(deltas)%2 == 1 {
-		tailKey := uint32(pairBase + len(deltas)/2)
-		lastDelta := deltas[len(deltas)-1]
-		tailPair := support.StackDeltaPair{First: lastDelta, Second: lastDelta}
-		if err = innerMap.Update(unsafe.Pointer(&tailKey), unsafe.Pointer(&tailPair),
-			cebpf.UpdateAny); err != nil {
-			return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasUpdate,
-				fmt.Errorf("failed to insert the last stack delta for 0x%x "+
-					"into exeIDTostack_deltas: %v", fileID, err))
-		}
-	}
-
-	descKeys := make([]uint32, len(pageDescs))
-	for index := range pageDescs {
-		descKeys[index] = uint32(1 + index)
-	}
-	_, err = innerMap.BatchUpdate(
-		ptrCastMarshaler[uint32](descKeys),
-		ptrCastMarshaler[support.StackDeltaPageDesc](pageDescs),
-		&cebpf.BatchOptions{Flags: uint64(cebpf.UpdateAny)})
-	if err != nil {
-		return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasBatchUpdate,
-			fmt.Errorf("failed to batch insert %d page descriptors for 0x%x "+
-				"into exeIDTostack_deltas: %v",
-				len(pageDescs), fileID, err))
-	}
-
-	metaKey := uint32(0)
+	// Pad a final odd delta to a pair.
 	meta := support.StackDeltaMeta{
 		FirstPage: uint32(firstPage),
 		NumPages:  uint32(len(pageDescs)),
 	}
-	if err = innerMap.Update(unsafe.Pointer(&metaKey), unsafe.Pointer(&meta),
-		cebpf.UpdateAny); err != nil {
-		return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasUpdate,
-			fmt.Errorf("failed to insert stack delta meta for 0x%x: %v", fileID, err))
+	var tail []byte
+	if len(deltas)%2 == 1 {
+		last := deltas[len(deltas)-1]
+		tail = pfunsafe.FromPointer(&support.StackDeltaPair{First: last, Second: last})
+	}
+	err = batchInsert(innerMap, pfunsafe.FromPointer(&meta),
+		pfunsafe.FromSlice(pageDescs), pfunsafe.FromSlice(rules),
+		pfunsafe.FromSlice(deltas[:len(deltas)&^1]), tail)
+	if err != nil {
+		return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasBatchUpdate,
+			fmt.Errorf("failed to batch insert %d elements for 0x%x "+
+				"into exeIDTostack_deltas: %v", numEntries, fileID, err))
 	}
 
 	// Publish the completed inner map. The pool takes ownership, also on error.
