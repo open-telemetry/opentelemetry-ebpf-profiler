@@ -49,7 +49,14 @@ GO_TOOLS := -modfile=$(CURDIR)/internal/tools/go.mod
 GO_MODULES := . internal/tools interpreter/go/integrationtests/pprof \
 	tools/coredump tools/luajitoffsets
 
+ifeq ($(MAKELEVEL)$(filter -j%,$(MFLAGS)),0)
+ifneq ($(filter integration-tests,$(MAKECMDGOALS)),)
+# One kernel VM per 4 GiB of available memory, capped at nproc.
+MAKEFLAGS += -j$(or $(shell awk -v n=$(shell nproc) '/^MemAvailable:/ { j = int($$2 / 4194304); if (j > n) j = n; print (j < 1 ? 1 : j) }' /proc/meminfo),1)
+else
 MAKEFLAGS += -j$(shell nproc)
+endif
+endif
 
 JUNIT_OUT_DIR ?= /tmp/testresults
 
@@ -173,9 +180,17 @@ CI_KERNELS = $(shell sed -nE 's/^ *- \{ target_arch: $(TARGET_ARCH), kernel: ([^
 
 # Run on one kernel, or every CI kernel for TARGET_ARCH.
 KERNEL_VERSIONS ?= $(CI_KERNELS)
+ifneq ($(filter integration-tests,$(MAKECMDGOALS)),)
+ifeq ($(strip $(KERNEL_VERSIONS)),)
+$(error KERNEL_VERSIONS is empty)
+endif
+endif
 
 integration-tests: integration-test-binaries
-	QEMU_ARCH=$(ARCH_PREFIX) ./support/run-tests.sh --initramfs support/initramfs-$(TARGET_ARCH).cpio $(KERNEL_VERSIONS)
+	$(MAKE) --no-print-directory -O -k $(addprefix kernel-test-,$(KERNEL_VERSIONS))
+
+kernel-test-%:
+	QEMU_ARCH=$(ARCH_PREFIX) ./support/run-tests.sh --initramfs support/initramfs-$(TARGET_ARCH).cpio $*
 
 processctx-execs:
 	$(MAKE) -C process/processcontext/integrationtests/testdata

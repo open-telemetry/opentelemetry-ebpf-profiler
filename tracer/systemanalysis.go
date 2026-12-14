@@ -26,7 +26,12 @@ var (
 	errSystemAnalysisFailed     = errors.New("system analysis helper failed")
 )
 
-const systemAnalysisRetryTimeout = 250 * time.Millisecond
+const (
+	// Probes fire right away or never, so polling longer before
+	// reattaching does not help.
+	systemAnalysisPollTimeout   = 50 * time.Millisecond
+	systemAnalysisMaxReattaches = 5
+)
 
 // systemAnalysisProgNames maps system analysis work types to program names.
 var systemAnalysisProgNames = map[uint32]string{
@@ -53,7 +58,7 @@ func newSystemAnalysisProbes(coll *cebpf.CollectionSpec, systemAnalysis *cebpf.M
 	}
 }
 
-// ensureAttached loads and attaches the named analysis program on first use.
+// ensureAttached loads and attaches the named analysis program unless already attached.
 func (p *systemAnalysisProbes) ensureAttached(progName string) error {
 	if _, ok := p.links[progName]; ok {
 		return nil
@@ -96,6 +101,14 @@ func (p *systemAnalysisProbes) ensureAttached(progName string) error {
 
 	p.links[progName] = progLink
 	return nil
+}
+
+func (p *systemAnalysisProbes) reattach(progName string) error {
+	if progLink, ok := p.links[progName]; ok {
+		_ = progLink.Close()
+		delete(p.links, progName)
+	}
+	return p.ensureAttached(progName)
 }
 
 func (p *systemAnalysisProbes) Close() {
@@ -168,24 +181,56 @@ func (p *systemAnalysisProbes) execute(work uint32, address libpf.SymbolValue, s
 
 	// The tracepoint services the request on entry of the next syscall of
 	// this thread, which is the lookup below.
+	var start time.Time
+	reattaches := 0
 	err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
 	if err == nil && data.Tid != 0 {
-		start := time.Now()
-		// Under multi-vCPU QEMU TCG the freshly patched tracepoint can be
-		// late to propagate to this vCPU. Keep polling; the request stays
-		// armed for this thread.
-		for ; time.Since(start) < systemAnalysisRetryTimeout; time.Sleep(5 * time.Millisecond) {
-			if err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data)); err != nil || data.Tid == 0 {
+		start = time.Now()
+		deadline := start.Add(systemAnalysisPollTimeout)
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for range ticker.C {
+			err = systemAnalysis.Lookup(unsafe.Pointer(&key0), unsafe.Pointer(&data))
+			if err != nil || data.Tid == 0 {
 				break
 			}
+			if time.Now().Before(deadline) {
+				continue
+			}
+			if reattaches == systemAnalysisMaxReattaches {
+				break
+			}
+			// Under multi-threaded QEMU TCG, a fresh attach occasionally
+			// never fires on any CPU. Detaching rewrites the patched
+			// instruction, which drops the stale translation.
+			// https://gitlab.com/qemu-project/qemu/-/work_items/4669
+			// https://gitlab.com/qemu-project/qemu/-/work_items/5099
+			reattaches++
+			// The armed request survives reattaching.
+			if err = p.reattach(progName); err != nil {
+				return nil, 0, fmt.Errorf("reattach %s: %w", progName, err)
+			}
+			deadline = time.Now().Add(systemAnalysisPollTimeout)
 		}
-		log.Infof("System analysis needed retries, waited %v", time.Since(start))
+		if err == nil && data.Tid == 0 {
+			if reattaches > 0 {
+				log.Warnf("System analysis %s needed %d reattaches, waited %v",
+					progName, reattaches, time.Since(start))
+			} else {
+				log.Infof("System analysis %s needed retries, waited %v",
+					progName, time.Since(start))
+			}
+		}
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get analysis data: %v", err)
 	}
 	if err = validateSystemAnalysisResult(data, address); err != nil {
-		return nil, 0, err
+		if reattaches > 0 {
+			return nil, 0, fmt.Errorf("%s after %d reattaches, waited %v: %w",
+				progName, reattaches, time.Since(start), err)
+		}
+		return nil, 0, fmt.Errorf("%s: %w", progName, err)
 	}
 
 	return data.Code[:size:size], data.Address, nil

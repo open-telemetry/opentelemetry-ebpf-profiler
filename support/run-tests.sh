@@ -65,6 +65,10 @@ download_kernel() (
   command -v docker >/dev/null || fail "Docker is required to download kernel $kernel_version (see support/README.md)"
   # The caller checks this function's status, so failures must return explicitly.
   mkdir -p "$kernel_dir" || return
+  # Serialize downloads: concurrent `docker buildx build` runs race to boot a
+  # stopped docker-container builder.
+  exec {lock_fd}>"$kern_dir/.download.lock" || return
+  flock "$lock_fd" || return
   download_dir="$(mktemp -d "$kernel_dir/.download.XXXXXX")" || return
   trap 'rm -rf "$download_dir"' EXIT
 
@@ -77,6 +81,9 @@ download_kernel() (
 output="$(mktemp -d --suffix=-output)"
 readonly output
 trap '$sudo rm -rf "$output"' EXIT
+# Re-raise rather than exit: a calling shell only abandons a loop when
+# the child was killed by SIGINT. The EXIT trap still runs.
+trap 'trap - INT; kill -INT $$' INT
 
 additionalQemuArgs=""
 kernelCmdline="quiet"
@@ -139,6 +146,7 @@ do
   echo Testing on "${kernel_version}"
   test_log="$output/$kernel_version.log"
   qemu_status=0
+  # Detach stdin so QEMU doesn't put the terminal in raw mode (blocking Ctrl+C).
   $sudo qemu-system-${qemu_arch} ${additionalQemuArgs} \
 	-nographic \
 	-monitor none \
@@ -150,10 +158,12 @@ do
 	-m 4G \
 	-kernel "${kern_dir}/${kernel_version}/vmlinuz" \
 	-initrd "${initramfs_path}" \
-	-append "${kernelCmdline}" || qemu_status=$?
+	-append "${kernelCmdline}" </dev/null || qemu_status=$?
 
   # Qemu disables terminal line-wrapping; restore it after each run.
-  if [[ -t 1 && -n "${TERM:-}" ]]; then
+  # Under make -O, stdout is a temp file even when make writes to a terminal
+  # (in which case GNU Make sets MAKE_TERMOUT).
+  if [[ ( -t 1 || -n "${MAKE_TERMOUT:-}" ) && -n "${TERM:-}" ]]; then
     tput smam || true
   fi
 
