@@ -105,10 +105,12 @@ func stringFromView(v ViewAtReader, offs, endOff int64) ([]byte, bool, error) {
 
 	// The string spans multiple views: assemble it into a pooled buffer.
 	// Pooled buffers are larger than needed for a single string: the caller
-	// must copy the result before releasing it.
+	// must copy the result before releasing it. Most strings fit the small
+	// buffer; it is exchanged for the large one to assemble the rare long
+	// ones (e.g. Go function names of generic instantiations), which also
+	// bounds the string length.
 	buf := GetBuffer(size4k)
-	used := len(chunk)
-	copy(buf, chunk)
+	used := copy(buf, chunk)
 	offs += int64(len(chunk))
 	for offs < endOff {
 		chunk, err = v.ViewAt(offs, 1)
@@ -122,19 +124,24 @@ func stringFromView(v ViewAtReader, offs, endOff int64) ([]byte, bool, error) {
 		if n := endOff - offs; n < int64(len(chunk)) {
 			chunk = chunk[:n]
 		}
-		if idx := bytes.IndexByte(chunk, 0); idx >= 0 {
-			if used+idx > len(buf) {
-				break
-			}
-			copy(buf[used:], chunk[:idx])
-			return buf[:used+idx], true, nil
+		offs += int64(len(chunk))
+		idx := bytes.IndexByte(chunk, 0)
+		if idx >= 0 {
+			chunk = chunk[:idx]
 		}
 		if used+len(chunk) > len(buf) {
-			break
+			if used+len(chunk) > size64k {
+				break
+			}
+			large := GetBuffer(size64k)
+			copy(large, buf[:used])
+			PutBuffer(buf)
+			buf = large
 		}
-		copy(buf[used:], chunk)
-		used += len(chunk)
-		offs += int64(len(chunk))
+		used += copy(buf[used:], chunk)
+		if idx >= 0 {
+			return buf[:used], true, nil
+		}
 	}
 	PutBuffer(buf)
 	return nil, false, ErrNoString

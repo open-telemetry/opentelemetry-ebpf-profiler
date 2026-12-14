@@ -50,6 +50,9 @@ const (
 	// sparseIndexStep is the interval of the function lookup map entries stored
 	// in the in-memory sparse index.
 	sparseIndexStep = 256
+	// maxGoFuncs is the maximum number of functions accepted in .gopclntab.
+	// It bounds the allocations based on the untrusted header value.
+	maxGoFuncs = 1 << 24
 
 	// funcDataCacheSize is the maximum number of cached function data entries.
 	funcDataCacheSize = 1024
@@ -622,9 +625,11 @@ func NewGopclntab(ef *pfelf.File) (g *Gopclntab, err error) {
 		g.filetabOffset >= g.pctabOffset ||
 		g.pctabOffset >= g.pclnOffset ||
 		g.pclnOffset >= pclntabSize ||
+		hdr.numFuncs > maxGoFuncs ||
 		hdr.numFuncs >= uint64(pclntabSize-g.pclnOffset)/uint64(g.funcMapSize) {
-		return nil, fmt.Errorf("corrupt header (%x < %x < %x < %x < %x)",
-			g.funcnameOffset, g.cuOffset, g.filetabOffset, g.pctabOffset, g.pclnOffset)
+		return nil, fmt.Errorf("corrupt header (%x < %x < %x < %x < %x, %d functions)",
+			g.funcnameOffset, g.cuOffset, g.filetabOffset, g.pctabOffset, g.pclnOffset,
+			hdr.numFuncs)
 	}
 
 	g.pcval = newPcvalDecoder(g.readerAt, g.pclntabOffset+g.pctabOffset, g.pclntabOffset+g.pclnOffset, g.quantum)
@@ -706,6 +711,7 @@ func (g *Gopclntab) initSymbolization() error {
 	// of Go code: it holds the end pc of the last function, and is recorded
 	// to bound the last window. Only these entries are read here: the map
 	// entries used by a lookup are validated at the lookup time.
+	// The allocation is bounded by maxGoFuncs.
 	sparse := make([]uint32, 0, g.numFuncs/sparseIndexStep+2)
 	var start, prev uint64
 	for idx := 0; ; idx = min(idx+sparseIndexStep, g.numFuncs) {

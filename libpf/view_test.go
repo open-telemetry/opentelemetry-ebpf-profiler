@@ -170,21 +170,28 @@ func TestUnsafeStringFromView(t *testing.T) {
 }
 
 func TestStringFromViewAssemblyCap(t *testing.T) {
-	// Multi-view strings are capped to 4 KiB: longer names are reported
-	// as missing.
-	long := strings.Repeat("x", 5000)
-	data := append([]byte(long), 0)
-	v := &fakeViewReader{data: data, region: 512}
-	_, err := libpf.StringFromView(v, 0, int64(len(data)))
-	require.ErrorIs(t, err, libpf.ErrNoString)
+	// Multi-view strings are assembled up to 64 KiB, including the sizes
+	// around the small and the large assembly buffer.
+	for _, size := range []int{4095, 4096, 4097, 5000, 65535, 65536} {
+		want := strings.Repeat("y", size)
+		data := append([]byte(want), 0)
+		v := &fakeViewReader{data: data, region: 512}
+		s, err := libpf.StringFromView(v, 0, int64(len(data)))
+		require.NoError(t, err, "size %d", size)
+		require.Equal(t, want, s)
 
-	// A string of exactly the buffer size still assembles.
-	short := strings.Repeat("y", 4096)
-	data = append([]byte(short), 0)
-	v = &fakeViewReader{data: data, region: 512}
-	s, err := libpf.StringFromView(v, 0, int64(len(data)))
-	require.NoError(t, err)
-	require.Equal(t, short, s)
+		is, err := libpf.InternFromView(v, 0, int64(len(data)))
+		require.NoError(t, err, "size %d", size)
+		require.Equal(t, want, is.String())
+	}
+
+	// Longer strings are reported as missing.
+	for _, size := range []int{65537, 70000} {
+		data := append([]byte(strings.Repeat("x", size)), 0)
+		v := &fakeViewReader{data: data, region: 512}
+		_, err := libpf.StringFromView(v, 0, int64(len(data)))
+		require.ErrorIs(t, err, libpf.ErrNoString, "size %d", size)
+	}
 }
 
 func TestStringFromViewErrorPropagation(t *testing.T) {
