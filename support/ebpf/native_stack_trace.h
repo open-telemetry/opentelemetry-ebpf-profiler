@@ -26,19 +26,20 @@ static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, 
   u64 exe_id = state->text_section_id;
   u64 offset = state->text_section_offset - (u64)state->return_address;
 
-  // Look up the stack delta data location for this executable.
+  // Look up the stack delta data of this executable.
   DEBUG_PRINT("Look up stack delta for %lx:%lx", exe_id, offset);
-  StackDeltaMeta *meta = bpf_map_lookup_elem(&exe_id_to_stackdelta_meta, &exe_id);
-  if (!meta) {
+  void *inner_map = bpf_map_lookup_elem(&exe_id_to_stack_deltas, &exe_id);
+  if (!inner_map) {
   err_lookup_text_section:
     DEBUG_PRINT("No stack delta data for %lx:%lx", exe_id, offset);
     state->error_metric = metricID_UnwindNativeErrLookupTextSection;
     return ERR_NATIVE_LOOKUP_TEXT_SECTION;
   }
 
-  void *inner_map = bpf_map_lookup_elem(&exe_id_to_stack_deltas, &exe_id);
-  if (!inner_map) {
-    DEBUG_PRINT("Failure to look up inner map for text section %lx", exe_id);
+  u32 metaIdx          = 0;
+  StackDeltaMeta *meta = bpf_map_lookup_elem(inner_map, &metaIdx);
+  if (!meta) {
+    DEBUG_PRINT("Failure to look up stack delta meta for text section %lx", exe_id);
     state->error_metric = metricID_UnwindNativeErrLookupStackDeltaInnerMap;
     return ERR_NATIVE_LOOKUP_STACK_DELTA_INNER_MAP;
   }
@@ -51,7 +52,7 @@ static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, 
   if (page - firstPage >= meta->numPages) {
     goto stack_delta_invalid;
   }
-  u32 pageIdx              = (u32)(page - firstPage);
+  u32 pageIdx              = (u32)(page - firstPage) + 1;
   StackDeltaPageDesc *desc = bpf_map_lookup_elem(inner_map, &pageIdx);
   if (!desc) {
     goto err_lookup_text_section;

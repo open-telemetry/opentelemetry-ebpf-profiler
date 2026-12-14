@@ -1047,16 +1047,18 @@ _Static_assert(
   sizeof(struct StackDeltaPageDesc) == sizeof(struct StackDeltaPair),
   "StackDeltaPageDesc and StackDeltaPair sizes must equal");
 
-// StackDeltaMeta locates the stack delta data of an executable in its stack
-// delta map: the map holds the page descriptors first, and the stack delta
-// pairs after them. All values fit 32 bits: the page numbers are 64kB offsets
-// of the user space text.
+// StackDeltaMeta is the first entry of the stack delta map of an executable.
+// The map holds the page descriptors after it, and then the stack delta
+// pairs. All values fit 32 bits: the page numbers are 64kB offsets of the
+// user space text.
 typedef struct StackDeltaMeta {
   u32 firstPage; // page number of the first StackDeltaPageDesc entry
   u32 numPages;  // number of StackDeltaPageDesc entries
 } StackDeltaMeta;
 
-_Static_assert(sizeof(struct StackDeltaMeta) == 8, "StackDeltaMeta must pack to 8 bytes");
+_Static_assert(
+  sizeof(struct StackDeltaMeta) == sizeof(struct StackDeltaPair),
+  "StackDeltaMeta and StackDeltaPair sizes must equal");
 
 // unwindInfo flag indicating that the value is UNWIND_COMMAND_* value and not an index to
 // the unwind info array.

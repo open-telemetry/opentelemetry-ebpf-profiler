@@ -126,8 +126,6 @@ func __bpf_map_lookup_elem(id C.u64, mapdef unsafe.Pointer, keyptr unsafe.Pointe
 				return val
 			}
 		}
-	case unsafe.Pointer(&C.exe_id_to_stackdelta_meta):
-		return ctx.exeIDToStackDeltaMeta[*(*C.u64)(keyptr)]
 	case unsafe.Pointer(&C.exe_id_to_stack_deltas):
 		ctx.stackDeltaFileID = *(*C.u64)(keyptr)
 		return stackDeltaInnerMap

@@ -113,15 +113,6 @@ struct interpreter_offsets_t {
   __uint(max_entries, 256);
 } interpreter_offsets SEC(".maps");
 
-// Maps fileID to the location of the stack delta data of the executable in its
-// stack delta map.
-struct exe_id_to_stackdelta_meta_t {
-  __uint(type, BPF_MAP_TYPE_HASH);
-  __type(key, u64);
-  __type(value, StackDeltaMeta);
-  __uint(max_entries, 4096);
-} exe_id_to_stackdelta_meta SEC(".maps");
-
 #include "native_stack_trace.h"
 
 // unwind_native is the tail call destination for PROG_UNWIND_NATIVE.

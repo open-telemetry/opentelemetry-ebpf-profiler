@@ -743,8 +743,6 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 
 	adaption["pid_page_to_mapping_info"] = 1 << uint32(pidPageMappingInfoSize+cfg.MapScaleFactor)
 
-	adaption["exe_id_to_stackdelta_meta"] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
-
 	// Allow for 1s of 'burst' trace data (sizing by Trace length worst-case).
 	// As CPU hot-plugging during runtime is currently not supported use the number of online CPUs
 	// rather than runtime.NumCPU(), which only reflects the CPUs this process may be scheduled on

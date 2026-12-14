@@ -175,18 +175,22 @@ func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 ) (uint32, error) {
 	ctx := emc.ctx
 	entSize := int(C.sizeof_StackDeltaPair)
-	numEntries := len(pageDescs) + (len(deltaArrays)+1)/2
+	// The meta entry and the page descriptors precede the stack delta pairs.
+	base := 1 + len(pageDescs)
+	numEntries := base + (len(deltaArrays)+1)/2
 	deltas := C.malloc(C.size_t(numEntries * entSize))
-	// The page descriptors precede the stack delta pairs.
+	*(*C.StackDeltaMeta)(deltas) = C.StackDeltaMeta{
+		firstPage: C.u32(firstPage),
+		numPages:  C.u32(len(pageDescs)),
+	}
 	for index, desc := range pageDescs {
-		entry := (*C.StackDeltaPageDesc)(unsafe.Add(deltas, uintptr(index*entSize)))
+		entry := (*C.StackDeltaPageDesc)(unsafe.Add(deltas, uintptr((1+index)*entSize)))
 		*entry = C.StackDeltaPageDesc{
 			firstPair:    C.u32(desc.FirstPair),
 			numPairs:     C.u16(desc.NumPairs),
 			fallbackInfo: C.u16(desc.FallbackInfo),
 		}
 	}
-	base := len(pageDescs)
 	for index, delta := range deltaArrays {
 		pair := (*C.StackDeltaPair)(unsafe.Add(deltas, uintptr((base+index/2)*entSize)))
 		if index%2 == 0 {
@@ -202,12 +206,6 @@ func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 		}
 	}
 	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = deltas
-	meta := C.malloc(C.sizeof_StackDeltaMeta)
-	*(*C.StackDeltaMeta)(meta) = C.StackDeltaMeta{
-		firstPage: C.u32(firstPage),
-		numPages:  C.u32(len(pageDescs)),
-	}
-	ctx.exeIDToStackDeltaMeta[C.u64(fileID)] = meta
 	return uint32(numEntries), nil
 }
 
@@ -217,10 +215,6 @@ func (emc *ebpfMapsCoredump) DeleteExeIDToStackDeltas(fileID host.FileID) error 
 	if value, ok := ctx.exeIDToStackDeltaMaps[key]; ok {
 		C.free(value)
 		delete(ctx.exeIDToStackDeltaMaps, key)
-	}
-	if meta, ok := ctx.exeIDToStackDeltaMeta[key]; ok {
-		C.free(meta)
-		delete(ctx.exeIDToStackDeltaMeta, key)
 	}
 	return nil
 }

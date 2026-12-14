@@ -66,7 +66,6 @@ type ExecutableInfo struct {
 //
 // The manager is responsible for managing entries in the following BPF maps:
 //
-// - exe_id_to_stackdelta_meta
 // - exe_id_to_stack_deltas
 // - unwind_info_array
 // - interpreter_offsets
@@ -301,7 +300,6 @@ type executableInfoManagerState struct {
 	// executables is the primary mapping from file ID to executable information. Entries are
 	// managed with reference counting and are synchronized with various eBPF maps:
 	//
-	// - exe_id_to_stackdelta_meta
 	// - exe_id_to_stack_deltas
 	executables map[host.FileID]*entry
 
@@ -500,10 +498,10 @@ func (state *executableInfoManagerState) loadDeltas(
 	// the pair region, which the inner map holds after the page descriptors.
 	closePage()
 
-	// The page descriptors precede the pair region in the inner map: offset
-	// the FirstPair values by the descriptor count to index the pairs.
+	// The meta entry and the page descriptors precede the pair region in the
+	// inner map: offset the FirstPair values by their count to index the pairs.
 	for index := range pageDescs {
-		pageDescs[index].FirstPair += uint32(len(pageDescs))
+		pageDescs[index].FirstPair += uint32(1 + len(pageDescs))
 	}
 
 	// Update data to eBPF

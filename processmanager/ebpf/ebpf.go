@@ -57,11 +57,10 @@ type ebpfMapsImpl struct {
 	ThreadContextProcs *cebpf.Map `name:"thread_context_procs"`
 
 	// Stackdelta and process related eBPF maps
-	ExeIDToStackDeltas    *cebpf.Map `name:"exe_id_to_stack_deltas"`
-	ExeIDToStackDeltaMeta *cebpf.Map `name:"exe_id_to_stackdelta_meta"`
-	PidPageToMappingInfo  *cebpf.Map `name:"pid_page_to_mapping_info"`
-	UnwindInfoArray       *cebpf.Map `name:"unwind_info_array"`
-	ReportedPIDs          *cebpf.Map `name:"reported_pids"`
+	ExeIDToStackDeltas   *cebpf.Map `name:"exe_id_to_stack_deltas"`
+	PidPageToMappingInfo *cebpf.Map `name:"pid_page_to_mapping_info"`
+	UnwindInfoArray      *cebpf.Map `name:"unwind_info_array"`
+	ReportedPIDs         *cebpf.Map `name:"reported_pids"`
 
 	// Template used to create the inner maps of ExeIDToStackDeltas
 	stackdeltaInnerMapTemplate *cebpf.MapSpec
@@ -425,17 +424,19 @@ var (
 	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDeltaPair{}.Second)/unsafe.Sizeof(support.StackDelta{})-1]
 	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDelta{}.AddrLow)]
 	_ = [1]struct{}{}[unsafe.Offsetof(support.StackDelta{}.UnwindInfo)/2-1]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaMeta{})/unsafe.Sizeof(support.StackDeltaPair{})-1]
 )
 
 // UpdateExeIDToStackDeltas creates a nested map for fileID in the eBPF map exeIDTostack_deltas,
-// inserts the page descriptors followed by the stack delta pairs into it, and updates the
-// exe_id_to_stackdelta_meta map routing lookups to the nested map. Returns the size of
-// the nested map or error.
+// and inserts the meta entry, the page descriptors and the stack delta pairs into it.
+// Returns the size of the nested map or error.
 func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltas []ebpfapi.StackDelta, pageDescs []ebpfapi.StackDeltaPageDesc,
 	firstPage uint64,
 ) (numEntries uint32, err error) {
-	n := len(pageDescs) + (len(deltas)+1)/2
+	// The meta entry and the page descriptors precede the pairs.
+	pairBase := 1 + len(pageDescs)
+	n := pairBase + (len(deltas)+1)/2
 	if n > maxStackDeltaEntries {
 		return 0, fmt.Errorf("too many stack delta entries: %d > %d", n, maxStackDeltaEntries)
 	}
@@ -462,36 +463,14 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 		}
 	}()
 
-	// We continue updating the inner map after enqueueing the update to the
-	// outer map. Both the async update pool and our code below need an open
-	// file descriptor to work, and we don't know which will complete first.
-	// We thus clone the FD, transfer ownership of the clone to the update
-	// pool and continue using our original FD whose lifetime is now no longer
-	// tied to the FD used in the updater pool.
-	innerMapCloned, err := innerMap.Clone()
-	if err != nil {
-		return 0, fmt.Errorf("failed to clone inner map: %v", err)
-	}
-
-	if err = impl.updateWorkers.EnqueueUpdate(outerMap, fileID, innerMapCloned); err != nil {
-		return 0, err
-	}
-	defer func() {
-		if err != nil {
-			impl.updateWorkers.EnqueueUpdate(outerMap, fileID, nil)
-		}
-	}()
-
-	// Write the page descriptors first, then the stack delta pairs. The
-	// compile-time assertions above let the flat delta list be reinterpreted
+	// The compile-time assertions above let the flat delta list be reinterpreted
 	// as pairs without a copy; only a final odd delta needs its own update.
-	numPages := len(pageDescs)
 	if bulkPairs := len(deltas) / 2; bulkPairs > 0 {
 		pairs := unsafe.Slice(
 			(*support.StackDeltaPair)(unsafe.Pointer(unsafe.SliceData(deltas))), bulkPairs)
 		pairKeys := make([]uint32, bulkPairs)
 		for index := range pairKeys {
-			pairKeys[index] = uint32(numPages + index)
+			pairKeys[index] = uint32(pairBase + index)
 		}
 		_, err = innerMap.BatchUpdate(
 			ptrCastMarshaler[uint32](pairKeys),
@@ -505,7 +484,7 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 		}
 	}
 	if len(deltas)%2 == 1 {
-		tailKey := uint32(numPages + len(deltas)/2)
+		tailKey := uint32(pairBase + len(deltas)/2)
 		lastDelta := deltas[len(deltas)-1]
 		tailPair := support.StackDeltaPair{First: lastDelta, Second: lastDelta}
 		if err = innerMap.Update(unsafe.Pointer(&tailKey), unsafe.Pointer(&tailPair),
@@ -518,7 +497,7 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 
 	descKeys := make([]uint32, len(pageDescs))
 	for index := range pageDescs {
-		descKeys[index] = uint32(index)
+		descKeys[index] = uint32(1 + index)
 	}
 	_, err = innerMap.BatchUpdate(
 		ptrCastMarshaler[uint32](descKeys),
@@ -531,14 +510,25 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 				len(pageDescs), fileID, err))
 	}
 
+	metaKey := uint32(0)
 	meta := support.StackDeltaMeta{
 		FirstPage: uint32(firstPage),
 		NumPages:  uint32(len(pageDescs)),
 	}
-	if err = impl.ExeIDToStackDeltaMeta.Update(unsafe.Pointer(&fileID), unsafe.Pointer(&meta),
+	if err = innerMap.Update(unsafe.Pointer(&metaKey), unsafe.Pointer(&meta),
 		cebpf.UpdateAny); err != nil {
-		return 0, impl.trackMapError(metrics.IDExeIDToStackDeltaMetaUpdate,
+		return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasUpdate,
 			fmt.Errorf("failed to insert stack delta meta for 0x%x: %v", fileID, err))
+	}
+
+	// Publish the inner map only now that it is complete. The update pool
+	// takes the ownership of the cloned FD.
+	innerMapCloned, err := innerMap.Clone()
+	if err != nil {
+		return 0, fmt.Errorf("failed to clone inner map: %v", err)
+	}
+	if err = impl.updateWorkers.EnqueueUpdate(outerMap, fileID, innerMapCloned); err != nil {
+		return 0, err
 	}
 
 	return numEntries, nil
@@ -546,12 +536,6 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 
 // DeleteExeIDToStackDeltas removes all eBPF stack delta entries for given fileID.
 func (impl *ebpfMapsImpl) DeleteExeIDToStackDeltas(fileID host.FileID) error {
-	// Remove the metadata first so ebpf will not see an inconsistent state.
-	if err := impl.ExeIDToStackDeltaMeta.Delete(unsafe.Pointer(&fileID)); err != nil &&
-		!errors.Is(err, cebpf.ErrKeyNotExist) {
-		return impl.trackMapError(metrics.IDExeIDToStackDeltaMetaDelete, err)
-	}
-
 	// Deleting the entry from the outer maps deletes also the entries of the inner
 	// map associated with this outer key.
 	impl.updateWorkers.EnqueueUpdate(impl.ExeIDToStackDeltas, fileID, nil)

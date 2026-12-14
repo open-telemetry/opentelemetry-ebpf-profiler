@@ -2298,6 +2298,7 @@
     "id": 313
   },
   {
+    "obsolete": true,
     "description": "Number of times updating an element in exeIDToStackDeltaMeta failed",
     "type": "counter",
     "name": "ExeIDToStackDeltaMetaUpdate",
@@ -2305,6 +2306,7 @@
     "id": 314
   },
   {
+    "obsolete": true,
     "description": "Number of times deleting an element from exeIDToStackDeltaMeta failed",
     "type": "counter",
     "name": "ExeIDToStackDeltaMetaDelete",

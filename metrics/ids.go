@@ -698,12 +698,6 @@ const (
 	// Number of times updating an element in usdt_specs failed
 	IDUSDTSpecsUpdate = 313
 
-	// Number of times updating an element in exeIDToStackDeltaMeta failed
-	IDExeIDToStackDeltaMetaUpdate = 314
-
-	// Number of times deleting an element from exeIDToStackDeltaMeta failed
-	IDExeIDToStackDeltaMetaDelete = 315
-
 	// Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included
 	IDStackDeltaInnerBytes = 316
 
