@@ -360,14 +360,14 @@ func locateGoPclntab(ef *pfelf.File) (fileoff, size int64, err error) {
 		return 0, 0, fmt.Errorf("invalid .gopclntab symbols: %v-%v", start, end)
 	}
 
-	p := ef.ProgByVirtualAddress(uint64(start))
-	if p == nil {
+	fileoff, avail, ok := ef.FileOffsetByVirtualAddress(uint64(start))
+	if !ok {
 		return 0, 0, errors.New(".gopclntab virtual address is unmappable")
 	}
-	if uint64(end)-p.Vaddr > p.Filesz {
+	if uint64(end-start) > uint64(avail) {
 		return 0, 0, fmt.Errorf(".gopclntab end %v is outside its segment", end)
 	}
-	return int64(p.Off) + int64(start) - int64(p.Vaddr), int64(end - start), nil
+	return fileoff, int64(end - start), nil
 }
 
 // Gopclntab is the API for extracting data from .gopclntab

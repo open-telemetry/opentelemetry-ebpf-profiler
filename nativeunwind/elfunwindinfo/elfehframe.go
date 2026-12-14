@@ -1012,15 +1012,13 @@ func readEhframe(ef *pfelf.File) (elfRegion, error) {
 		return elfRegion{}, fmt.Errorf("eh_frame_hdr frame pointer: %v", err)
 	}
 
-	p := ef.ProgByVirtualAddress(uint64(framePtr))
-	if p == nil {
+	fileoffset, length, ok := ef.FileOffsetByVirtualAddress(uint64(framePtr))
+	if !ok {
 		return elfRegion{}, fmt.Errorf("eh_frame_hdr: unmappable frame pointer %x", framePtr)
 	}
-
-	fileoffset := p.Off + uint64(framePtr) - p.Vaddr
 	return elfRegion{
-		offset: int64(fileoffset),
-		length: int64(p.Filesz + p.Off - fileoffset),
+		offset: fileoffset,
+		length: length,
 		vaddr:  uint64(framePtr),
 	}, nil
 }

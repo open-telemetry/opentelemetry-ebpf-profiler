@@ -93,8 +93,7 @@ func stringFromView(v ViewAtReader, offs, endOff int64) ([]byte, bool, error) {
 	// buffer; it is exchanged for the large one to assemble the rare long
 	// ones (e.g. Go function names of generic instantiations), which also
 	// bounds the string length.
-	// The first view may already exceed the small buffer when the reader
-	// serves large contiguous views.
+	// The first view may already exceed the small buffer.
 	bufSize := size4k
 	if len(chunk) > size4k {
 		if len(chunk) > size64k {

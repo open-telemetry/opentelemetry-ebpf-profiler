@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/testsupport"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
 	"go.opentelemetry.io/ebpf-profiler/libpf/readatbuf"
 )
 
@@ -233,6 +234,54 @@ func TestParseGoBuildinfoFallback(t *testing.T) {
 			assert.Equal(t, tc.wantVersion, ef.GoVersion())
 		})
 	}
+}
+
+func TestReadString(t *testing.T) {
+	// The string data crosses a page boundary of the reader.
+	const (
+		vaddr   = 0x1000
+		fileOff = 0x10
+		strOff  = 0x3c
+	)
+	want := "go1.17.13"
+	data := make([]byte, 0x80)
+	binary.LittleEndian.PutUint64(data[fileOff:], vaddr+strOff-fileOff)
+	binary.LittleEndian.PutUint64(data[fileOff+8:], uint64(len(want)))
+	copy(data[strOff:], want)
+
+	cache, err := readatbuf.New(bytes.NewReader(data), 0x40, 2)
+	require.NoError(t, err)
+	ef := &File{elfReader: cache}
+	ef.loadData = []*Prog{{
+		ProgHeader: elf.ProgHeader{
+			Type: elf.PT_LOAD, Off: fileOff, Vaddr: vaddr,
+			Filesz: uint64(len(data) - fileOff), Memsz: 0x1000,
+		},
+		elfReader: cache,
+	}}
+
+	rdr := pfbufio.Reader{}
+	defer rdr.Release()
+
+	s, err := ef.readString(&rdr, vaddr)
+	require.NoError(t, err)
+	require.Equal(t, want, s)
+
+	// Unmapped address, and truncated header.
+	_, err = ef.readString(&rdr, 0x100)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+	_, err = ef.readString(&rdr, vaddr+uint64(len(data))-fileOff-8)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+
+	// Truncated and too large string.
+	binary.LittleEndian.PutUint64(data[fileOff+8:], uint64(len(data)))
+	cache.InvalidateCache()
+	_, err = ef.readString(&rdr, vaddr)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+	binary.LittleEndian.PutUint64(data[fileOff+8:], maxBytesSmallSection)
+	cache.InvalidateCache()
+	_, err = ef.readString(&rdr, vaddr)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
 }
 
 func TestGetGoBuildID(t *testing.T) {

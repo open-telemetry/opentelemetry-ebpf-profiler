@@ -195,8 +195,7 @@ func TestStringFromViewAssemblyCap(t *testing.T) {
 }
 
 func TestStringFromViewLargeViews(t *testing.T) {
-	// The reader may serve views larger than the small assembly buffer:
-	// the string must be assembled without dropping any of the view data.
+	// Views larger than the small assembly buffer must not lose data.
 	var sb strings.Builder
 	for i := 0; sb.Len() < 12000; i++ {
 		fmt.Fprintf(&sb, "%d,", i)
@@ -214,8 +213,7 @@ func TestStringFromViewLargeViews(t *testing.T) {
 		require.Equal(t, want, is.String(), "region %d", region)
 	}
 
-	// A first view exceeding the maximum string length is reported as a
-	// missing string.
+	// A first view exceeding the maximum string length.
 	data = append([]byte(strings.Repeat("x", 80000)), 0)
 	v := &fakeViewReader{data: data, region: 70000}
 	_, err := libpf.StringFromView(v, 0, int64(len(data)))

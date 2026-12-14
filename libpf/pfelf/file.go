@@ -673,6 +673,17 @@ func (f *File) ProgByVirtualAddress(addr uint64) *Prog {
 	return nil
 }
 
+// FileOffsetByVirtualAddress translates a virtual address to a file offset,
+// and returns the size of the file backed data left in its segment.
+func (f *File) FileOffsetByVirtualAddress(addr uint64) (offs, size int64, ok bool) {
+	ph := f.ProgByVirtualAddress(addr)
+	if ph == nil || addr-ph.Vaddr >= ph.Filesz {
+		return 0, 0, false
+	}
+	delta := addr - ph.Vaddr
+	return int64(ph.Off + delta), int64(ph.Filesz - delta), true
+}
+
 // SymbolData reads and returns the data associated with given dynamic symbol.
 // The maximum data read is capped to maxSize.
 func (f *File) SymbolData(name libpf.SymbolName, maxSize uint) (*libpf.Symbol, []byte, error) {
@@ -1137,16 +1148,13 @@ func (f *File) readAndMatchSymbol(n uint32, name libpf.SymbolName) (libpf.Symbol
 		f.symbolsAddr+int64(n)*symSz); err != nil {
 		return libpf.Symbol{}, false
 	}
-	// Verify that name matches. The read is bounded to the expected name
-	// and its terminator: a longer string is reported as missing.
-	nameAddr := uint64(f.stringsAddr) + uint64(sym.Name)
-	ph := f.ProgByVirtualAddress(nameAddr)
-	if ph == nil || nameAddr-ph.Vaddr >= ph.Filesz {
+	// Verify that name matches, reading at most the expected length
+	nameOff, size, ok := f.FileOffsetByVirtualAddress(uint64(f.stringsAddr) + uint64(sym.Name))
+	if !ok {
 		return libpf.Symbol{}, false
 	}
-	nameOff := int64(ph.Off + nameAddr - ph.Vaddr)
-	endOff := min(int64(ph.Off+ph.Filesz), nameOff+int64(len(name))+1)
-	sname, err := libpf.UnsafeStringFromView(ph.elfReader, nameOff, endOff)
+	endOff := nameOff + min(size, int64(len(name))+1)
+	sname, err := libpf.UnsafeStringFromView(f.elfReader, nameOff, endOff)
 	if err != nil || sname != string(name) {
 		return libpf.Symbol{}, false
 	}
@@ -1396,21 +1404,31 @@ func decodeString(rdr *pfbufio.Reader) (string, error) {
 	return rdr.ReadStringN(int(size))
 }
 
-func readString(r io.ReaderAt, addr uint64) (string, error) {
-	var addrAndSize [16]byte
+// readString reads the Go string at addr. The result aliases the rdr buffer.
+func (f *File) readString(rdr *pfbufio.Reader, addr uint64) (string, error) {
+	const hdrSize = 16
 
-	if _, err := r.ReadAt(addrAndSize[:], int64(addr)); err != nil {
+	offs, avail, ok := f.FileOffsetByVirtualAddress(addr)
+	if !ok || avail < hdrSize {
+		return "", errNoGoBuildinfo
+	}
+	rdr.InitFromView(f.elfReader, offs, hdrSize)
+	hdr, err := rdr.ReadN(hdrSize)
+	if err != nil {
 		return "", err
 	}
-	addr = binary.LittleEndian.Uint64(addrAndSize[0:])
-	size := binary.LittleEndian.Uint64(addrAndSize[8:])
+	addr = binary.LittleEndian.Uint64(hdr[0:])
+	size := binary.LittleEndian.Uint64(hdr[8:])
 	if size >= maxBytesSmallSection {
 		return "", errNoGoBuildinfo
 	}
 
-	val := make([]byte, size)
-	_, err := r.ReadAt(val, int64(addr))
-	return pfunsafe.ToString(val), err
+	offs, avail, ok = f.FileOffsetByVirtualAddress(addr)
+	if !ok || uint64(avail) < size {
+		return "", errNoGoBuildinfo
+	}
+	rdr.InitFromView(f.elfReader, offs, int64(size))
+	return rdr.ReadStringN(int(size))
 }
 
 func (f *File) parseGoBuildinfo() error {
@@ -1492,7 +1510,7 @@ func (f *File) parseGoBuildinfo() error {
 		}
 		verPtr := binary.LittleEndian.Uint64(ptrs[0:])
 
-		ver, err := readString(f, verPtr)
+		ver, err := f.readString(&rdr, verPtr)
 		if err != nil {
 			return err
 		}
