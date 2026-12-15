@@ -162,7 +162,7 @@ func (p *probe) attachPrograms(ebpfProgs map[string]*cebpf.Program, probeCtx *tr
 
 	tpLink, err := link.Tracepoint("sched", "sched_switch", tpProg, nil)
 	if err != nil {
-		return fmt.Errorf("attaching sched_switch tracepoint: %w", err)
+		return errors.Join(fmt.Errorf("attaching sched_switch tracepoint: %w", err), p.Unload())
 	}
 	p.links = append(p.links, tpLink)
 

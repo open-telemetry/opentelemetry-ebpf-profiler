@@ -701,8 +701,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 
 		if mappingNeeded {
 			var fm libpf.FrameMapping
+			identity := mappingIdentity(&m)
 			if oldm, ok := mpRemove[m.Vaddr]; ok {
-				if oldm.Length == m.Length && oldm.Device == m.Device && oldm.Inode == m.Inode {
+				if oldm.identity == identity {
 					delete(mpRemove, m.Vaddr)
 					fm = oldm.FrameMapping
 				}
@@ -728,11 +729,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 				interpretersValid[key] = libpf.Void{}
 
 				mappings = append(mappings, Mapping{
-					Vaddr:        libpf.Address(m.Vaddr),
-					Length:       m.Length,
-					Device:       m.Device,
-					Inode:        m.Inode,
 					FrameMapping: fm,
+					Vaddr:        libpf.Address(m.Vaddr),
+					identity:     identity,
 				})
 				if newMapping {
 					mpAdd = append(mpAdd, &mappings[len(mappings)-1])
@@ -746,13 +745,29 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	elapsed := time.Since(start)
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
+	if errors.Is(err, process.ErrCallbackStopped) {
+		// Defensive: the current callback does not stop early, but the
+		// IterateMappings contract allows it. Treat as non-fatal and
+		// continue with whatever mappings were collected so far.
+		err = nil
+	}
+
+	// The error paths below keep the interpreters attached in the callback.
+	if collectAnonymousMappings != previousAnonymousMappingsWanted {
+		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
+			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
+		} else {
+			previousAnonymousMappingsWanted = collectAnonymousMappings
+		}
+	}
+
 	if err != nil {
+		// newFrameMapping took a reference on the executable of each new mapping.
+		// The branches below discard this read, so nothing else would drop them.
+		for _, m := range mpAdd {
+			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+		}
 		switch {
-		case errors.Is(err, process.ErrCallbackStopped):
-			// Defensive: the current callback does not stop early, but the
-			// IterateMappings contract allows it. Treat as non-fatal and
-			// continue with whatever mappings were collected so far.
-			err = nil
 		case os.IsPermission(err):
 			// Ignore the synchronization completely in case of permission
 			// error. This implies the process is still alive, but we cannot

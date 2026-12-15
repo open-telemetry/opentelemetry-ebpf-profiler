@@ -67,6 +67,9 @@ func (td *testInterpreterData) Attach(ebpf interpreter.EbpfHandler, pid libpf.PI
 func (td *testInterpreterData) Unload(interpreter.EbpfHandler) {}
 
 type testEbpfHandler struct {
+	// loadedStackDeltas counts the executables whose stack deltas are in the eBPF maps.
+	loadedStackDeltas int
+
 	pidPageMappingInfoUpdates []struct {
 		pid    libpf.PID
 		prefix lpm.Prefix
@@ -110,10 +113,13 @@ func (h *testEbpfHandler) UpdateUnwindInfo(uint16, sdtypes.UnwindInfo) error {
 func (h *testEbpfHandler) UpdateExeIDToStackDeltas(
 	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc, uint64,
 ) (uint16, error) {
-	return 0, nil
+	h.loadedStackDeltas++
+	// A zero map ID means no stack deltas were loaded, so the manager would never unload them.
+	return 1, nil
 }
 
 func (h *testEbpfHandler) DeleteExeIDToStackDeltas(host.FileID, uint16) error {
+	h.loadedStackDeltas--
 	return nil
 }
 
@@ -450,10 +456,6 @@ func TestSynchronizeProcessSkipsDllMappingsWithoutAnonymousMappingInterest(t *te
 			pid: {
 				mappings: []Mapping{
 					{
-						Vaddr:  libpf.Address(interpreterMapping.Vaddr),
-						Length: interpreterMapping.Length,
-						Device: interpreterMapping.Device,
-						Inode:  interpreterMapping.Inode,
 						FrameMapping: libpf.NewFrameMapping(libpf.FrameMappingData{
 							File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
 								FileID:   libpf.NewFileID(1, 0),
@@ -462,6 +464,8 @@ func TestSynchronizeProcessSkipsDllMappingsWithoutAnonymousMappingInterest(t *te
 							Start: 0,
 							End:   libpf.Address(interpreterMapping.Length),
 						}),
+						Vaddr:    libpf.Address(interpreterMapping.Vaddr),
+						identity: mappingIdentity(&interpreterMapping),
 					},
 				},
 			},
