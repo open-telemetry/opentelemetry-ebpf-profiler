@@ -753,6 +753,15 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		err = nil
 	}
 
+	// The error paths below keep the interpreters attached in the callback.
+	if collectAnonymousMappings != previousAnonymousMappingsWanted {
+		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
+			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
+		} else {
+			previousAnonymousMappingsWanted = collectAnonymousMappings
+		}
+	}
+
 	if err != nil {
 		// newFrameMapping took a reference on the executable of each new mapping.
 		// The branches below discard this read, so nothing else would drop them.
