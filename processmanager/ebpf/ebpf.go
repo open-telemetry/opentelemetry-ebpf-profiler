@@ -434,6 +434,8 @@ func (impl *ebpfMapsImpl) getOuterMap(mapID uint16) *cebpf.Map {
 func (impl *ebpfMapsImpl) RemoveReportedPID(pid libpf.PID) {
 	key := uint32(pid)
 	_ = impl.ReportedPIDs.Delete(unsafe.Pointer(&key))
+	key |= support.ReportedPIDRefreshFlag
+	_ = impl.ReportedPIDs.Delete(unsafe.Pointer(&key))
 }
 
 // UpdateUnwindInfo writes UnwindInfo into the unwind info array at the given index

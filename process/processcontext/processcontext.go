@@ -22,6 +22,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	processcontextpb "go.opentelemetry.io/proto/slim/otlp/processcontext/v1development"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -214,23 +215,11 @@ func Resolve(
 			return old
 		}
 	} else {
-		// Workaround for a CodeQL warning about uint64 -> uintptr (libpf.Address) overflow.
-		addr := libpf.Address(mappingAddr & uint64(^libpf.Address(0)))
-
-		info, err := read(addr, pid, rm, old.publishedAtNs, 0)
-		switch {
-		case err == nil:
+		info, err := Refresh(mappingAddr, pid, rm, old)
+		if err == nil {
 			return info
-		case errors.Is(err, errNoUpdate):
-			return old
-		case errors.Is(err, errConcurrentUpdate):
-			// Retries are exhausted, so prefer the previous context over dropping it.
-			if old.valid {
-				return old
-			}
-		default:
-			log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
 		}
+		log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
 	}
 
 	// No context to read from at this point, so env vars are all there is.
@@ -239,6 +228,25 @@ func Resolve(
 		log.Debugf("Partial resource attributes: %v", err)
 	}
 	return Info{ResourceAttrs: env, valid: true}
+}
+
+// Refresh reads the context at mappingAddr, returning old when nothing newer is readable.
+func Refresh(mappingAddr uint64, pid libpf.PID, rm remotememory.RemoteMemory, old Info) (Info, error) {
+	// Workaround for a CodeQL warning about uint64 -> uintptr (libpf.Address) overflow.
+	addr := libpf.Address(mappingAddr & uint64(^libpf.Address(0)))
+
+	info, err := read(addr, pid, rm, old.publishedAtNs, 0)
+	switch {
+	case err == nil:
+		return info, nil
+	case errors.Is(err, errNoUpdate):
+		return old, nil
+	case old.valid && (errors.Is(err, errConcurrentUpdate) || errors.Is(err, unix.ESRCH)):
+		// Retries are exhausted or the process exited, so prefer the previous
+		// context over dropping it.
+		return old, nil
+	}
+	return Info{}, err
 }
 
 func IsContextMapping(isExecutable bool, mappingPath string) bool {

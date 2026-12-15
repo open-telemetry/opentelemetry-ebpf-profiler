@@ -63,7 +63,8 @@ struct report_events_t {
 // reported_pids is a map that holds PIDs recently reported to user space.
 //
 // We use this map to avoid sending multiple notifications for the same PID to user space.
-// As key, we use the PID and value is a rate limit token (see pid_event_ratelimit()).
+// As key, we use the PID for full synchronizations, or pid | REPORTED_PID_REFRESH_FLAG
+// for context refreshes, and value is a rate limit token (see pid_event_ratelimit()).
 // When sizing this map, we are thinking about the maximum number of unique PIDs that could
 // be stored, without immediately being removed, that we would like to support. PIDs are
 // either left to expire from the LRU or updated based on the rate limit token. Note that
@@ -80,14 +81,15 @@ struct reported_pids_t {
 // User space code will periodically iterate through the map and process each entry.
 // Additionally, each time eBPF code writes a value into the map, user space is notified
 // through event_send_trigger (which uses maps/report_events). As key we use the PID/TID
-// of the process/thread and as value always true. When sizing this map, we are thinking
-// about the maximum number of unique PIDs that could generate events we're interested in
-// (process new, thread group exit, unknown PC) within a map monitor/processing interval,
-// that we would like to support.
+// of the process/thread. The value is 0 for a full synchronization, or the page-aligned
+// OTEL_CTX header address for a context refresh (with PID_EVENT_FLAG_* in the low bits).
+// When sizing this map, we are thinking about the maximum number of unique PIDs that could
+// generate events we're interested in (process new, thread group exit, unknown PC) within a
+// map monitor/processing interval, that we would like to support.
 struct pid_events_t {
   __uint(type, BPF_MAP_TYPE_HASH);
   __type(key, u64);
-  __type(value, bool);
+  __type(value, u64);
   __uint(max_entries, 65536);
 } pid_events SEC(".maps");
 
@@ -506,7 +508,7 @@ static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
     break;
   case metricID_UnwindNativeErrWrongTextSection:;
     u64 pid_tgid = (u64)trace->pid << 32 | trace->tid;
-    if (report_pid(ctx, pid_tgid, record->ratelimitAction)) {
+    if (report_pid(ctx, pid_tgid, record->ratelimitAction, 0)) {
       increment_metric(metricID_NumUnknownPC);
     }
     // fallthrough

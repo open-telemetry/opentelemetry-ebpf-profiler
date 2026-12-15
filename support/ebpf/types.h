@@ -335,10 +335,10 @@ enum {
   // number of samples skipped because the process is too new
   metricID_SamplesSkippedProcessTooNew,
 
-  // number of PID resynchronizations triggered by the prctl monitor
+  // number of process context refresh notifications from the prctl monitor
   metricID_NumSyncsFromPrctl,
 
-  // number of priority PID events deferred (recorded but not signalled) due to rate limiting
+  // number of context refreshes rate-limited (queued or merged, not signalled)
   metricID_NumPriorityEventDeferred,
 
   // number of attempted Go asmcgocall stack-switch unwinds
@@ -1197,6 +1197,15 @@ typedef struct PIDPageMappingInfo {
 
 // Stored in file_id for the per-PID dummy pid_page_to_mapping_info entry.
 #define PID_PAGE_MAPPING_INFO_FLAG_USES_ANONYMOUS_MAPPINGS (1ULL << 0)
+
+// Flags packed into the low page-offset bits of a nonzero pid_events value
+// (a page-aligned OTEL_CTX header address).
+#define PID_EVENT_ADDR_MASK       (~0xfffULL)
+#define PID_EVENT_FLAG_THREAD_CTX (1ULL << 0)
+
+// High bit set on a reported_pids key to rate-limit context refreshes
+// independently of full PID synchronizations (PID_MAX_LIMIT is 2^22).
+#define REPORTED_PID_REFRESH_FLAG (1U << 31)
 
 // UNKNOWN_FILE indicates for unknown files.
 #define UNKNOWN_FILE      0x0

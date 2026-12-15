@@ -57,6 +57,11 @@ const (
 
 const (
 	EventTypeGenericPID = 0x1
+
+	PIDEventAddrMask      uint64 = 0xfffffffffffff000
+	PIDEventFlagThreadCtx uint64 = 0x1
+
+	ReportedPIDRefreshFlag uint32 = 0x80000000
 )
 
 const (
