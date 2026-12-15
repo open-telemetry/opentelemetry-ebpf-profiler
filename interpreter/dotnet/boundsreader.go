@@ -19,7 +19,7 @@ type bound struct {
 // boundsReader decodes the bounds portion of DebugInfo. The entries are nibble encoded
 // up to dotnet9, and bit packed starting dotnet10.
 // https://github.com/dotnet/runtime/blob/v9.0.0/src/coreclr/vm/debuginfostore.cpp#L273
-// https://github.com/dotnet/runtime/blob/v10.0.2/src/coreclr/vm/debuginfostore.cpp#L1009
+// https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/vm/debuginfostore.cpp#L1103
 type boundsReader struct {
 	nr         nibbleReader
 	numEntries uint32
@@ -87,6 +87,9 @@ func (br *boundsReader) next() (bound, error) {
 		}
 		if source&2 != 0 {
 			flags |= sourceTypeStackEmpty
+		}
+		if source&4 != 0 {
+			flags |= sourceTypeAsync
 		}
 	}
 	if err := br.nr.Error(); err != nil {

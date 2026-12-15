@@ -6,6 +6,7 @@ package dotnet // import "go.opentelemetry.io/ebpf-profiler/interpreter/dotnet"
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -24,6 +25,8 @@ type dotnetMethod struct {
 	boundsInfo []byte
 	// boundsSourceBits is the source type width in boundsInfo, zero if nibble encoded.
 	boundsSourceBits uint
+	// noCallSites is set if boundsInfo never has CALL_INSTRUCTION entries.
+	noCallSites bool
 	// methodIndex is the index to MethodDef metadata table defining this method.
 	index uint32
 	// classification is the coreclr vm categorization of the method type.
@@ -44,6 +47,7 @@ const (
 	// https://github.com/dotnet/runtime/blob/v7.0.15/src/coreclr/inc/cordebuginfo.h#L41
 	sourceTypeStackEmpty      = 0x02
 	sourceTypeCallInstruction = 0x10
+	sourceTypeAsync           = 0x20
 
 	// Marks the presence of uninstrumented bounds in the dotnet10 DebugInfo header
 	// https://github.com/dotnet/runtime/blob/v10.0.2/src/coreclr/vm/debuginfostore.cpp#L1118
@@ -96,7 +100,8 @@ func (m *dotnetMethod) mapPCOffsetToILOffset(pcOffset uint32, findCall bool) uin
 		if b.ilOffset >= 0 {
 			ilOffset = uint32(b.ilOffset)
 		}
-		if b.sourceFlags&sourceTypeCallInstruction != 0 {
+		// Without call sites use the enclosing sequence point, as coreclr stack traces do.
+		if m.noCallSites || b.sourceFlags&sourceTypeCallInstruction != 0 {
 			lastCallILOffset = ilOffset
 		}
 
@@ -213,20 +218,39 @@ func skipExtraDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
 
 // Read and parse the dotnet coreclr DebugInfo structure
 // https://github.com/dotnet/runtime/blob/v10.0.2/src/coreclr/vm/debuginfostore.cpp#L1064
+// https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/vm/debuginfostore.cpp#L1151
 func (m *dotnetMethod) readDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
-	if err := skipExtraDebugInfo(r, cdac); err != nil {
-		return err
+	if cdac.debugInfo.unsupported {
+		return errors.New("unsupported DebugInfo contract")
+	}
+	chunkHeader := cdac.debugInfo.chunkHeader
+	if !chunkHeader {
+		if err := skipExtraDebugInfo(r, cdac); err != nil {
+			return err
+		}
 	}
 
 	// Decode the DebugInfo header
 	nr := nibbleReader{ByteReader: r}
 	numBytesBounds := nr.Uint32()
 	numBytesUninstrumented := uint32(0)
-	if numBytesBounds == debugInfoHasInstrumentedBounds {
+	numBytesVars := uint32(0)
+	switch {
+	case chunkHeader && numBytesBounds == 0:
+		// Fat header. The patchpoint, rich and async chunks are last and not needed.
+		numBytesBounds = nr.Uint32()
+		numBytesVars = nr.Uint32()
+		numBytesUninstrumented = nr.Uint32()
+		for range 3 {
+			nr.Uint32()
+		}
+	case !chunkHeader && numBytesBounds == debugInfoHasInstrumentedBounds:
 		numBytesBounds = nr.Uint32()
 		numBytesUninstrumented = nr.Uint32()
+		numBytesVars = nr.Uint32()
+	default:
+		numBytesVars = nr.Uint32()
 	}
-	numBytesVars := nr.Uint32()
 	nr.AlignToBytes()
 	if err := nr.Error(); err != nil {
 		return fmt.Errorf("failed to read bounds header: %w", err)
@@ -237,6 +261,9 @@ func (m *dotnetMethod) readDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
 	// Prefer the uninstrumented bounds like the runtime does for its stack traces
 	if numBytesUninstrumented != 0 {
 		r.Skip(int(numBytesBounds))
+		if chunkHeader {
+			r.Skip(int(numBytesVars))
+		}
 		numBytesBounds = numBytesUninstrumented
 	}
 	if numBytesBounds > maxBoundsSize {
@@ -245,6 +272,7 @@ func (m *dotnetMethod) readDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
 
 	// Extract the boundary information blob
 	m.boundsSourceBits = cdac.debugInfo.boundsSourceBits
+	m.noCallSites = cdac.debugInfo.noCallSites
 	m.boundsInfo = make([]byte, numBytesBounds)
 	if _, err := r.Read(m.boundsInfo); err != nil {
 		m.boundsInfo = nil

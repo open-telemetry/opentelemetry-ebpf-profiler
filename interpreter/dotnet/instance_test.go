@@ -6,6 +6,7 @@ package dotnet
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"testing"
 
@@ -279,18 +280,38 @@ func TestStringsHeapAddrSurvivesPEReparse(t *testing.T) {
 }
 
 func TestSymbolizeJITStub(t *testing.T) {
-	for kind, want := range map[uint64]string{
-		1:            "[stub: jump]",
-		7:            "[stub: VC/resolve]",
-		9:            "[stub: VC/vtable]",
-		stubKindLast: "[stub: unknown]",
+	type testCase struct {
+		contracts string
+		kind      uint64
+		want      string
+	}
+	for _, test := range []testCase{
+		{`{"ExecutionManager":1}`, 1, "[stub: jump]"},
+		{`{"ExecutionManager":1}`, 7, "[stub: VC/resolve]"},
+		{`{"ExecutionManager":2}`, 9, "[stub: VC/vtable]"},
+		{`{"ExecutionManager":2}`, 0xb, "[stub: unknown]"},
+		{`{"ExecutionManager":"c1"}`, 1, "[stub: jump]"},
+		{`{"ExecutionManager":"c1"}`, 7, "[stub: VC/lookup]"},
+		{`{"ExecutionManager":"c1"}`, 0xa, "[stub: wrapper]"},
+		{`{"ExecutionManager":"c1"}`, 0xb, "[stub: shuffle thunk]"},
+		{`{"ExecutionManager":"c1"}`, stubKindLast, "[stub: unknown]"},
 	} {
+		d := &dotnetData{}
+		_, err := d.GetOrInit(func() (dotnetCdac, error) {
+			cdac := dotnetCdac{}
+			if err := json.Unmarshal([]byte(`{"contracts":`+test.contracts+`}`), &cdac); err != nil {
+				return cdac, err
+			}
+			return cdac, cdac.applyContracts()
+		})
+		require.NoError(t, err)
+
 		ebpfFrame := libpf.NewEbpfFrame(libpf.DotnetFrame, 0, 2, 0)
-		ebpfFrame[1] = kind<<5 | codeJIT
+		ebpfFrame[1] = test.kind<<5 | codeJIT
 
 		var frames libpf.Frames
-		require.NoError(t, (&dotnetInstance{}).Symbolize(ebpfFrame, &frames, libpf.FrameMapping{}))
+		require.NoError(t, (&dotnetInstance{d: d}).Symbolize(ebpfFrame, &frames, libpf.FrameMapping{}))
 		require.Len(t, frames, 1)
-		assert.Equal(t, want, frames[0].Value().FunctionName.String())
+		assert.Equal(t, test.want, frames[0].Value().FunctionName.String())
 	}
 }
