@@ -4,10 +4,10 @@
     {
       "lwp": 21071,
       "frames": [
-        "libc.so.6+0xecb7a",
-        "libc.so.6+0xf9b26",
-        "libc.so.6+0x10ed92",
-        "perl+0x1366e5",
+        "clock_nanosleep+90 in libc.so.6+0xecb7a",
+        "nanosleep+22 in libc.so.6+0xf9b26",
+        "sleep+66 in libc.so.6+0x10ed92",
+        "Perl_pp_sleep+133 in perl+0x1366e5",
         "main::fib+0 in testsources/perl/a.pl:21",
         "main::fib+0 in testsources/perl/a.pl:24",
         "main::fib+0 in testsources/perl/a.pl:24",
@@ -20,12 +20,12 @@
         "main::fib+0 in testsources/perl/a.pl:24",
         "main::fib+0 in testsources/perl/a.pl:24",
         "<top-level>+0 in testsources/perl/a.pl:32",
-        "perl+0x18d895",
-        "perl+0x750ae",
-        "perl+0x47741",
+        "Perl_runops_standard+21 in perl+0x18d895",
+        "perl_run+1358 in perl+0x750ae",
+        "main+337 in perl+0x47741",
         "libc.so.6+0x2a1c9",
-        "libc.so.6+0x2a28a",
-        "perl+0x47784"
+        "__libc_start_main+138 in libc.so.6+0x2a28a",
+        "_start+36 in perl+0x47784"
       ]
     }
   ],

@@ -2324,5 +2324,19 @@
     "name": "NestedEventDrop",
     "field": "bpf.nested_event_drop",
     "id": 317
+  },
+  {
+    "description": "Number of successfully symbolized native frames",
+    "type": "counter",
+    "name": "NativeSymbolizationSuccess",
+    "field": "agent.native.symbolization.successes",
+    "id": 318
+  },
+  {
+    "description": "Number of native frames that failed symbolization",
+    "type": "counter",
+    "name": "NativeSymbolizationFailure",
+    "field": "agent.native.symbolization.failures",
+    "id": 319
   }
 ]

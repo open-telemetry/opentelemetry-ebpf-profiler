@@ -7,15 +7,15 @@
         "php8.2+0x332458",
         "is_prime+13 in /pwd/testsources/php/prime.php:16",
         "<top-level>+33 in /pwd/testsources/php/prime.php:34",
-        "php8.2+0x36b69b",
-        "php8.2+0x37744f",
-        "php8.2+0x2efa43",
-        "php8.2+0x28501f",
+        "execute_ex+3371 in php8.2+0x36b69b",
+        "zend_execute+287 in php8.2+0x37744f",
+        "zend_execute_scripts+227 in php8.2+0x2efa43",
+        "php_execute_script+299 in php8.2+0x28501f",
         "php8.2+0x3ec38f",
         "php8.2+0x10d8eb",
         "libc.so.6+0x26dbf",
-        "libc.so.6+0x26e97",
-        "php8.2+0x10d9ef"
+        "__libc_start_main+151 in libc.so.6+0x26e97",
+        "_start+47 in php8.2+0x10d9ef"
       ]
     }
   ],
