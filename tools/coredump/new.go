@@ -22,6 +22,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/process"
+	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/tools/coredump/modulestore"
 )
 
@@ -38,7 +39,6 @@ type newCmd struct {
 	name             string
 	importThreadInfo string
 	debugEbpf        bool
-	noModuleBundling bool
 }
 
 type trackedCoredump struct {
@@ -113,6 +113,10 @@ func (tc *trackedCoredump) OpenMappingFile(m *process.RawMapping) (fs.File, erro
 	return tc.CoredumpProcess.OpenMappingFile(m)
 }
 
+func (tc *trackedCoredump) GetRemoteMemory() remotememory.RemoteMemory {
+	return remotememory.RemoteMemory{ReaderAt: &remoteReaderWithModuleFallback{tc}}
+}
+
 // Open implements the fs.FS interface. It prefers a real on-disk file from
 // the sysroot, falling back to whatever partial data the coredump itself
 // carries for name.
@@ -139,9 +143,6 @@ func newNewCmd(store *modulestore.Store) *ffcli.Command {
 		"the expected thread state is imported from another test case at the given path. If "+
 		"omitted, the thread state is extracted by unwinding the coredump.")
 	set.BoolVar(&args.debugEbpf, "debug-ebpf", false, "Enable eBPF debug printing")
-	set.BoolVar(&args.noModuleBundling, "no-module-bundling", false,
-		"Don't bundle binaries from local disk with the testcase. Should be avoided in general, "+
-			"but can be useful when importing coredumps from other systems.")
 
 	return &ffcli.Command{
 		Name:       "new",
@@ -167,7 +168,7 @@ func (cmd *newCmd) exec(context.Context, []string) (err error) {
 		corePath = cmd.coredumpPath
 	} else {
 		// No path provided: create a new dump.
-		corePath, err = dumpCore(cmd.pid, cmd.noModuleBundling)
+		corePath, err = dumpCore(cmd.pid)
 		if err != nil {
 			return fmt.Errorf("failed to create coredump: %w", err)
 		}
@@ -205,9 +206,9 @@ func (cmd *newCmd) exec(context.Context, []string) (err error) {
 		return fmt.Errorf("failed to place coredump into local module storage: %w", err)
 	}
 
-	if !cmd.noModuleBundling {
-		for fileName := range core.seen {
-			putModule(cmd.store, fileName, prefix, &testCase.Modules)
+	for fileName := range core.seen {
+		if err = putModule(cmd.store, fileName, prefix, &testCase.Modules); err != nil {
+			return err
 		}
 	}
 
@@ -221,31 +222,7 @@ func (cmd *newCmd) exec(context.Context, []string) (err error) {
 	return nil
 }
 
-func dumpCore(pid uint64, noModuleBundling bool) (string, error) {
-	if noModuleBundling {
-		// Backup current coredump filter mask.
-		// https://man7.org/linux/man-pages/man5/core.5.html
-		coredumpFilterPath := fmt.Sprintf("/proc/%d/coredump_filter", pid)
-		prevMask, err := os.ReadFile(coredumpFilterPath)
-		if err != nil {
-			return "", fmt.Errorf("failed to read coredump filter: %w", err)
-		}
-		// Adjust coredump filter mask.
-		//nolint:gosec
-		err = os.WriteFile(coredumpFilterPath, []byte("0x3f"), 0o644)
-		if err != nil {
-			return "", fmt.Errorf("failed to write coredump filter: %w", err)
-		}
-		// Restore coredump filter mask upon leaving the function.
-		defer func() {
-			//nolint:gosec
-			err2 := os.WriteFile(coredumpFilterPath, append([]byte("0x"), prevMask...), 0o644)
-			if err2 != nil {
-				log.Warnf("Failed to restore previous coredump filter: %v", err2)
-			}
-		}()
-	}
-
+func dumpCore(pid uint64) (string, error) {
 	// `gcore` only accepts a path-prefix, not an exact path.
 	err := exec.Command("gcore", "-o", gcorePathPrefix, strconv.FormatUint(pid, 10)).Run()
 	if err != nil {
@@ -255,12 +232,11 @@ func dumpCore(pid uint64, noModuleBundling bool) (string, error) {
 	return fmt.Sprintf("%s.%d", gcorePathPrefix, pid), nil
 }
 
-func putModule(store *modulestore.Store, fileName, prefix string, modules *[]ModuleInfo) {
+func putModule(store *modulestore.Store, fileName, prefix string, modules *[]ModuleInfo) error {
 	// Put the module into the module storage.
 	id, isNew, err := store.InsertModuleLocally(prefix + fileName)
 	if err != nil {
-		log.Errorf("Failed to place file into local module storage: %v", err)
-		return
+		return fmt.Errorf("failed to place `%s` into local module storage: %w", fileName, err)
 	}
 
 	if isNew {
@@ -273,4 +249,5 @@ func putModule(store *modulestore.Store, fileName, prefix string, modules *[]Mod
 		Ref:       id,
 		LocalPath: fileName,
 	})
+	return nil
 }
