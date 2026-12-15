@@ -46,7 +46,7 @@
         "libc.so.6+0xfa655",
         "libSystem.Native.so+0xf1a0",
         "System.IO.RandomAccess.WriteAtOffset+0 in System.Private.CoreLib.dll:0",
-        "System.IO.StreamWriter.Flush+394 in System.Private.CoreLib.dll:0",
+        "System.IO.StreamWriter.Flush+0 in System.Private.CoreLib.dll:0",
         "System.IO.StreamWriter.WriteLine+0 in System.Private.CoreLib.dll:0",
         "OwnerDynamicMethod+0 in dynamicmethod.dll:0",
         "Program/<>c__DisplayClass1_1.<Main>b__0+0 in dynamicmethod.dll:0",
@@ -67,7 +67,7 @@
         "libc.so.6+0xfa655",
         "libSystem.Native.so+0xf1a0",
         "System.IO.RandomAccess.WriteAtOffset+0 in System.Private.CoreLib.dll:0",
-        "System.IO.StreamWriter.Flush+394 in System.Private.CoreLib.dll:0",
+        "System.IO.StreamWriter.Flush+0 in System.Private.CoreLib.dll:0",
         "System.IO.StreamWriter.WriteLine+0 in System.Private.CoreLib.dll:0",
         "ModuleDynamicMethod+0 in dynamicmethod.dll:0",
         "Program/<>c__DisplayClass1_1.<Main>b__0+0 in dynamicmethod.dll:0",
@@ -85,7 +85,7 @@
     {
       "lwp": 14,
       "frames": [
-        "System.IO.StreamWriter.Flush+405 in System.Private.CoreLib.dll:0",
+        "System.IO.StreamWriter.Flush+204 in System.Private.CoreLib.dll:0",
         "System.IO.StreamWriter.WriteLine+0 in System.Private.CoreLib.dll:0",
         "AnonymousDynamicMethod+0 in :0",
         "Program/<>c__DisplayClass1_1.<Main>b__0+0 in dynamicmethod.dll:0",

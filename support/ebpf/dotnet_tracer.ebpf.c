@@ -22,6 +22,9 @@
 #define DOTNET_CODE_JIT       0x1f
 #define DOTNET_CODE_FLAG_LEAF 0x80
 
+// The last valid StubCodeBlockKind (STUB_CODE_BLOCK_LAST)
+#define DOTNET_STUB_KIND_LAST 0xf
+
 typedef ErrorCode (*find_code_start_f)(PerCPURecord *record, u64 pc, u64 *code_start);
 
 // Nibble map tunables
@@ -281,6 +284,51 @@ static EBPF_INLINE ErrorCode push_dotnet(
   return ERR_OK;
 }
 
+// Read and validate the code header for JIT generated code. The result is either a pointer
+// to RealCodeHeader, or a StubCodeBlockKind for the stubs allocated from the JIT code heap.
+static EBPF_INLINE ErrorCode dotnet_read_code_header(u64 code_start, u64 *code_header_ptr)
+{
+  // code_start points to beginning of the JIT generated code. This is preceded by a CodeHeader
+  // structure. The platforms we care define USE_INDIRECT_CODEHEADER, so the data is defined at:
+  // https://github.com/dotnet/runtime/blob/v7.0.15/src/coreclr/vm/codeman.h#L246-L248
+  // This just reads the single pointer to the RealCodeHeader.
+  if (bpf_probe_read_user(
+        code_header_ptr, sizeof(*code_header_ptr), (void *)code_start - sizeof(u64))) {
+    DEBUG_PRINT("dotnet:  --> bad code header");
+    goto bad_code_header;
+  }
+
+  u64 header = *code_header_ptr;
+  if (header && header <= DOTNET_STUB_KIND_LAST) {
+    return ERR_OK;
+  }
+
+  // Validate code_header_ptr looks like a valid userspace address as a
+  // defense-in-depth measure against reading stale or invalid data.
+  if (is_kernel_address(header) || header < 0x1000) {
+    DEBUG_PRINT("dotnet: invalid code_header_ptr 0x%lx, skipping frame", header);
+    goto bad_code_header;
+  }
+  return ERR_OK;
+
+bad_code_header:
+  increment_metric(metricID_UnwindDotnetErrCodeHeader);
+  return ERR_DOTNET_CODE_HEADER;
+}
+
+// Check if a JIT code heap stub can be unwound as a leaf frame.
+static EBPF_INLINE bool dotnet_is_leaf_stub(u64 kind)
+{
+#if defined(__x86_64__)
+  // The VSD resolve and lookup stubs push to stack. Their kind is 7-8 for dotnet8-10, and
+  // 6-7 for dotnet11+.
+  if (kind >= 6 && kind <= 8) {
+    return false;
+  }
+#endif
+  return kind <= DOTNET_STUB_KIND_LAST;
+}
+
 // Unwind one dotnet frame
 static EBPF_INLINE ErrorCode
 unwind_one_dotnet_frame(PerCPURecord *record, find_code_start_f find_code_start)
@@ -301,7 +349,29 @@ unwind_one_dotnet_frame(PerCPURecord *record, find_code_start_f find_code_start)
   u64 code_start      = state->text_section_bias;
   u64 code_header_ptr = pc;
 
-  if (type < 0x100 && (type & DOTNET_CODE_FLAG_LEAF)) {
+  bool leaf              = false;
+  ErrorCode header_error = ERR_OK;
+
+  if (type < 0x100) {
+    // Not a JIT frame. A R2R frame or a stub.
+    leaf = type & DOTNET_CODE_FLAG_LEAF;
+    type &= 0x7f;
+  } else {
+    // JIT generated code, locate code start
+    type         = DOTNET_CODE_JIT;
+    header_error = find_code_start(record, pc, &code_start);
+    if (header_error == ERR_OK) {
+      header_error = dotnet_read_code_header(code_start, &code_header_ptr);
+    } else if (header_error != ERR_DOTNET_CODE_TOO_LARGE) {
+      // dotnet_find_code_start incremented the metric already
+      DEBUG_PRINT("dotnet:  --> code_start failed with %d", header_error);
+      return header_error;
+    }
+    // The stubs only do tail calls, so they are never a caller frame.
+    leaf = header_error == ERR_OK && !return_address && dotnet_is_leaf_stub(code_header_ptr);
+  }
+
+  if (leaf) {
     // Stub frame that does not do calls.
     // For arm this is unwind with LR, and for x86-64 unwind with RA only.
 #if defined(__aarch64__)
@@ -320,66 +390,30 @@ unwind_one_dotnet_frame(PerCPURecord *record, find_code_start_f find_code_start)
     state->sp += 8;
 #endif
     unwinder_mark_nonleaf_frame(state);
-    type &= 0x7f;
-    goto push_frame;
-  }
-
-  // Unwind with frame pointer. On Linux the frame pointers are always on.
-  // https://github.com/dotnet/runtime/blob/main/docs/design/coreclr/botr/clr-abi.md#system-v-x86_64-support
-  // FIXME: Early prologue and epilogue may skip a frame. Seems prologue is fixed, consider
-  // using heuristic to handle prologue when the new frame is not yet pushed to stack.
-  if (!unwinder_unwind_frame_pointer(state)) {
-    DEBUG_PRINT("dotnet:  --> bad frame pointer");
-    increment_metric(metricID_UnwindDotnetErrBadFP);
-    return ERR_DOTNET_BAD_FP;
-  }
-  DEBUG_UNWIND_STATE(state);
-
-  if (type < 0x100) {
-    // Not a JIT frame. A R2R frame at this point.
-    type &= 0x7f;
-    goto push_frame;
-  }
-
-  // JIT generated code, locate code start
-  ErrorCode error = find_code_start(record, pc, &code_start);
-  if (error != ERR_OK) {
-    DEBUG_PRINT("dotnet:  --> code_start failed with %d", error);
-    // dotnet_find_code_start incremented the metric already
-    if (error != ERR_DOTNET_CODE_TOO_LARGE) {
-      return error;
+  } else {
+    // Unwind with frame pointer. On Linux the frame pointers are always on.
+    // https://github.com/dotnet/runtime/blob/main/docs/design/coreclr/botr/clr-abi.md#system-v-x86_64-support
+    // FIXME: Early prologue and epilogue may skip a frame. Seems prologue is fixed, consider
+    // using heuristic to handle prologue when the new frame is not yet pushed to stack.
+    if (!unwinder_unwind_frame_pointer(state)) {
+      DEBUG_PRINT("dotnet:  --> bad frame pointer");
+      increment_metric(metricID_UnwindDotnetErrBadFP);
+      return ERR_DOTNET_BAD_FP;
     }
-    return push_error(state, trace, FRAME_MARKER_DOTNET, ERR_DOTNET_CODE_TOO_LARGE);
+    DEBUG_UNWIND_STATE(state);
   }
 
-  // code_start points to beginning of the JIT generated code. This is preceded by a CodeHeader
-  // structure. The platforms we care define USE_INDIRECT_CODEHEADER, so the data is defined at:
-  // https://github.com/dotnet/runtime/blob/v7.0.15/src/coreclr/vm/codeman.h#L246-L248
-  // This just reads the single pointer to the RealCodeHeader.
-  if (bpf_probe_read_user(
-        &code_header_ptr, sizeof(code_header_ptr), (void *)code_start - sizeof(u64))) {
-    DEBUG_PRINT("dotnet:  --> bad code header");
-    increment_metric(metricID_UnwindDotnetErrCodeHeader);
-    return push_error(state, trace, FRAME_MARKER_DOTNET, ERR_DOTNET_CODE_HEADER);
+  if (header_error != ERR_OK) {
+    return push_error(state, trace, FRAME_MARKER_DOTNET, header_error);
   }
 
-  // Validate code_header_ptr looks like a valid userspace address as a
-  // defense-in-depth measure against reading stale or invalid data.
-  if (is_kernel_address(code_header_ptr) || code_header_ptr < 0x1000) {
-    DEBUG_PRINT("dotnet: invalid code_header_ptr 0x%lx, skipping frame", code_header_ptr);
-    increment_metric(metricID_UnwindDotnetErrCodeHeader);
-    return push_error(state, trace, FRAME_MARKER_DOTNET, ERR_DOTNET_CODE_HEADER);
-  }
-
-  type = DOTNET_CODE_JIT;
-
-push_frame:
   DEBUG_PRINT(
     "dotnet:  --> code_start = %lx, code_header = %lx, pc_offset = %lx",
     code_start,
     code_header_ptr,
     pc - code_start);
-  error = push_dotnet(state, trace, (code_header_ptr << 5) + type, pc - code_start, return_address);
+  ErrorCode error =
+    push_dotnet(state, trace, (code_header_ptr << 5) + type, pc - code_start, return_address);
   if (error) {
     return error;
   }

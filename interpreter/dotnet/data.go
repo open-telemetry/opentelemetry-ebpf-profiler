@@ -173,6 +173,13 @@ type dotnetCdac struct {
 		VirtualCallStubManagerManager uint
 	}
 
+	// debugInfo describes the DebugInfo encoding.
+	debugInfo struct {
+		// boundsSourceBits is the source type width in bit packed bounds (dotnet10+),
+		// or zero if the bounds are nibble encoded.
+		boundsSourceBits uint
+	}
+
 	calculated struct {
 		MethodDescChunkTokenRangeMask uint16
 		MethodDescTokenRemainderMask  uint16
@@ -337,6 +344,7 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 		vms.VirtualCallStubManager.Next = 0x268
 	case 10:
 		cdac.dacTable.StubLinkStubManager = 0xa
+		cdac.debugInfo.boundsSourceBits = 2
 	}
 
 	if d.cdacDescAddr != libpf.SymbolValueInvalid {

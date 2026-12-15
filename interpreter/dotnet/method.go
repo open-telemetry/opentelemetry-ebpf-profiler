@@ -22,6 +22,8 @@ type dotnetMethod struct {
 	dynamicName libpf.String
 	// boundInfo is the extracted boundary debug information from coreclr vm.
 	boundsInfo []byte
+	// boundsSourceBits is the source type width in boundsInfo, zero if nibble encoded.
+	boundsSourceBits uint
 	// methodIndex is the index to MethodDef metadata table defining this method.
 	index uint32
 	// classification is the coreclr vm categorization of the method type.
@@ -40,7 +42,12 @@ const (
 
 	// Debug Info Boundary info's Source Type valid mask
 	// https://github.com/dotnet/runtime/blob/v7.0.15/src/coreclr/inc/cordebuginfo.h#L41
+	sourceTypeStackEmpty      = 0x02
 	sourceTypeCallInstruction = 0x10
+
+	// Marks the presence of uninstrumented bounds in the dotnet10 DebugInfo header
+	// https://github.com/dotnet/runtime/blob/v10.0.2/src/coreclr/vm/debuginfostore.cpp#L1118
+	debugInfoHasInstrumentedBounds = 0xffffffff
 
 	// CLR internal debug info flags
 	// https://github.com/dotnet/runtime/blob/v7.0.15/src/coreclr/vm/debuginfostore.cpp#L458
@@ -58,74 +65,60 @@ func (m *dotnetMethod) mapPCOffsetToILOffset(pcOffset uint32, findCall bool) uin
 	// line numbers" issue affects also dotnet coreclr itself. See also:
 	//   https://github.com/dotnet/runtime/issues/96473#issuecomment-1890383639
 	//   https://dotnetdocs.ir/Post/47/wrong-exception-line-number-in-stack-trace-in-release-mode
-	r := bytes.NewReader(m.boundsInfo)
-	nr := nibbleReader{ByteReader: r}
-	numEntries := nr.Uint32()
+	br := newBoundsReader(m.boundsInfo, m.boundsSourceBits)
 
 	log.Debugf("finding method index=%d, pcOffset=%d, callCall=%v, numEntries=%v",
-		m.index, pcOffset, findCall, numEntries)
+		m.index, pcOffset, findCall, br.numEntries)
 
-	// Decode Bounds Info portion of DebugInfo
-	// https://github.com/dotnet/runtime/blob/main/src/coreclr/vm/debuginfostore.cpp#L289-L310
-	nativeOffset := uint32(0)
 	ilOffset := uint32(0)
 	lastCallILOffset := uint32(0)
-	for i := range numEntries {
-		nativeOffset += nr.Uint32()
-		if findCall && nativeOffset >= pcOffset {
+	for i := range br.numEntries {
+		b, err := br.next()
+		if err != nil {
+			log.Debugf(" %3d, bounds reader error: %v", i, err)
+			break
+		}
+		if findCall && b.nativeOffset >= pcOffset {
 			// If finding call site, always return lastCallILOffset.
 			// This will be zero if there are no CALL_INSTRUCTION boundary info.
 			log.Debugf("  returning %#x as last call site (next entry's native offset %d)",
-				lastCallILOffset, nativeOffset)
+				lastCallILOffset, b.nativeOffset)
 			return lastCallILOffset
-		} else if nativeOffset > pcOffset {
+		} else if b.nativeOffset > pcOffset {
 			log.Debugf("  returning %#x (next entry's native offset %d)",
-				ilOffset, nativeOffset)
+				ilOffset, b.nativeOffset)
 			return ilOffset
 		}
 
 		// Ignore the special value for IL offset. The prolog and epilog values
 		// are often emitted for same native offset together with the IL offset.
 		// This allows epilog to point to the actual IL ret instruction.
-		encodedILOffset := int32(nr.Uint32()) + mappingTypeMaxValue
-		if encodedILOffset >= 0 {
-			ilOffset = uint32(encodedILOffset)
+		if b.ilOffset >= 0 {
+			ilOffset = uint32(b.ilOffset)
 		}
-		sourceFlags := nr.Uint32()
-		if sourceFlags&sourceTypeCallInstruction != 0 {
+		if b.sourceFlags&sourceTypeCallInstruction != 0 {
 			lastCallILOffset = ilOffset
-		}
-
-		if err := nr.Error(); err != nil {
-			log.Debugf(" %3d, nibble reader error: %v", i, err)
-			break
 		}
 
 		// NOTE: _DEBUG builds could have a 0xA nibble to identify row change.
 		log.Debugf(" %3d, native %3d -> IL %#03x, sourceFlags %#x",
-			i, nativeOffset, ilOffset, sourceFlags)
+			i, b.nativeOffset, ilOffset, b.sourceFlags)
 	}
 	return uint32(0)
 }
 
 func (m *dotnetMethod) dumpBounds() {
-	r := bytes.NewReader(m.boundsInfo)
-	nr := nibbleReader{ByteReader: r}
-	numEntries := nr.Uint32()
+	br := newBoundsReader(m.boundsInfo, m.boundsSourceBits)
+	log.Debugf("dumping method index=%d, numEntries=%v", m.index, br.numEntries)
 
-	log.Debugf("dumping method index=%d, numEntries=%v", m.index, numEntries)
-
-	// Decode Bounds Info portion of DebugInfo
-	// https://github.com/dotnet/runtime/blob/main/src/coreclr/vm/debuginfostore.cpp#L289-L310
-	nativeOffset := uint32(0)
-	for i := range numEntries {
-		nativeOffset += nr.Uint32()
-		ilOffset := uint32(int32(nr.Uint32()) + mappingTypeMaxValue)
-		sourceFlags := nr.Uint32()
-		// NOTE: _DEBUG builds could have a 0xA nibble to identify row change.
-
-		log.Debugf(" %3d, native %3d -> IL %#03x, sourceFlags %#x",
-			i, nativeOffset, ilOffset, sourceFlags)
+	for i := range br.numEntries {
+		b, err := br.next()
+		if err != nil {
+			log.Debugf(" %3d, bounds reader error: %v", i, err)
+			return
+		}
+		log.Debugf(" %3d, native %3d -> IL %d, sourceFlags %#x",
+			i, b.nativeOffset, b.ilOffset, b.sourceFlags)
 	}
 }
 
@@ -163,9 +156,8 @@ func dumpRichDebugInfo(richInfo []byte) {
 	}
 }
 
-// Read and parse the dotnet coreclr DebugInfo structure
-// https://github.com/dotnet/runtime/blob/main/src/coreclr/vm/debuginfostore.cpp#L711
-func (m *dotnetMethod) readDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
+// skipExtraDebugInfo skips the optional data preceding the dotnet6-10 DebugInfo header.
+func skipExtraDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
 	// The Flags byte is optional depending on build options. Namely FEATURE_ON_STACK_REPLACEMENT
 	// enables it always, which is always enabled for x86 and arm64.
 	// https://github.com/dotnet/runtime/blob/main/src/coreclr/vm/codeman.cpp#L3786-L3804
@@ -216,21 +208,43 @@ func (m *dotnetMethod) readDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
 		//   https://github.com/dotnet/runtime/issues/96473
 	}
 
+	return nil
+}
+
+// Read and parse the dotnet coreclr DebugInfo structure
+// https://github.com/dotnet/runtime/blob/v10.0.2/src/coreclr/vm/debuginfostore.cpp#L1064
+func (m *dotnetMethod) readDebugInfo(r *cachingReader, cdac *dotnetCdac) error {
+	if err := skipExtraDebugInfo(r, cdac); err != nil {
+		return err
+	}
+
 	// Decode the DebugInfo header
-	// https://github.com/dotnet/runtime/blob/main/src/coreclr/vm/debuginfostore.cpp#L759-L765
 	nr := nibbleReader{ByteReader: r}
 	numBytesBounds := nr.Uint32()
+	numBytesUninstrumented := uint32(0)
+	if numBytesBounds == debugInfoHasInstrumentedBounds {
+		numBytesBounds = nr.Uint32()
+		numBytesUninstrumented = nr.Uint32()
+	}
 	numBytesVars := nr.Uint32()
 	nr.AlignToBytes()
 	if err := nr.Error(); err != nil {
 		return fmt.Errorf("failed to read bounds header: %w", err)
 	}
-	log.Debugf("debug info: bounds size %d, vars size %d", numBytesBounds, numBytesVars)
+	log.Debugf("debug info: bounds size %d, uninstrumented size %d, vars size %d",
+		numBytesBounds, numBytesUninstrumented, numBytesVars)
+
+	// Prefer the uninstrumented bounds like the runtime does for its stack traces
+	if numBytesUninstrumented != 0 {
+		r.Skip(int(numBytesBounds))
+		numBytesBounds = numBytesUninstrumented
+	}
 	if numBytesBounds > maxBoundsSize {
 		return fmt.Errorf("boundary debug info size %d is too large", numBytesBounds)
 	}
 
 	// Extract the boundary information blob
+	m.boundsSourceBits = cdac.debugInfo.boundsSourceBits
 	m.boundsInfo = make([]byte, numBytesBounds)
 	if _, err := r.Read(m.boundsInfo); err != nil {
 		m.boundsInfo = nil

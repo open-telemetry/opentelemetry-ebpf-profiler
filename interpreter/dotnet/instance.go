@@ -89,9 +89,14 @@ const (
 	// keep these in sync with the dotnet_tracer.c
 	codeJIT      = 0x1f
 	codeFlagLeaf = 0x80
+
+	// stubKindLast is the last valid StubCodeBlockKind (STUB_CODE_BLOCK_LAST). The JIT
+	// code header has this instead of a pointer for stubs.
+	stubKindLast = 0xf
 )
 
 var codeName = []string{
+	codeStubUnknown:             "unknown",
 	codeStubJump:                "jump",
 	codeStubPrecode:             "precode",
 	codeStubDynamicHelper:       "dynamic helper",
@@ -953,6 +958,14 @@ func (i *dotnetInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 			Mapping:    module.mapping,
 		})
 	case codeJIT:
+		if codeHeaderPtr <= stubKindLast {
+			stub := uint(codeHeaderPtr)
+			if stub > codeStubVirtualCallVtable {
+				stub = codeStubUnknown
+			}
+			i.appendStubFrame(frames, stub)
+			break
+		}
 		// JITted frame in anonymous mapping
 		method, err := i.getMethod(codeHeaderPtr)
 		if err != nil {

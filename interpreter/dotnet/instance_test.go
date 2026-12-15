@@ -277,3 +277,20 @@ func TestStringsHeapAddrSurvivesPEReparse(t *testing.T) {
 	other := &peInfo{hash: peHashFromHeader([]byte("a different PE"))}
 	assert.Zero(t, i.stringsHeapAddrByPE[other.hash].addr)
 }
+
+func TestSymbolizeJITStub(t *testing.T) {
+	for kind, want := range map[uint64]string{
+		1:            "[stub: jump]",
+		7:            "[stub: VC/resolve]",
+		9:            "[stub: VC/vtable]",
+		stubKindLast: "[stub: unknown]",
+	} {
+		ebpfFrame := libpf.NewEbpfFrame(libpf.DotnetFrame, 0, 2, 0)
+		ebpfFrame[1] = kind<<5 | codeJIT
+
+		var frames libpf.Frames
+		require.NoError(t, (&dotnetInstance{}).Symbolize(ebpfFrame, &frames, libpf.FrameMapping{}))
+		require.Len(t, frames, 1)
+		assert.Equal(t, want, frames[0].Value().FunctionName.String())
+	}
+}

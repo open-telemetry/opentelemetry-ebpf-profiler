@@ -67,6 +67,7 @@ func (cr *cachingReader) Read(buf []byte) (int, error) {
 
 	// Satisfy rest of the read directly
 	n, err := cr.r.ReadAt(buf[offs:], cr.addr)
+	cr.addr += int64(n)
 	return offs + n, err
 }
 
