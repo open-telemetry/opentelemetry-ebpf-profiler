@@ -48,7 +48,7 @@ func (t *Tracer) StartPIDEventProcessor(ctx context.Context) {
 func (t *Tracer) processPIDEvents(ctx context.Context) {
 	pidCleanupTicker := time.NewTicker(t.intervals.PIDCleanupInterval())
 	defer pidCleanupTicker.Stop()
-	for {
+	for ctx.Err() == nil {
 		select {
 		case pidTid := <-t.pidEvents:
 			t.processManager.SynchronizeProcess(process.New(pidTid.PID(), pidTid.TID()))
