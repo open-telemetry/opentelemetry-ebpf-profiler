@@ -275,8 +275,6 @@ func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 	state := mgr.state.RLock()
 	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
 	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
-	// Each per-executable stack delta inner map is an array of StackDeltaPair
-	// elements. Array maps are fully allocated on creation, so this is the payload size.
 	var innerBytes uint64
 	for _, info := range state.executables {
 		innerBytes += uint64(stackDeltaPairSize) * uint64(info.numEntries)
@@ -568,8 +566,6 @@ func (state *executableInfoManagerState) unloadDeltas(fileID host.FileID, numEnt
 		return nil
 	}
 
-	// DeleteExeIDToStackDeltas removes first the stack delta meta entry that
-	// references the stack delta data, and then the stack delta data itself.
 	return state.ebpf.DeleteExeIDToStackDeltas(fileID)
 }
 

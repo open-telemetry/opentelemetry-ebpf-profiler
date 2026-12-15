@@ -62,7 +62,7 @@ func TestAsyncMapUpdaterPool(t *testing.T) {
 
 				fileID := host.FileID(j)
 				// Simulate a delete attempt for fileID after the worker context expired.
-				amup.EnqueueUpdate(outer, fileID, nil)
+				amup.EnqueueUpdate(outer, fileID, nil, nil)
 			}
 			return nil
 		})

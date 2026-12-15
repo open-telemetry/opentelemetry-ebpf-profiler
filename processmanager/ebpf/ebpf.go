@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	cebpf "github.com/cilium/ebpf"
@@ -64,6 +65,9 @@ type ebpfMapsImpl struct {
 
 	// Template used to create the inner maps of ExeIDToStackDeltas
 	stackdeltaInnerMapTemplate *cebpf.MapSpec
+
+	// numStackDeltaMaps is the number of reserved ExeIDToStackDeltas entries.
+	numStackDeltaMaps atomic.Int64
 
 	errCounterLock sync.Mutex
 	errCounter     map[metrics.MetricID]int64
@@ -429,7 +433,8 @@ var (
 
 // UpdateExeIDToStackDeltas creates a nested map for fileID in the eBPF map exeIDTostack_deltas,
 // and inserts the meta entry, the page descriptors and the stack delta pairs into it.
-// Returns the size of the nested map or error.
+// Returns the size of the nested map or error. Each successful call must be paired with
+// a call to DeleteExeIDToStackDeltas.
 func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltas []ebpfapi.StackDelta, pageDescs []ebpfapi.StackDeltaPageDesc,
 	firstPage uint64,
@@ -442,6 +447,19 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	}
 	numEntries = uint32(n)
 	outerMap := impl.ExeIDToStackDeltas
+
+	// Reserve the entry now, as the asynchronous insert can't report a full map.
+	numReserved := impl.numStackDeltaMaps.Add(1)
+	defer func() {
+		if err != nil {
+			impl.numStackDeltaMaps.Add(-1)
+		}
+	}()
+	if numReserved > int64(outerMap.MaxEntries()) {
+		return 0, impl.trackMapError(metrics.IDExeIDToStackDeltasUpdate,
+			fmt.Errorf("failed to insert stack deltas for 0x%x: map is full (%d entries)",
+				fileID, outerMap.MaxEntries()))
+	}
 
 	restoreRlimit, err := rlimit.MaximizeMemlock()
 	if err != nil {
@@ -521,13 +539,13 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 			fmt.Errorf("failed to insert stack delta meta for 0x%x: %v", fileID, err))
 	}
 
-	// Publish the inner map only now that it is complete. The update pool
-	// takes the ownership of the cloned FD.
-	innerMapCloned, err := innerMap.Clone()
+	// Publish the completed inner map. The pool takes ownership, also on error.
+	err = impl.updateWorkers.EnqueueUpdate(outerMap, fileID, innerMap,
+		func(updateErr error) {
+			_ = impl.trackMapError(metrics.IDExeIDToStackDeltasUpdate, updateErr)
+		})
+	innerMap = nil
 	if err != nil {
-		return 0, fmt.Errorf("failed to clone inner map: %v", err)
-	}
-	if err = impl.updateWorkers.EnqueueUpdate(outerMap, fileID, innerMapCloned); err != nil {
 		return 0, err
 	}
 
@@ -538,7 +556,8 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 func (impl *ebpfMapsImpl) DeleteExeIDToStackDeltas(fileID host.FileID) error {
 	// Deleting the entry from the outer maps deletes also the entries of the inner
 	// map associated with this outer key.
-	impl.updateWorkers.EnqueueUpdate(impl.ExeIDToStackDeltas, fileID, nil)
+	impl.updateWorkers.EnqueueUpdate(impl.ExeIDToStackDeltas, fileID, nil,
+		func(error) { impl.numStackDeltaMaps.Add(-1) })
 
 	return nil
 }

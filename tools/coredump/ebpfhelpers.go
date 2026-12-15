@@ -90,7 +90,7 @@ func __bpf_probe_read_user_with_test_fault(
 }
 
 // stackDeltaInnerMap is a special map returned to C code to indicate that
-// we are accessing one of nested maps in the exe_id_to_X_stack_deltas maps
+// we are accessing the inner map of exe_id_to_stack_deltas.
 var stackDeltaInnerMap = C.malloc(1)
 
 //export __bpf_map_lookup_elem

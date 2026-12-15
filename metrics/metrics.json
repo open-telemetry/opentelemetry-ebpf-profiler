@@ -2314,7 +2314,7 @@
     "id": 315
   },
   {
-    "description": "Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included",
+    "description": "Memory of the per-executable stack delta inner arrays (numEntries x sizeof(StackDeltaPair), summed over loaded executables). Kernel object overhead is not included",
     "type": "gauge",
     "name": "StackDeltaInnerBytes",
     "field": "agent.stack_delta_inner_bytes",

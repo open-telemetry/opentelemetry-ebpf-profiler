@@ -216,3 +216,73 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 		return errors.Is(outerMap.Lookup(unsafe.Pointer(&outerKey), &id), cebpf.ErrKeyNotExist)
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+// TestUpdateExeIDToStackDeltasFull verifies the accounting of outer map entries.
+func TestUpdateExeIDToStackDeltasFull(t *testing.T) {
+	restoreRlimit, err := rlimit.MaximizeMemlock()
+	require.NoError(t, err)
+	defer restoreRlimit()
+
+	innerTemplate := &cebpf.MapSpec{
+		Type:       cebpf.Array,
+		KeySize:    4,
+		ValueSize:  uint32(unsafe.Sizeof(support.StackDeltaPair{})),
+		MaxEntries: 1,
+		Flags:      features.BPF_F_INNER_MAP,
+	}
+	outerMap, err := cebpf.NewMap(&cebpf.MapSpec{
+		Type:       cebpf.HashOfMaps,
+		KeySize:    8,
+		ValueSize:  4,
+		MaxEntries: 2,
+		InnerMap:   innerTemplate,
+	})
+	require.NoError(t, err)
+	defer outerMap.Close()
+
+	impl := &ebpfMapsImpl{
+		ExeIDToStackDeltas:         outerMap,
+		stackdeltaInnerMapTemplate: innerTemplate,
+		errCounter:                 make(map[metrics.MetricID]int64),
+		updateWorkers:              newAsyncMapUpdaterPool(t.Context(), 1, 8),
+	}
+	insert := func(fileID host.FileID) error {
+		_, err := impl.UpdateExeIDToStackDeltas(fileID,
+			[]ebpfapi.StackDelta{{AddrLow: 0x10, UnwindInfo: 10}},
+			[]ebpfapi.StackDeltaPageDesc{{FirstPair: 2, NumPairs: 1}}, 1)
+		return err
+	}
+	updateErrors := func() int64 {
+		impl.errCounterLock.Lock()
+		defer impl.errCounterLock.Unlock()
+		return impl.errCounter[metrics.IDExeIDToStackDeltasUpdate]
+	}
+
+	// A failed asynchronous insert is counted, and released by the paired delete.
+	require.NoError(t, insert(1))
+	require.NoError(t, insert(1))
+	require.NoError(t, impl.DeleteExeIDToStackDeltas(1))
+	require.NoError(t, impl.DeleteExeIDToStackDeltas(1))
+	require.Eventually(t, func() bool {
+		return updateErrors() == 1 && impl.numStackDeltaMaps.Load() == 0
+	}, 5*time.Second, 10*time.Millisecond)
+
+	// The insert to a full map fails synchronously.
+	require.NoError(t, insert(1))
+	require.NoError(t, insert(2))
+	require.Error(t, insert(3))
+	assert.Equal(t, int64(2), updateErrors())
+
+	// Deleting an entry makes room for a new one.
+	require.NoError(t, impl.DeleteExeIDToStackDeltas(1))
+	require.Eventually(t, func() bool {
+		return impl.numStackDeltaMaps.Load() == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, insert(3))
+	require.Eventually(t, func() bool {
+		var innerID cebpf.MapID
+		key := uint64(3)
+		return outerMap.Lookup(unsafe.Pointer(&key), &innerID) == nil
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, int64(2), updateErrors())
+}
