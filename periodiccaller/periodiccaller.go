@@ -12,7 +12,7 @@ import (
 
 // Start starts a timer that calls <callback> every <interval> until the <ctx> is canceled.
 func Start(ctx context.Context, interval time.Duration, callback func()) {
-	startLoop(ctx, interval, nil, alwaysContinue(callback), nil)
+	go loop(ctx, interval, nil, alwaysContinue(callback))
 }
 
 // StartTracked starts a timer that calls <callback> every <interval> until the <ctx> is
@@ -20,8 +20,7 @@ func Start(ctx context.Context, interval time.Duration, callback func()) {
 // any in-flight callback returned.
 func StartTracked(ctx context.Context, wg *sync.WaitGroup, interval time.Duration,
 	callback func()) {
-	wg.Add(1)
-	startLoop(ctx, interval, nil, alwaysContinue(callback), wg.Done)
+	wg.Go(func() { loop(ctx, interval, nil, alwaysContinue(callback)) })
 }
 
 func alwaysContinue(callback func()) CallbackFunc {
@@ -42,34 +41,27 @@ type CallbackFunc func(manualTrigger bool) bool
 // returns false. wg.Done runs after any in-flight callback returned.
 func StartWithManualTriggerTracked(ctx context.Context, wg *sync.WaitGroup,
 	interval time.Duration, trigger chan bool, callback CallbackFunc) {
-	wg.Add(1)
-	startLoop(ctx, interval, trigger, callback, wg.Done)
+	wg.Go(func() { loop(ctx, interval, trigger, callback) })
 }
 
-// startLoop spawns the timer goroutine shared by all Start variants. A nil trigger never
-// fires. The optional onExit cleanup runs after any in-flight callback returned.
-func startLoop(ctx context.Context, interval time.Duration,
-	trigger chan bool, callback CallbackFunc, onExit func()) {
+// loop calls <callback> every <interval> or on <trigger> until <ctx> is canceled or
+// <callback> returns false. A nil trigger never fires.
+func loop(ctx context.Context, interval time.Duration, trigger chan bool,
+	callback CallbackFunc) {
 	ticker := time.NewTicker(interval)
-	go func() {
-		defer ticker.Stop()
-		if onExit != nil {
-			defer onExit()
-		}
-
-		for {
-			select {
-			case <-ticker.C:
-				if ret := callback(false); !ret {
-					return
-				}
-			case <-trigger:
-				if ret := callback(true); !ret {
-					return
-				}
-			case <-ctx.Done():
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if !callback(false) {
 				return
 			}
+		case <-trigger:
+			if !callback(true) {
+				return
+			}
+		case <-ctx.Done():
+			return
 		}
-	}()
+	}
 }
