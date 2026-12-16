@@ -449,6 +449,8 @@ func (pm *ProcessManager) processTrace(e *traceEvent) {
 		TID:           e.TID,
 		KTime:         times.KTime(e.KTime),
 		Comm:          e.Comm,
+		TraceID:       e.TraceID,
+		SpanID:        e.SpanID,
 		ContextValues: e.ContextValues,
 	}
 	if !entry.Hooks.PreHandleTrace(ctx) {
