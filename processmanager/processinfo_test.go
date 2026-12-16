@@ -143,6 +143,10 @@ func (h *testEbpfHandler) CollectMetrics() []metrics.Metric {
 	return nil
 }
 
+func (h *testEbpfHandler) ProcDataSize(libpf.InterpreterType) (int, error) {
+	return 8, nil
+}
+
 func (h *testEbpfHandler) SupportsLPMTrieBatchOperations() bool {
 	return false
 }

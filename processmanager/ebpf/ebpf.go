@@ -205,6 +205,15 @@ func (impl *ebpfMapsImpl) UpdateProcData(typ libpf.InterpreterType, pid libpf.PI
 	return nil
 }
 
+// ProcDataSize returns the value size of the interpreter data eBPF map of the given type.
+func (impl *ebpfMapsImpl) ProcDataSize(typ libpf.InterpreterType) (int, error) {
+	ebpfMap, err := impl.getInterpreterTypeMap(typ)
+	if err != nil {
+		return 0, err
+	}
+	return int(ebpfMap.ValueSize()), nil
+}
+
 // DeleteProcData removes the given PID specific data of the specified interpreter data eBPF map.
 func (impl *ebpfMapsImpl) DeleteProcData(typ libpf.InterpreterType, pid libpf.PID) error {
 	log.Debugf("Removing symbol addresses from eBPF map for PID %d type %d",

@@ -97,6 +97,13 @@ func (emc *ebpfMapsCoredump) UpdateProcData(t libpf.InterpreterType, pid libpf.P
 	return nil
 }
 
+func (emc *ebpfMapsCoredump) ProcDataSize(t libpf.InterpreterType) (int, error) {
+	if m, ok := procDataMaps[t]; ok {
+		return int(m.size), nil
+	}
+	return 0, fmt.Errorf("type %d is not supported", t)
+}
+
 func (emc *ebpfMapsCoredump) DeleteProcData(t libpf.InterpreterType, pid libpf.PID) error {
 	if m, ok := procDataMaps[t]; ok {
 		emc.ctx.delMap(m.ptr, C.u32(pid))
