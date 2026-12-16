@@ -4,52 +4,111 @@
 package processmanager // import "go.opentelemetry.io/ebpf-profiler/processmanager"
 
 import (
-	"reflect"
+	"sync"
+	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
-// procDataUsers counts, per interpreter implementation, the instances attached
-// to one process that have not been detached yet.
+// procDataKey identifies one entry of interpreter process data in the eBPF maps.
+type procDataKey struct {
+	typ libpf.InterpreterType
+	pid libpf.PID
+}
+
+// procDataOwners records which interpreter instances wrote each entry of
+// interpreter process data.
 //
 // The eBPF maps keep interpreter process data per interpreter type and PID, but
-// the process manager keeps one instance per mapped file. Two instances of the
-// same interpreter in one process, such as two files handled by the same
-// interpreter or a process that executes another binary of the same kind,
-// therefore share one map entry. Only the last of them to detach may delete it:
-// an earlier delete removes the data the other instance still uses, and the
-// later delete then fails because the entry is gone.
-type procDataUsers map[reflect.Type]int
-
-func newProcDataUsers(instances map[util.OnDiskFileIdentifier]interpreter.Instance) procDataUsers {
-	users := make(procDataUsers, len(instances))
-	for _, instance := range instances {
-		users[reflect.TypeOf(instance)]++
-	}
-	return users
+// the process manager keeps one instance per mapped file, and one instance can
+// write entries of several interpreter types (a MultiInstance). Several instances
+// of one process can therefore write the same entry, for example after the
+// process executes another binary of the same kind. An entry is deleted only
+// when the last instance that wrote it deletes it, so an instance that detaches
+// does not remove data another instance still uses.
+//
+// Instances are identified by the file they were attached for, which is unique
+// per process. The zero value is ready to use.
+type procDataOwners struct {
+	mu     sync.Mutex
+	owners map[procDataKey]libpf.Set[util.OnDiskFileIdentifier]
 }
 
-// handlerFor returns the eBPF handler to pass to the Detach of instance, which
-// the caller must then detach. It records that instance no longer uses its
-// process data, and returns a handler that keeps that data in place while
-// another instance of the same interpreter still uses it.
-func (u procDataUsers) handlerFor(ebpf interpreter.EbpfHandler,
-	instance interpreter.Instance) interpreter.EbpfHandler {
-	typ := reflect.TypeOf(instance)
-	u[typ]--
-	if u[typ] > 0 {
-		return keepProcData{ebpf}
-	}
-	return ebpf
+// handler returns the eBPF handler to pass to the instance attached for file
+// owner in any call that may write or delete its process data.
+func (o *procDataOwners) handler(ebpf interpreter.EbpfHandler,
+	owner util.OnDiskFileIdentifier) interpreter.EbpfHandler {
+	return &ownedProcData{EbpfHandler: ebpf, owners: o, owner: owner}
 }
 
-// keepProcData is an eBPF handler that leaves interpreter process data in place.
-type keepProcData struct {
+// forgetPID drops the records of a process whose instances are all detached.
+func (o *procDataOwners) forgetPID(pid libpf.PID) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for key := range o.owners {
+		if key.pid == pid {
+			delete(o.owners, key)
+		}
+	}
+}
+
+// add records that owner wrote the entry key.
+func (o *procDataOwners) add(key procDataKey, owner util.OnDiskFileIdentifier) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.owners == nil {
+		o.owners = make(map[procDataKey]libpf.Set[util.OnDiskFileIdentifier])
+	}
+	set, ok := o.owners[key]
+	if !ok {
+		set = make(libpf.Set[util.OnDiskFileIdentifier])
+		o.owners[key] = set
+	}
+	set[owner] = libpf.Void{}
+}
+
+// release records that owner no longer uses the entry key, and reports whether
+// the entry must still be deleted from the eBPF maps: it must not while another
+// instance still uses it.
+func (o *procDataOwners) release(key procDataKey, owner util.OnDiskFileIdentifier) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	set, ok := o.owners[key]
+	if !ok {
+		// Nothing recorded for this entry: keep the previous behavior.
+		return true
+	}
+	delete(set, owner)
+	if len(set) > 0 {
+		return false
+	}
+	delete(o.owners, key)
+	return true
+}
+
+// ownedProcData is the eBPF handler of one instance. It records the process data
+// entries the instance writes and keeps an entry in place while another
+// instance still uses it.
+type ownedProcData struct {
 	interpreter.EbpfHandler
+	owners *procDataOwners
+	owner  util.OnDiskFileIdentifier
 }
 
-func (keepProcData) DeleteProcData(libpf.InterpreterType, libpf.PID) error {
+func (h *ownedProcData) UpdateProcData(typ libpf.InterpreterType, pid libpf.PID,
+	data unsafe.Pointer) error {
+	if err := h.EbpfHandler.UpdateProcData(typ, pid, data); err != nil {
+		return err
+	}
+	h.owners.add(procDataKey{typ, pid}, h.owner)
 	return nil
+}
+
+func (h *ownedProcData) DeleteProcData(typ libpf.InterpreterType, pid libpf.PID) error {
+	if !h.owners.release(procDataKey{typ, pid}, h.owner) {
+		return nil
+	}
+	return h.EbpfHandler.DeleteProcData(typ, pid)
 }

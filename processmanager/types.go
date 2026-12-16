@@ -78,6 +78,10 @@ type ProcessManager struct {
 	// the unique on-disk identifier of the interpreter DSO.
 	interpreters map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance
 
+	// procData records which instances wrote each entry of interpreter process
+	// data, so that an entry stays while an instance still uses it.
+	procData procDataOwners
+
 	// pidToProcessInfo keeps track of the executable memory mappings.
 	pidToProcessInfo map[libpf.PID]*processInfo
 
