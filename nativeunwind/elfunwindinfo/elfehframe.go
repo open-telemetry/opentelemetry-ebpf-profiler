@@ -928,7 +928,8 @@ func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExt
 		ee.hooks.deltaHook(st.loc, &st.cur, info)
 		bb.Deltas.Add(0, info)
 	} else {
-		for r.Remaining() > 0 {
+		// Run at least once: an FDE without instructions has the CIE's initial state
+		for {
 			loc := st.loc
 			if err := st.step(r); err != nil {
 				return fde, err
@@ -936,6 +937,9 @@ func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExt
 			info := st.cur.getUnwindInfo(ee.allowGenericRegs)
 			ee.hooks.deltaHook(fde.ipStart+loc, &st.cur, info)
 			bb.Deltas.Add(uint32(loc), info)
+			if r.Remaining() <= 0 {
+				break
+			}
 		}
 	}
 	ee.intervals.Add(bb)
@@ -1091,5 +1095,6 @@ func (ee *elfExtractor) parseDebugFrame(ef *pfelf.File) error {
 	if !debugFrames.Valid() {
 		return nil
 	}
+	ee.hasDebugFrame = true
 	return ee.walkFDEs(ef, debugFrames, true)
 }

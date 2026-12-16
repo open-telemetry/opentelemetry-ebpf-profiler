@@ -86,6 +86,9 @@ type elfExtractor struct {
 	// functions that would trash these registers (we cannot recover these registers
 	// during unwind). This is currently enabled for openssl libcrypto only.
 	allowGenericRegs bool
+
+	// hasDebugFrame is true if .debug_frame was found for the file
+	hasDebugFrame bool
 }
 
 func (ee *elfExtractor) extractDebugDeltas() (err error) {
@@ -109,6 +112,11 @@ func isLibGenericRegsAllowed(elfFile *pfelf.File) bool {
 			strings.HasPrefix(n, "ld-linux-")
 	}
 	return false
+}
+
+func isMusl(elfFile *pfelf.File) bool {
+	name, err := elfFile.DynString(elf.DT_SONAME)
+	return err == nil && len(name) == 1 && strings.HasPrefix(name[0], "libc.musl-")
 }
 
 // Extract takes the fs.FS path name of a modern ELF file in fsys and provides
@@ -199,6 +207,9 @@ func extractFile(elfFile *pfelf.File, elfRef *pfelf.Reference) (*sdtypes.Interva
 	}
 	if filter.ehFrames {
 		intervals.Sort()
+	}
+	if ee.hasDebugFrame && elfFile.Machine == elf.EM_AARCH64 && isMusl(elfFile) {
+		ee.addMuslAsmDeltasARM()
 	}
 	return intervals, nil
 }
