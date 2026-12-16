@@ -9,12 +9,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/consumer/xconsumer"
+	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/collector/receiver/receivertest"
 
 	"go.opentelemetry.io/ebpf-profiler/collector/config"
@@ -25,10 +27,13 @@ import (
 )
 
 // dummyReporter is a reporter whose Start always fails.
-type dummyReporter struct{}
+type dummyReporter struct {
+	flushErr error
+}
 
 func (d *dummyReporter) Start(context.Context) error                                  { return errors.New("dummy error") }
 func (d *dummyReporter) Stop()                                                        {}
+func (d *dummyReporter) Flush(context.Context) error                                  { return d.flushErr }
 func (d *dummyReporter) SetSnapshotSource(samples.SnapshotSource)                     {}
 func (d *dummyReporter) ReportTraceEvent(*libpf.Trace, *samples.TraceEventMeta) error { return nil }
 
@@ -161,4 +166,38 @@ func TestReceiverEnableProbesErrors(t *testing.T) {
 			require.ErrorContains(t, err, tt.wantErr)
 		})
 	}
+}
+
+func TestReceiverShutdownReturnsFlushError(t *testing.T) {
+	err := errors.New("flush failed")
+	c := &profilesReceiver{opts: &receiverOption{}, reporter: &dummyReporter{flushErr: err}}
+	require.ErrorIs(t, c.Shutdown(t.Context()), err)
+}
+
+func TestReceiverShutdownFlushesBufferedProfiles(t *testing.T) {
+	var exported int
+	next, err := xconsumer.NewProfiles(func(ctx context.Context, p pprofile.Profiles) error {
+		require.NoError(t, ctx.Err())
+		exported += p.SampleCount()
+		return nil
+	})
+	require.NoError(t, err)
+	r, err := reporter.NewCollector(&reporter.Config{ReportInterval: 2 * time.Minute}, next)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, r.Start(ctx))
+	c := &profilesReceiver{opts: &receiverOption{}, reporter: r, cancelFunc: cancel}
+	profileType := &samples.TypeMetadata{
+		SampleTypes:  []samples.SampleType{{Type: "events", Unit: "count"}},
+		AppendValues: samples.AppendFirstContextValue,
+	}
+	trace := &libpf.Trace{}
+	trace.Frames.Append(&libpf.Frame{Type: libpf.KernelFrame, FunctionName: libpf.Intern("func1")})
+	require.NoError(t, r.ReportTraceEvent(trace, &samples.TraceEventMeta{ProfileType: profileType, Timestamp: 1}))
+
+	require.NoError(t, c.Shutdown(t.Context()))
+	require.Equal(t, 1, exported)
+	require.NoError(t, c.Shutdown(t.Context()))
+	require.Equal(t, 1, exported)
 }

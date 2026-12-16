@@ -8,6 +8,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -111,4 +112,68 @@ func TestCollectorReporterShutdown(t *testing.T) {
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		assert.True(collect, canceled.Load())
 	}, 5*time.Second, 100*time.Millisecond, "consumer did not exit after context cancellation")
+}
+
+func TestCollectorReporterStopWaitsForConsumer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		var exited atomic.Bool
+		next, err := xconsumer.NewProfiles(func(ctx context.Context, _ pprofile.Profiles) error {
+			close(started)
+			<-ctx.Done()
+			time.Sleep(time.Second) // Simulate cleanup using the synctest clock.
+			exited.Store(true)
+			return nil
+		})
+		require.NoError(t, err)
+		r, err := NewCollector(&Config{ReportInterval: time.Second}, next)
+		require.NoError(t, err)
+		require.NoError(t, r.ReportTraceEvent(singleNativeFrameTrace(), &samples.TraceEventMeta{
+			ProfileType: profileTypeProbe, Timestamp: 1,
+		}))
+		require.NoError(t, r.Start(t.Context()))
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("consumer did not start")
+		}
+		r.Stop()
+		require.True(t, exited.Load(), "Stop returned before the consumer exited")
+	})
+}
+
+func TestFlushCanceled(t *testing.T) {
+	r, err := NewCollector(&Config{ReportInterval: time.Hour}, nil)
+	require.NoError(t, err)
+	require.NoError(t, r.Start(t.Context()))
+	r.Stop()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, r.Flush(ctx), context.Canceled)
+}
+
+type countingSnapshotSource struct {
+	calls int
+}
+
+func (s *countingSnapshotSource) ProduceSnapshots() []samples.SnapshotProfile {
+	s.calls++
+	return nil
+}
+
+func TestFlushSkipsSnapshots(t *testing.T) {
+	r, err := NewCollector(&Config{ReportInterval: time.Hour}, nil)
+	require.NoError(t, err)
+
+	source := &countingSnapshotSource{}
+	r.SetSnapshotSource(source)
+	require.NoError(t, r.Start(t.Context()))
+	require.NoError(t, r.reportProfile(t.Context(), false))
+	require.Equal(t, 1, source.calls)
+
+	r.Stop()
+	require.NoError(t, r.Flush(t.Context()))
+	require.Equal(t, 1, source.calls)
+	require.Same(t, source, r.snapshotSource)
 }
