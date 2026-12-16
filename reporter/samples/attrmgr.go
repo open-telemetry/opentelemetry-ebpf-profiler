@@ -4,6 +4,8 @@
 package samples // import "go.opentelemetry.io/ebpf-profiler/reporter/samples"
 
 import (
+	"math"
+
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/otel/attribute"
@@ -33,10 +35,10 @@ type SampleAttrProducer interface {
 // Unlike a formatted string it does not allocate and cannot collide on
 // separators or on an int and its string form.
 type attrKey struct {
-	key   attribute.Key
-	str   string
-	num   int64
-	isInt bool
+	key attribute.Key
+	str string
+	num int64
+	typ attribute.Type
 }
 
 // AttrTableManager maintains index allocation and deduplication for attribute tables.
@@ -63,7 +65,7 @@ func NewAttrTableManager(strSet orderedset.OrderedSet[string], attrTable pprofil
 func (m *AttrTableManager) AppendInt(
 	attrs pcommon.Int32Slice, key attribute.Key, value int64,
 ) {
-	k := attrKey{key: key, num: value, isInt: true}
+	k := attrKey{key: key, num: value, typ: attribute.INT64}
 	idx, exists := m.indices[k]
 	if !exists {
 		idx = m.newEntry(k)
@@ -81,11 +83,48 @@ func (m *AttrTableManager) AppendOptionalString(
 		return
 	}
 
-	k := attrKey{key: key, str: value}
+	k := attrKey{key: key, str: value, typ: attribute.STRING}
 	idx, exists := m.indices[k]
 	if !exists {
 		idx = m.newEntry(k)
 		m.attrTable.At(int(idx)).Value().SetStr(value)
+	}
+	attrs.Append(idx)
+}
+
+// AppendAttribute adds the index for kv to an attribute index slice. It skips
+// values other than bool, int64, float64 and string.
+func (m *AttrTableManager) AppendAttribute(attrs pcommon.Int32Slice, kv attribute.KeyValue) {
+	k := attrKey{key: kv.Key, typ: kv.Value.Type()}
+	switch k.typ {
+	case attribute.BOOL:
+		if kv.Value.AsBool() {
+			k.num = 1
+		}
+	case attribute.INT64:
+		k.num = kv.Value.AsInt64()
+	case attribute.FLOAT64:
+		k.num = int64(math.Float64bits(kv.Value.AsFloat64()))
+	case attribute.STRING:
+		k.str = kv.Value.AsString()
+	default:
+		return
+	}
+
+	idx, exists := m.indices[k]
+	if !exists {
+		idx = m.newEntry(k)
+		v := m.attrTable.At(int(idx)).Value()
+		switch k.typ {
+		case attribute.BOOL:
+			v.SetBool(kv.Value.AsBool())
+		case attribute.INT64:
+			v.SetInt(kv.Value.AsInt64())
+		case attribute.FLOAT64:
+			v.SetDouble(kv.Value.AsFloat64())
+		case attribute.STRING:
+			v.SetStr(kv.Value.AsString())
+		}
 	}
 	attrs.Append(idx)
 }

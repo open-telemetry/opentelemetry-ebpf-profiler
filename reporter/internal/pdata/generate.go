@@ -319,8 +319,9 @@ func (p *Pdata) setProfile(
 		}
 		sample.SetStackIndex(stackIdx)
 
-		// Labels plus the three thread context attributes.
-		sample.AttributeIndices().EnsureCapacity(len(traceInfo.Labels) + 3)
+		// Labels, sample attributes and the three thread context attributes.
+		sample.AttributeIndices().EnsureCapacity(len(traceInfo.Labels) +
+			traceInfo.SampleAttrs.Len() + 3)
 
 		for key, value := range traceInfo.Labels {
 			attrKey, ok := labelKeys[key]
@@ -331,6 +332,10 @@ func (p *Pdata) setProfile(
 				labelKeys[key] = attrKey
 			}
 			attrMgr.AppendOptionalString(sample.AttributeIndices(), attrKey, value.String())
+		}
+
+		for iter := traceInfo.SampleAttrs.Iter(); iter.Next(); {
+			attrMgr.AppendAttribute(sample.AttributeIndices(), iter.Attribute())
 		}
 
 		if !profileType.OmitThreadContext {

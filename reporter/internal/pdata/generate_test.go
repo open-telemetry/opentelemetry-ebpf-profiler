@@ -1,6 +1,7 @@
 package pdata
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -67,6 +68,23 @@ var (
 // testGenerate is a helper that calls Generate with the standard test collection window
 func testGenerate(p *Pdata, tree samples.TraceEventsTree, name, version string) (pprofile.Profiles, error) {
 	return p.Generate(tree, name, version, testCollectionStart, testCollectionEnd)
+}
+
+// checkConformance encodes profiles as OTLP and runs the profcheck conformance
+// checks on the result. It returns the decoded message.
+func checkConformance(t *testing.T, profiles pprofile.Profiles) *v1profiles.ProfilesData {
+	t.Helper()
+	// ConformanceChecker reads the proto message, not pdata.
+	contents, err := pprofileotlp.NewExportRequestFromProfiles(profiles).MarshalProto()
+	require.NoError(t, err)
+	var data v1profiles.ProfilesData
+	require.NoError(t, proto.Unmarshal(contents, &data))
+	require.NoError(t, (profcheck.ConformanceChecker{
+		CheckDictionaryDuplicates: true,
+		CheckSampleTimestampShape: true,
+		CheckDictionaryOrphans:    true,
+	}).Check(&data))
+	return &data
 }
 
 func TestGetDummyMappingIndex(t *testing.T) {
@@ -803,73 +821,6 @@ func TestGenerate_ErrorFrames(t *testing.T) {
 	}
 }
 
-// TestOmitThreadContextDropsThreadAttrs verifies that a profile type declaring
-// OmitThreadContext emits no thread name, thread ID, or CPU attributes. Interval
-// snapshots have no meaningful thread context, and zero-valued IDs would
-// misattribute the sample to thread 0 on CPU 0.
-func TestOmitThreadContextDropsThreadAttrs(t *testing.T) {
-	mapping := libpf.NewFrameMapping(libpf.FrameMappingData{
-		File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
-			FileID: libpf.NewFileID(11, 12),
-		}),
-	})
-	frames := singleFrameTrace(libpf.NativeFrame, mapping, 0x1234, "", libpf.NullString, 0)
-
-	for _, tc := range []struct {
-		name        string
-		omit        bool
-		wantThreadA bool
-	}{
-		{name: "omitted", omit: true, wantThreadA: false},
-		{name: "reported", omit: false, wantThreadA: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d, err := New(nil)
-			require.NoError(t, err)
-
-			profileType := &samples.TypeMetadata{
-				SampleTypes:       []samples.SampleType{{Type: "inuse_space", Unit: "bytes"}},
-				ReportValues:      true,
-				OmitThreadContext: tc.omit,
-			}
-			profiles, err := testGenerate(d, samples.TraceEventsTree{
-				{ExecutablePath: libpf.Intern("/bin/app")}: samples.ResourceToProfiles{
-					Events: map[*samples.TypeMetadata]samples.SampleToEvents{
-						profileType: {
-							{Comm: libpf.NewCommFromString("worker"), TID: 7, CPU: 3}: &samples.TraceEvents{
-								Frames:     frames,
-								Timestamps: []uint64{1},
-								Values:     []int64{4096},
-							},
-						},
-					},
-				},
-			}, "agent", "v1")
-			require.NoError(t, err)
-
-			dic := profiles.Dictionary()
-			sample := profiles.ResourceProfiles().At(0).ScopeProfiles().At(0).
-				Profiles().At(0).Samples().At(0)
-
-			var gotName, gotTID, gotCPU bool
-			for _, idx := range sample.AttributeIndices().AsRaw() {
-				attr := dic.AttributeTable().At(int(idx))
-				switch dic.StringTable().At(int(attr.KeyStrindex())) {
-				case string(semconv.ThreadNameKey):
-					gotName = true
-				case string(semconv.ThreadIDKey):
-					gotTID = true
-				case string(semconv.CPULogicalNumberKey):
-					gotCPU = true
-				}
-			}
-			assert.Equal(t, tc.wantThreadA, gotName, "thread.name presence")
-			assert.Equal(t, tc.wantThreadA, gotTID, "thread.id presence")
-			assert.Equal(t, tc.wantThreadA, gotCPU, "cpu.logical_number presence")
-		})
-	}
-}
-
 func TestStackTableOrder(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -983,25 +934,7 @@ func TestGenerate_Validate(t *testing.T) {
 
 	profiles, err := testGenerate(d, tree, "agent", "v1")
 	require.NoError(t, err)
-
-	// We can not directly use ConformanceChecker on profiles,
-	// so we first need to marshal and unmarshal the data
-	// for the expected format.
-
-	req := pprofileotlp.NewExportRequestFromProfiles(profiles)
-	contents, err := req.MarshalProto()
-	require.NoError(t, err)
-
-	var data v1profiles.ProfilesData
-	err = proto.Unmarshal(contents, &data)
-	require.NoError(t, err)
-
-	err = (profcheck.ConformanceChecker{
-		CheckDictionaryDuplicates: true,
-		CheckSampleTimestampShape: true,
-		CheckDictionaryOrphans:    true,
-	}).Check(&data)
-	require.NoError(t, err)
+	checkConformance(t, profiles)
 }
 
 // TestGenerate_SpanLinks makes sure that the encoded message keeps trace and
@@ -1058,16 +991,7 @@ func TestGenerate_SpanLinks(t *testing.T) {
 
 	profiles, err := testGenerate(d, tree, "agent", "v1")
 	require.NoError(t, err)
-
-	contents, err := pprofileotlp.NewExportRequestFromProfiles(profiles).MarshalProto()
-	require.NoError(t, err)
-	var data v1profiles.ProfilesData
-	require.NoError(t, proto.Unmarshal(contents, &data))
-	require.NoError(t, (profcheck.ConformanceChecker{
-		CheckDictionaryDuplicates: true,
-		CheckSampleTimestampShape: true,
-		CheckDictionaryOrphans:    true,
-	}).Check(&data))
+	data := checkConformance(t, profiles)
 
 	// OTLP requires the zero Link at index 0. Each span adds one Link.
 	links := data.GetDictionary().GetLinkTable()
@@ -1122,138 +1046,115 @@ func singleEventTree(rk samples.ResourceKey, resourceAttrs attribute.Set) sample
 	}
 }
 
+// TestGenerate_ProcessContextResource makes sure that the resource gets the
+// process context attributes, next to the attributes of the process and the
+// agent.
 func TestGenerate_ProcessContextResource(t *testing.T) {
-	d, err := New(nil)
-	require.NoError(t, err)
-
-	resourceAttrs := attribute.NewSet(
-		attribute.String("service.namespace", "team-a"),
-		attribute.String("service.instance.id", "instance-42"),
-		attribute.String("deployment.environment", "prod"),
-		attribute.Int("not-a-string", 7),
-		semconv.ServiceName("proto-svc"),
-		attribute.StringSlice("service.tags", []string{"tag1", "tag2"}),
-		attribute.Slice("mixed.values", attribute.StringValue("s"), attribute.Int64Value(2)),
-		attribute.Map("service.metadata",
-			attribute.String("nested.key", "nested-value"),
-			attribute.Int("nested.count", 7)),
-		attribute.Bool("service.active", true),
-		attribute.Float64("service.weight", 3.14),
-		attribute.KeyValue{Key: "service.blob", Value: attribute.ByteSliceValue([]byte{1, 2, 3})},
-		attribute.BoolSlice("service.flags", []bool{true, false}),
-		attribute.Int64Slice("service.ports", []int64{80, 443}),
-		attribute.Float64Slice("service.weights", []float64{1.5, 2.5}),
-		attribute.Map("deep.map",
-			attribute.KeyValue{Key: "slice", Value: attribute.SliceValue(
-				attribute.StringValue("a"), attribute.Int64Value(1))},
-			attribute.KeyValue{Key: "map", Value: attribute.MapValue(
-				attribute.String("k", "v"))}),
-		attribute.Slice("deep.slice",
-			attribute.MapValue(attribute.String("k", "v")),
-			attribute.SliceValue(attribute.StringValue("inner"))),
-	)
-
-	tree := singleEventTree(samples.ResourceKey{
-		ExecutablePath: libpf.Intern("/bin/svc"),
-		PID:            42,
-	}, resourceAttrs)
-
-	profiles, err := testGenerate(d, tree, "agent", "v1")
-	require.NoError(t, err)
-	require.Equal(t, 1, profiles.ResourceProfiles().Len())
-	attrs := profiles.ResourceProfiles().At(0).Resource().Attributes()
-
-	expected := map[string]any{
-		"service.namespace":            "team-a",
-		"service.instance.id":          "instance-42",
-		"deployment.environment":       "prod",
-		"not-a-string":                 int64(7),
-		string(semconv.ServiceNameKey): "proto-svc",
-		"service.tags":                 []any{"tag1", "tag2"},
-		"mixed.values":                 []any{"s", int64(2)},
-		"service.metadata": map[string]any{
-			"nested.key":   "nested-value",
-			"nested.count": int64(7),
+	tests := map[string]struct {
+		attrs attribute.Set
+		// want holds the attributes from attrs. The test adds the attributes
+		// of the process and the agent.
+		want map[string]any
+	}{
+		"all value types": {
+			attrs: attribute.NewSet(
+				attribute.String("service.namespace", "team-a"),
+				attribute.String("service.instance.id", "instance-42"),
+				attribute.String("deployment.environment", "prod"),
+				attribute.Int("not-a-string", 7),
+				semconv.ServiceName("proto-svc"),
+				attribute.StringSlice("service.tags", []string{"tag1", "tag2"}),
+				attribute.Slice("mixed.values", attribute.StringValue("s"), attribute.Int64Value(2)),
+				attribute.Map("service.metadata",
+					attribute.String("nested.key", "nested-value"),
+					attribute.Int("nested.count", 7)),
+				attribute.Bool("service.active", true),
+				attribute.Float64("service.weight", 3.14),
+				attribute.KeyValue{Key: "service.blob", Value: attribute.ByteSliceValue([]byte{1, 2, 3})},
+				attribute.BoolSlice("service.flags", []bool{true, false}),
+				attribute.Int64Slice("service.ports", []int64{80, 443}),
+				attribute.Float64Slice("service.weights", []float64{1.5, 2.5}),
+				attribute.Map("deep.map",
+					attribute.KeyValue{Key: "slice", Value: attribute.SliceValue(
+						attribute.StringValue("a"), attribute.Int64Value(1))},
+					attribute.KeyValue{Key: "map", Value: attribute.MapValue(
+						attribute.String("k", "v"))}),
+				attribute.Slice("deep.slice",
+					attribute.MapValue(attribute.String("k", "v")),
+					attribute.SliceValue(attribute.StringValue("inner"))),
+			),
+			want: map[string]any{
+				"service.namespace":            "team-a",
+				"service.instance.id":          "instance-42",
+				"deployment.environment":       "prod",
+				"not-a-string":                 int64(7),
+				string(semconv.ServiceNameKey): "proto-svc",
+				"service.tags":                 []any{"tag1", "tag2"},
+				"mixed.values":                 []any{"s", int64(2)},
+				"service.metadata": map[string]any{
+					"nested.key":   "nested-value",
+					"nested.count": int64(7),
+				},
+				"service.active":  true,
+				"service.weight":  3.14,
+				"service.blob":    []byte{1, 2, 3},
+				"service.flags":   []any{true, false},
+				"service.ports":   []any{int64(80), int64(443)},
+				"service.weights": []any{1.5, 2.5},
+				"deep.map": map[string]any{
+					"slice": []any{"a", int64(1)},
+					"map":   map[string]any{"k": "v"},
+				},
+				"deep.slice": []any{
+					map[string]any{"k": "v"},
+					[]any{"inner"},
+				},
+			},
 		},
-		"service.active":  true,
-		"service.weight":  3.14,
-		"service.blob":    []byte{1, 2, 3},
-		"service.flags":   []any{true, false},
-		"service.ports":   []any{int64(80), int64(443)},
-		"service.weights": []any{1.5, 2.5},
-		"deep.map": map[string]any{
-			"slice": []any{"a", int64(1)},
-			"map":   map[string]any{"k": "v"},
+		// EMPTY values are valid OTLP. The resource keeps them as empty values
+		// at each nesting level.
+		"empty values": {
+			attrs: attribute.NewSet(
+				attribute.String("set", "v"),
+				attribute.KeyValue{Key: "empty"},
+				attribute.Slice("slice", attribute.StringValue("a"), attribute.Value{}),
+				attribute.Map("map", attribute.String("kept", "v"), attribute.KeyValue{Key: "gone"}),
+			),
+			want: map[string]any{
+				"set":   "v",
+				"empty": nil,
+				"slice": []any{"a", nil},
+				"map":   map[string]any{"kept": "v", "gone": nil},
+			},
 		},
-		"deep.slice": []any{
-			map[string]any{"k": "v"},
-			[]any{"inner"},
+		"no attributes": {
+			want: map[string]any{},
 		},
-		string(semconv.ProcessPIDKey):             int64(42),
-		string(semconv.ProcessExecutablePathKey):  "/bin/svc",
-		string(semconv.ProcessExecutableNameKey):  "svc",
-		string(semconv.TelemetryDistroNameKey):    "agent",
-		string(semconv.TelemetryDistroVersionKey): "v1",
 	}
-	assert.Equal(t, expected, attrs.AsRaw())
-}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			d, err := New(nil)
+			require.NoError(t, err)
+			tree := singleEventTree(samples.ResourceKey{
+				ExecutablePath: libpf.Intern("/bin/svc"),
+				PID:            42,
+			}, tt.attrs)
 
-// EMPTY attribute values are valid OTLP and must reach the wire as empty
-// pcommon values, at every nesting level, rather than being dropped.
-func TestGenerate_ProcessContextResource_EmptyValues(t *testing.T) {
-	d, err := New(nil)
-	require.NoError(t, err)
+			profiles, err := testGenerate(d, tree, "agent", "v1")
+			require.NoError(t, err)
+			require.Equal(t, 1, profiles.ResourceProfiles().Len())
 
-	tree := singleEventTree(samples.ResourceKey{
-		ExecutablePath: libpf.Intern("/bin/svc"),
-		PID:            42,
-	}, attribute.NewSet(
-		attribute.String("set", "v"),
-		attribute.KeyValue{Key: "empty"},
-		attribute.Slice("slice", attribute.StringValue("a"), attribute.Value{}),
-		attribute.Map("map", attribute.String("kept", "v"), attribute.KeyValue{Key: "gone"}),
-	))
-
-	profiles, err := testGenerate(d, tree, "agent", "v1")
-	require.NoError(t, err)
-	attrs := profiles.ResourceProfiles().At(0).Resource().Attributes()
-
-	expected := map[string]any{
-		"set":                                    "v",
-		"empty":                                  nil,
-		"slice":                                  []any{"a", nil},
-		"map":                                    map[string]any{"kept": "v", "gone": nil},
-		string(semconv.ProcessPIDKey):            int64(42),
-		string(semconv.ProcessExecutablePathKey): "/bin/svc",
-		string(semconv.ProcessExecutableNameKey): "svc",
-		string(semconv.TelemetryDistroNameKey):   "agent",
-		string(semconv.TelemetryDistroVersionKey): "v1",
+			want := map[string]any{
+				string(semconv.ProcessPIDKey):             int64(42),
+				string(semconv.ProcessExecutablePathKey):  "/bin/svc",
+				string(semconv.ProcessExecutableNameKey):  "svc",
+				string(semconv.TelemetryDistroNameKey):    "agent",
+				string(semconv.TelemetryDistroVersionKey): "v1",
+			}
+			maps.Copy(want, tt.want)
+			assert.Equal(t, want, profiles.ResourceProfiles().At(0).Resource().Attributes().AsRaw())
+		})
 	}
-	assert.Equal(t, expected, attrs.AsRaw())
-}
-
-func TestGenerate_ProcessContextResource_NoAttrs(t *testing.T) {
-	d, err := New(nil)
-	require.NoError(t, err)
-
-	tree := singleEventTree(samples.ResourceKey{
-		ExecutablePath: libpf.Intern("/bin/svc"),
-		PID:            99,
-	}, attribute.Set{})
-
-	profiles, err := testGenerate(d, tree, "agent", "v1")
-	require.NoError(t, err)
-	require.Equal(t, 1, profiles.ResourceProfiles().Len())
-	attrs := profiles.ResourceProfiles().At(0).Resource().Attributes()
-
-	expected := map[string]any{
-		string(semconv.ProcessPIDKey):             int64(99),
-		string(semconv.ProcessExecutablePathKey):  "/bin/svc",
-		string(semconv.ProcessExecutableNameKey):  "svc",
-		string(semconv.TelemetryDistroNameKey):    "agent",
-		string(semconv.TelemetryDistroVersionKey): "v1",
-	}
-	assert.Equal(t, expected, attrs.AsRaw())
 }
 
 func TestDerivedTypeProducesPrimaryAndDerived(t *testing.T) {
@@ -1473,4 +1374,144 @@ func TestGeneratePeriod(t *testing.T) {
 		"primary_space": {"space", "bytes", 512 * 1024},
 		"derived_count": {},
 	}, got)
+}
+
+// TestGenerate_SampleAttributes makes sure that each profile of a sample type
+// exports the correct sample attributes.
+func TestGenerate_SampleAttributes(t *testing.T) {
+	filePath := libpf.Intern("/bin/app")
+	mapping := libpf.NewFrameMapping(libpf.FrameMappingData{
+		File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
+			FileID:   libpf.NewFileID(7, 8),
+			FileName: filePath,
+		}),
+	})
+	frames := singleFrameTrace(libpf.PythonFrame, mapping, 0x30, "f", filePath, 1)
+	timestamp := uint64(testCollectionStart.Add(10 * time.Second).UnixNano())
+	gpu0 := attribute.NewSet(semconv.HwID("GPU-0"), semconv.HwTypeGpu)
+	gpu1 := attribute.NewSet(semconv.HwID("GPU-1"), semconv.HwTypeGpu)
+	thread := samples.SampleKey{Comm: libpf.NewCommFromString("worker"), TID: 7, CPU: 3}
+
+	// sample is one sample of a test case.
+	type sample struct {
+		key    samples.SampleKey
+		labels map[libpf.String]libpf.String
+		attrs  attribute.Set
+		// want holds the exported sample attributes.
+		want map[string]any
+	}
+	tests := map[string]struct {
+		omitThreadContext bool
+		samples           []sample
+	}{
+		"thread context": {
+			samples: []sample{{
+				key: thread,
+				want: map[string]any{
+					string(semconv.ThreadNameKey):       "worker",
+					string(semconv.ThreadIDKey):         int64(7),
+					string(semconv.CPULogicalNumberKey): int64(3),
+				},
+			}},
+		},
+		// Snapshots have no thread. Zero IDs put the sample on thread 0 and
+		// CPU 0.
+		"thread context omitted": {
+			omitThreadContext: true,
+			samples:           []sample{{key: thread, want: map[string]any{}}},
+		},
+		"labels": {
+			omitThreadContext: true,
+			samples: []sample{{
+				labels: map[libpf.String]libpf.String{libpf.Intern("tenant"): libpf.Intern("a")},
+				want:   map[string]any{"process.context.label.tenant": "a"},
+			}},
+		},
+		"sample attributes": {
+			omitThreadContext: true,
+			samples: []sample{
+				{attrs: gpu0, want: map[string]any{"hw.id": "GPU-0", "hw.type": "gpu"}},
+				{attrs: gpu1, want: map[string]any{"hw.id": "GPU-1", "hw.type": "gpu"}},
+				{want: map[string]any{}},
+			},
+		},
+		"sample attributes and thread context": {
+			samples: []sample{{
+				key:   thread,
+				attrs: gpu0,
+				want: map[string]any{
+					"hw.id":                             "GPU-0",
+					"hw.type":                           "gpu",
+					string(semconv.ThreadNameKey):       "worker",
+					string(semconv.ThreadIDKey):         int64(7),
+					string(semconv.CPULogicalNumberKey): int64(3),
+				},
+			}},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			d, err := New(nil)
+			require.NoError(t, err)
+
+			// With two sample types, the second profile copies the samples of
+			// the first.
+			profileType := &samples.TypeMetadata{
+				SampleTypes: []samples.SampleType{
+					{Type: "gpu_mem_time", Unit: "nanoseconds"},
+					{Type: "gpu_mem_bytes", Unit: "bytes"},
+				},
+				ReportValues:      true,
+				OmitThreadContext: tt.omitThreadContext,
+			}
+			// The value of the first sample type identifies each sample.
+			events := samples.SampleToEvents{}
+			for i, s := range tt.samples {
+				value := int64(i + 1)
+				key := s.key
+				key.Hash = libpf.NewTraceHash(0, uint64(value))
+				events[key] = &samples.TraceEvents{
+					Labels:      s.labels,
+					SampleAttrs: s.attrs,
+					Frames:      frames,
+					Timestamps:  []uint64{timestamp},
+					Values:      []int64{value, value * 100},
+				}
+			}
+			tree := samples.TraceEventsTree{
+				{ExecutablePath: filePath, PID: 42}: samples.ResourceToProfiles{
+					Events: map[*samples.TypeMetadata]samples.SampleToEvents{profileType: events},
+				},
+			}
+
+			profiles, err := testGenerate(d, tree, "agent", "v1")
+			require.NoError(t, err)
+			checkConformance(t, profiles)
+
+			dic := profiles.Dictionary()
+			profs := profiles.ResourceProfiles().At(0).ScopeProfiles().At(0).Profiles()
+			require.Equal(t, 2, profs.Len())
+			for i := range profs.Len() {
+				got := profs.At(i).Samples()
+				require.Equal(t, len(tt.samples), got.Len())
+				for j := range got.Len() {
+					s := got.At(j)
+					require.Equal(t, 1, s.Values().Len())
+					value := s.Values().At(0)
+					if i == 1 {
+						value /= 100
+					}
+					require.True(t, value >= 1 && int(value) <= len(tt.samples),
+						"unexpected value %d", value)
+					attrs := make(map[string]any)
+					for _, idx := range s.AttributeIndices().AsRaw() {
+						kv := dic.AttributeTable().At(int(idx))
+						attrs[dic.StringTable().At(int(kv.KeyStrindex()))] = kv.Value().AsRaw()
+					}
+					assert.Equal(t, tt.samples[value-1].want, attrs,
+						"profile %d, sample %d", i, value)
+				}
+			}
+		})
+	}
 }

@@ -41,9 +41,10 @@ func (m *TraceEventMeta) ResourceKey() ResourceKey {
 
 // TraceEvents holds known information about a trace.
 type TraceEvents struct {
-	Labels     map[libpf.String]libpf.String
-	Frames     libpf.Frames
-	Timestamps []uint64 // in nanoseconds
+	Labels      map[libpf.String]libpf.String
+	SampleAttrs attribute.Set
+	Frames      libpf.Frames
+	Timestamps  []uint64 // in nanoseconds
 	// Values stores one contiguous group per event, with one value for each
 	// TypeMetadata.SampleTypes entry. Groups are index-aligned with Timestamps.
 	Values []int64
@@ -94,6 +95,9 @@ type SampleKey struct {
 	// ExtraMeta stores extra meta info that may have been produced by a
 	// `SampleAttrProducer` instance. May be nil.
 	ExtraMeta any
+
+	// SampleAttrs identifies the sample attribute set. It is zero for an empty set.
+	SampleAttrs attribute.Distinct
 
 	// Comm is provided by the eBPF programs
 	Comm libpf.Comm
@@ -161,6 +165,10 @@ type SnapshotSample struct {
 	// TraceID and SpanID link the sample to a span if neither is zero.
 	TraceID libpf.TraceID
 	SpanID  libpf.SpanID
+
+	// SampleAttrs holds the sample attributes. Rows with different sets do not
+	// merge. The reporter exports only bool, int64, float64 and string values.
+	SampleAttrs attribute.Set
 }
 
 // Period describes how a profile was sampled.
