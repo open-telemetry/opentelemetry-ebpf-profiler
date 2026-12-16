@@ -22,7 +22,7 @@ type ehtester struct {
 	found int
 }
 
-func (e *ehtester) fdeHook(cie *cieInfo, fde *fdeInfo) bool {
+func (e *ehtester) fdeHook(cie *cieInfo, fde fdeInfo) bool {
 	e.t.Logf("FDE %x cie %x, ip %x...%x, ipLen %d (enc %x, cf %d, df %d, ra %d)",
 		fde.id, fde.ciePos, fde.ipStart, fde.ipStart+fde.ipLen, fde.ipLen,
 		cie.enc, cie.codeAlign, cie.dataAlign, cie.regRA)
@@ -30,7 +30,7 @@ func (e *ehtester) fdeHook(cie *cieInfo, fde *fdeInfo) bool {
 	return true
 }
 
-func (e *ehtester) deltaHook(ip uintptr, regs *vmRegs, info sdtypes.UnwindInfo) {
+func (e *ehtester) deltaHook(ip uintptr, regs vmRegs, info sdtypes.UnwindInfo) {
 	e.t.Logf("%016x %-12s %-5s %s",
 		ip,
 		regs.cfa.String(),
