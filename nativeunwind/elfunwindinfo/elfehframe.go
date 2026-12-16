@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -38,9 +39,9 @@ var errEmptyEntry = errors.New("FDE/CIE empty")
 // ehframeHooks interface provides hooks for filtering and debugging eh_frame parsing
 type ehframeHooks interface {
 	// fdeHook is called for each FDE. Returns false if the FDE should be filtered out.
-	fdeHook(cie *cieInfo, fde *fdeInfo) bool
+	fdeHook(cie *cieInfo, fde fdeInfo) bool
 	// deltaHook is called for each stack delta found
-	deltaHook(ip uintptr, regs *vmRegs, info sdtypes.UnwindInfo)
+	deltaHook(ip uintptr, regs vmRegs, info sdtypes.UnwindInfo)
 	// golangHook is called if .gopclntab is found to report its coverage
 	golangHook(start, end uintptr)
 }
@@ -914,19 +915,17 @@ func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExt
 	st := state{cie: cie, cur: cie.initialState}
 
 	// Process the FDE opcodes
-	if !ee.hooks.fdeHook(st.cie, &fde) {
+	if !ee.hooks.fdeHook(st.cie, fde) {
 		return fde, nil
 	}
 
-	bb := sdtypes.BasicBlock{
-		Start: uint64(fde.ipStart),
-		End:   uint64(fde.ipStart + fde.ipLen),
-	}
-
+	// Collect the deltas in a buffer reused across FDEs, and store an exact-size
+	// copy in the block.
+	deltas := ee.deltas[:0]
 	if st.cie.isSignalHandler || isSignalTrampoline(ee.file, &fde) {
 		info := sdtypes.UnwindInfoSignal
-		ee.hooks.deltaHook(st.loc, &st.cur, info)
-		bb.Deltas.Add(0, info)
+		ee.hooks.deltaHook(st.loc, st.cur, info)
+		deltas.Add(0, info)
 	} else {
 		for r.Remaining() > 0 {
 			loc := st.loc
@@ -934,11 +933,16 @@ func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExt
 				return fde, err
 			}
 			info := st.cur.getUnwindInfo(ee.allowGenericRegs)
-			ee.hooks.deltaHook(fde.ipStart+loc, &st.cur, info)
-			bb.Deltas.Add(uint32(loc), info)
+			ee.hooks.deltaHook(fde.ipStart+loc, st.cur, info)
+			deltas.Add(uint32(loc), info)
 		}
 	}
-	ee.intervals.Add(bb)
+	ee.deltas = deltas
+	ee.intervals.Add(sdtypes.BasicBlock{
+		Start:  uint64(fde.ipStart),
+		End:    uint64(fde.ipStart + fde.ipLen),
+		Deltas: slices.Clone(deltas),
+	})
 
 	return fde, nil
 }
