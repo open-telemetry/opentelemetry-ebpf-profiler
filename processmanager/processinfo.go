@@ -373,12 +373,13 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 	}
 
 	anonymousMappingsWanted := false
+	users := newProcDataUsers(pm.interpreters[pid])
 	for key, instance := range pm.interpreters[pid] {
 		if _, ok := interpretersValid[key]; ok {
 			anonymousMappingsWanted = anonymousMappingsWanted || instance.UsesAnonymousMappings()
 			continue
 		}
-		if err := instance.Detach(pm.ebpf, pid); err != nil {
+		if err := instance.Detach(users.handlerFor(pm.ebpf, instance), pid); err != nil {
 			log.Errorf("Failed to unload interpreter for PID %d: %v",
 				pid, err)
 		}
@@ -1014,8 +1015,9 @@ func (pm *ProcessManager) processedUntil(watermark times.KTime) {
 		log.Debugf("PID %v deleted", pid)
 		delete(pm.pidToProcessInfo, pid)
 
+		users := newProcDataUsers(pm.interpreters[pid])
 		for _, instance := range pm.interpreters[pid] {
-			if err2 := instance.Detach(pm.ebpf, pid); err2 != nil {
+			if err2 := instance.Detach(users.handlerFor(pm.ebpf, instance), pid); err2 != nil {
 				err = errors.Join(err,
 					fmt.Errorf("failed to handle interpreted process exit for PID %d: %v",
 						pid, err2))
