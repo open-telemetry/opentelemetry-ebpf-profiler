@@ -831,8 +831,8 @@ func isSignalTrampoline(efCode *pfelf.File, fde *fdeInfo) bool {
 	if fde.ipLen != uintptr(len(sigretCode)) {
 		return false
 	}
-	fdeCode, err := efCode.VirtualMemory(int64(fde.ipStart), len(sigretCode), 64)
-	if err != nil {
+	fdeCode := make([]byte, len(sigretCode))
+	if _, err := efCode.ReadAt(fdeCode, int64(fde.ipStart)); err != nil {
 		return false
 	}
 	return bytes.Equal(fdeCode, sigretCode)
@@ -1016,15 +1016,13 @@ func readEhframe(ef *pfelf.File) (elfRegion, error) {
 		return elfRegion{}, fmt.Errorf("eh_frame_hdr frame pointer: %v", err)
 	}
 
-	p := ef.ProgByVirtualAddress(uint64(framePtr))
-	if p == nil {
+	fileoffset, length, ok := ef.FileOffsetByVirtualAddress(uint64(framePtr))
+	if !ok {
 		return elfRegion{}, fmt.Errorf("eh_frame_hdr: unmappable frame pointer %x", framePtr)
 	}
-
-	fileoffset := p.Off + uint64(framePtr) - p.Vaddr
 	return elfRegion{
-		offset: int64(fileoffset),
-		length: int64(p.Filesz + p.Off - fileoffset),
+		offset: fileoffset,
+		length: length,
 		vaddr:  uint64(framePtr),
 	}, nil
 }

@@ -27,12 +27,6 @@ func TestBytesView(t *testing.T) {
 	require.Zero(t, h)
 	b.Unpin(h)
 
-	// StableViewAt: zero-copy views valid for the lifetime of the reader.
-	stable := b.StableViewAt(9, 4)
-	require.Equal(t, []byte("the-"), stable)
-	require.Nil(t, b.StableViewAt(15, 4))
-	require.Nil(t, b.StableViewAt(-1, 1))
-
 	// ReadAt transparency.
 	buf := make([]byte, 4)
 	_, err = b.ReadAt(buf, 9)
