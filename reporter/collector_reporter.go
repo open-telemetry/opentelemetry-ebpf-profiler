@@ -88,9 +88,14 @@ func (r *CollectorReporter) reportProfile(ctx context.Context) error {
 	r.collectionStartTime = collectionEndTime
 	r.traceEvents.WUnlock(&traceEventsPtr)
 
+	// Ensure snapshotTime is less than collectionEndTime.
+	duration := collectionEndTime.Sub(collectionStartTime)
+	profileEnd := collectionStartTime.UnixNano() + duration.Nanoseconds()
+	snapshotTime := time.Unix(0, min(profileEnd, collectionEndTime.UnixNano())-1)
+
 	// Snapshot samples from probes join the event tree before generation so
 	// they travel the same export path as event-driven samples.
-	r.mergeSnapshots(reportedEvents, collectionEndTime)
+	r.mergeSnapshots(reportedEvents, snapshotTime)
 
 	profiles, err := r.pdata.Generate(reportedEvents, r.name, r.version,
 		collectionStartTime, collectionEndTime)
