@@ -21,7 +21,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/testsupport"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
-	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf/internal/mmap"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
 	"go.opentelemetry.io/ebpf-profiler/libpf/readatbuf"
 )
 
@@ -236,6 +236,54 @@ func TestParseGoBuildinfoFallback(t *testing.T) {
 	}
 }
 
+func TestReadString(t *testing.T) {
+	// The string data crosses a page boundary of the reader.
+	const (
+		vaddr   = 0x1000
+		fileOff = 0x10
+		strOff  = 0x3c
+	)
+	want := "go1.17.13"
+	data := make([]byte, 0x80)
+	binary.LittleEndian.PutUint64(data[fileOff:], vaddr+strOff-fileOff)
+	binary.LittleEndian.PutUint64(data[fileOff+8:], uint64(len(want)))
+	copy(data[strOff:], want)
+
+	cache, err := readatbuf.New(bytes.NewReader(data), 0x40, 2)
+	require.NoError(t, err)
+	ef := &File{elfReader: cache}
+	ef.loadData = []*Prog{{
+		ProgHeader: elf.ProgHeader{
+			Type: elf.PT_LOAD, Off: fileOff, Vaddr: vaddr,
+			Filesz: uint64(len(data) - fileOff), Memsz: 0x1000,
+		},
+		elfReader: cache,
+	}}
+
+	rdr := pfbufio.Reader{}
+	defer rdr.Release()
+
+	s, err := ef.readString(&rdr, vaddr)
+	require.NoError(t, err)
+	require.Equal(t, want, s)
+
+	// Unmapped address, and truncated header.
+	_, err = ef.readString(&rdr, 0x100)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+	_, err = ef.readString(&rdr, vaddr+uint64(len(data))-fileOff-8)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+
+	// Truncated and too large string.
+	binary.LittleEndian.PutUint64(data[fileOff+8:], uint64(len(data)))
+	cache.InvalidateCache()
+	_, err = ef.readString(&rdr, vaddr)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+	binary.LittleEndian.PutUint64(data[fileOff+8:], maxBytesSmallSection)
+	cache.InvalidateCache()
+	_, err = ef.readString(&rdr, vaddr)
+	require.ErrorIs(t, err, errNoGoBuildinfo)
+}
+
 func TestGetGoBuildID(t *testing.T) {
 	ef := getPFELF(t, "testdata/go-binary")
 	defer ef.Close()
@@ -255,10 +303,9 @@ func TestGetGoBuildID(t *testing.T) {
 func TestFileTakeRefcount(t *testing.T) {
 	ef := getPFELF(t, "testdata/go-binary")
 
-	// Open() owns the source file, its page cache, and a memory mapping.
+	// Open() owns the source file, and its page cache.
 	require.IsType(t, &os.File{}, ef.resources.closer)
 	assert.NotNil(t, ef.resources.cache)
-	assert.NotNil(t, ef.resources.mmap)
 
 	dataRef := ef.Take()
 	// Close the File: the reference keeps the underlying reader open.
@@ -269,9 +316,14 @@ func TestFileTakeRefcount(t *testing.T) {
 	_, err := ef.Underlying().ReadAt(progs, 0)
 	require.NoError(t, err)
 
-	// Dropping the last reference closes the reader and unmaps the mapping.
+	// A second Take/Close pair is balanced; the reader is still open.
+	dataRef2 := ef.Take()
+	require.NoError(t, dataRef2.Close())
+	_, err = ef.Underlying().ReadAt(progs, 0)
+	require.NoError(t, err)
+
+	// Dropping the last reference closes the reader.
 	require.NoError(t, dataRef.Close())
-	assert.Nil(t, dataRef.(*fileResources).mmap)
 	_, err = ef.Underlying().ReadAt(progs, 0)
 	assert.Error(t, err)
 }
@@ -298,28 +350,9 @@ func TestFileBorrowedReaderTake(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestFileBorrowedMappingTake verifies that a File built on a caller-created
-// memory mapping borrows it: Close does not unmap it, and it stays usable.
-func TestFileBorrowedMappingTake(t *testing.T) {
-	testsupport.RequireGeneratedTestFile(t, "testdata/go-binary")
-	mapping, err := mmap.Open("testdata/go-binary")
-	require.NoError(t, err)
-	defer mapping.Close()
-
-	ef, err := NewFile(mapping, 0, false)
-	require.NoError(t, err)
-
-	assert.IsType(t, NoOpCloser{}, ef.Take())
-	require.NoError(t, ef.Close())
-	// The File must not unmap a mapping it does not own.
-	view, err := mapping.ViewAt(0, 1)
-	require.NoError(t, err)
-	assert.NotEmpty(t, view)
-}
-
-// elfFixture builds a minimal ELF64 object with a .symtab of the given
-// symbol names.
-func elfFixture(t *testing.T, names []string) []byte {
+// elfFixture builds a minimal ELF64 object with the given .strtab, and a
+// .symtab with one symbol for each of the given name offsets into it.
+func elfFixture(t *testing.T, strtab []byte, symNameOffs []uint32) []byte {
 	t.Helper()
 	type ehdr struct {
 		Ident                      [16]byte
@@ -351,17 +384,9 @@ func elfFixture(t *testing.T, names []string) []byte {
 		shstrtab = append(shstrtab, 0)
 	}
 
-	strtab := []byte{0}
-	symNameOffs := make([]uint32, len(names))
-	for i, name := range names {
-		symNameOffs[i] = uint32(len(strtab))
-		strtab = append(strtab, name...)
-		strtab = append(strtab, 0)
-	}
-
 	// Layout: ehdr, phdr, strtab, symtab, shstrtab, section headers.
 	symtabOff := 120 + len(strtab)
-	symtabSize := (len(names) + 1) * 24
+	symtabSize := (len(symNameOffs) + 1) * 24
 	shstrtabOff := symtabOff + symtabSize
 	shoff := shstrtabOff + len(shstrtab)
 
@@ -408,11 +433,14 @@ func elfFixture(t *testing.T, names []string) []byte {
 	return buf.Bytes()
 }
 
-func TestVisitSymbolsLongNames(t *testing.T) {
-	// A name longer than the 4 KiB assembly buffer is skipped: the walk
-	// must continue with the remaining symbols.
-	longName := strings.Repeat("L", 5000)
-	ef, err := NewFile(bytes.NewReader(elfFixture(t, []string{longName, "main"})), 0, false)
+func TestVisitSymbolsUnreadableName(t *testing.T) {
+	// A symbol whose name cannot be read is skipped: the walk must continue
+	// with the remaining symbols.
+	// The name of the first symbol is outside of the string table.
+	strtab := []byte("\x00main\x00")
+	data := elfFixture(t, strtab, []uint32{uint32(len(strtab)), 1})
+
+	ef, err := NewFile(bytes.NewReader(data), 0, false)
 	require.NoError(t, err)
 	defer ef.Close()
 

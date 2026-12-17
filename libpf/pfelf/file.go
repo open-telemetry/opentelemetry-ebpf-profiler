@@ -29,7 +29,6 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
-	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,7 +43,6 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
-	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf/internal/mmap"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/libpf/readatbuf"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
@@ -235,19 +233,16 @@ type fileResources struct {
 
 	// cache is the page cache owned by the File, or nil.
 	cache *readatbuf.Reader
-
-	// mmap is the owned memory mapping, or nil.
-	mmap *mmap.ReaderAt
 }
 
 // newFileResources creates the reference-counted holder for the owned
 // resources, with the File's own reference taken. Returns nil when there
 // is nothing to own.
-func newFileResources(closer io.Closer, cache *readatbuf.Reader, mmap *mmap.ReaderAt) *fileResources {
-	if closer == nil && cache == nil && mmap == nil {
+func newFileResources(closer io.Closer, cache *readatbuf.Reader) *fileResources {
+	if closer == nil && cache == nil {
 		return nil
 	}
-	res := &fileResources{closer: closer, cache: cache, mmap: mmap}
+	res := &fileResources{closer: closer, cache: cache}
 	res.refCount.Store(1)
 	return res
 }
@@ -272,27 +267,12 @@ func (r *fileResources) Close() error {
 		r.cache.InvalidateCache()
 		r.cache = nil
 	}
-	if r.mmap != nil {
-		// Ignore munmap errors: the mapping is also released by a finalizer.
-		_ = r.mmap.Close()
-		r.mmap = nil
-	}
 	if r.closer == nil {
 		return nil
 	}
 	c := r.closer
 	r.closer = nil
 	return c.Close()
-}
-
-// SetDontNeed sets the flag MADV_DONTNEED on the owned memory mapping.
-func (r *fileResources) SetDontNeed() {
-	if r.mmap == nil {
-		return
-	}
-	if err := r.mmap.SetMadvDontNeed(); err != nil {
-		log.Errorf("Failed to set MADV_DONTNEED: %v", err)
-	}
 }
 
 // Close closes the File. If the caller has taken references on the File via
@@ -379,10 +359,8 @@ func newFile(r io.ReaderAt, closer io.Closer,
 	// Normalize the source to a ViewAtReader. Sources that already provide
 	// views (modulestore chunk caches, out-of-tree mappings) are borrowed
 	// as-is. Raw sources are wrapped in a small page cache so that random
-	// access reads do not hit the kernel for every read. An os.File is also
-	// memory mapped, and the mapping serves only the Prog and Section reads.
+	// access reads do not hit the kernel for every read.
 	var ownedCache *readatbuf.Reader
-	var ownedMmap *mmap.ReaderAt
 	var elfReader libpf.ViewAtReader
 
 	if view, ok := r.(libpf.ViewAtReader); ok {
@@ -398,14 +376,11 @@ func newFile(r io.ReaderAt, closer io.Closer,
 		elfReader = cache
 		ownedCache = cache
 	}
-	if osFile, ok := r.(*os.File); ok {
-		ownedMmap, _ = mmap.OpenFile(osFile)
-	}
 
 	f := &File{
 		InsideCore:    loadAddress != 0,
 		elfReader:     elfReader,
-		resources:     newFileResources(closer, ownedCache, ownedMmap),
+		resources:     newFileResources(closer, ownedCache),
 		debuglinkPath: notYetProcessed,
 		notesError:    errNotProcessed,
 		golangVersion: strNotProcessed,
@@ -462,7 +437,7 @@ func newFile(r io.ReaderAt, closer io.Closer,
 			Memsz:  ph.Memsz,
 			Align:  ph.Align,
 		}
-		p.elfReader = f.getReader()
+		p.elfReader = f.elfReader
 
 		if p.Type == elf.PT_LOAD {
 			if p.Vaddr < virtualBase {
@@ -578,9 +553,8 @@ func (NoOpCloser) Close() error {
 }
 
 // Take takes a reference on the owned resources of this File, keeping the
-// underlying reader open and readable past the File's Close. This allows
-// callers to keep slices returned by Section.Data() and Prog.Data() after
-// File has been GCd. The returned Close() releases this reference.
+// underlying reader open and readable past the File's Close. The returned
+// Close() releases this reference.
 func (f *File) Take() io.Closer {
 	if f.resources != nil {
 		return f.resources.Take()
@@ -592,15 +566,6 @@ func (f *File) Take() io.Closer {
 // implements libpf.ViewAtReader: either a borrowed zero-copy capable source,
 // or the page cache wrapping a raw source.
 func (f *File) Underlying() libpf.ViewAtReader {
-	return f.elfReader
-}
-
-// getReader returns the view source for the Prog and Section data reads:
-// the memory mapping when available, else the File's reader.
-func (f *File) getReader() libpf.ViewAtReader {
-	if f.resources != nil && f.resources.mmap != nil {
-		return f.resources.mmap
-	}
 	return f.elfReader
 }
 
@@ -648,7 +613,7 @@ func (f *File) LoadSections() error {
 			Entsize:   sh.Entsize,
 			FileSize:  sh.Size,
 		}
-		s.elfReader = f.getReader()
+		s.elfReader = f.elfReader
 	}
 
 	// Load the section name string table
@@ -708,32 +673,15 @@ func (f *File) ProgByVirtualAddress(addr uint64) *Prog {
 	return nil
 }
 
-// VirtualMemory returns a slice for the request data at a virtual address.
-// The slice may point to mmapped data or be a newly allocated slice.
-// The maxSize is the limit for allocating the memory from heap.
-func (f *File) VirtualMemory(addr int64, sz, maxSize int) ([]byte, error) {
-	if sz == 0 {
-		return nil, nil
+// FileOffsetByVirtualAddress translates a virtual address to a file offset,
+// and returns the size of the file backed data left in its segment.
+func (f *File) FileOffsetByVirtualAddress(addr uint64) (offs, size int64, ok bool) {
+	ph := f.ProgByVirtualAddress(addr)
+	if ph == nil || addr-ph.Vaddr >= ph.Filesz {
+		return 0, 0, false
 	}
-	if ph := f.ProgByVirtualAddress(uint64(addr)); ph != nil {
-		offset := addr - int64(ph.Vaddr)
-		if offset+int64(sz) <= int64(ph.Filesz) {
-			// The view is stable, so it stays valid even if it outlives
-			// further reads on the File, mirroring the mmap semantics.
-			if s, ok := ph.elfReader.(libpf.StableViewer); ok {
-				if view := s.StableViewAt(int64(ph.Off)+offset, sz); view != nil {
-					return view, nil
-				}
-			}
-		}
-		if sz > maxSize {
-			return nil, fmt.Errorf("virtual memory area too large (%d) to copy", sz)
-		}
-		buf := make([]byte, sz)
-		n, err := ph.ReadAt(buf, offset)
-		return buf[:n], err
-	}
-	return nil, fmt.Errorf("no matching segment for 0x%x", uint64(addr))
+	delta := addr - ph.Vaddr
+	return int64(ph.Off + delta), int64(ph.Filesz - delta), true
 }
 
 // SymbolData reads and returns the data associated with given dynamic symbol.
@@ -1154,23 +1102,6 @@ func (ph *Prog) ReadAt(p []byte, off int64) (n int, err error) {
 	return n, nil
 }
 
-// Data loads the whole program header referenced data, and returns it as slice.
-func (ph *Prog) Data(maxSize uint) ([]byte, error) {
-	if s, ok := ph.elfReader.(libpf.StableViewer); ok && ph.Filesz <= uint64(math.MaxInt) {
-		if view := s.StableViewAt(int64(ph.Off), int(ph.Filesz)); view != nil {
-			return view, nil
-		}
-	}
-
-	// Fallback: copy the data from the source.
-	if ph.Filesz > uint64(maxSize) {
-		return nil, fmt.Errorf("segment size %d is too large", ph.Filesz)
-	}
-	p := make([]byte, ph.Filesz)
-	_, err := ph.ReadAt(p, 0)
-	return p, err
-}
-
 // ReadAt implements the io.ReaderAt interface
 func (sh *Section) ReadAt(p []byte, off int64) (n int, err error) {
 	if off < 0 || uint64(off) >= sh.FileSize {
@@ -1186,27 +1117,6 @@ func (sh *Section) ReadAt(p []byte, off int64) (n int, err error) {
 		err = io.EOF
 	}
 	return n, err
-}
-
-// Data loads the whole section header referenced data, and returns it as a slice.
-func (sh *Section) Data(maxSize uint) ([]byte, error) {
-	if sh.Flags&elf.SHF_COMPRESSED != 0 {
-		return nil, errors.New("compressed sections not supported")
-	}
-
-	if s, ok := sh.elfReader.(libpf.StableViewer); ok && sh.FileSize <= uint64(math.MaxInt) {
-		if view := s.StableViewAt(int64(sh.Offset), int(sh.FileSize)); view != nil {
-			return view, nil
-		}
-	}
-
-	// Fallback: copy the data from the source.
-	if sh.FileSize > uint64(maxSize) {
-		return nil, fmt.Errorf("section size %d is too large", sh.FileSize)
-	}
-	p := make([]byte, sh.FileSize)
-	_, err := sh.ReadAt(p, 0)
-	return p, err
 }
 
 // ReadAt reads bytes from given virtual address
@@ -1238,14 +1148,14 @@ func (f *File) readAndMatchSymbol(n uint32, name libpf.SymbolName) (libpf.Symbol
 		f.symbolsAddr+int64(n)*symSz); err != nil {
 		return libpf.Symbol{}, false
 	}
-	slen := len(name)
-	sname, err := f.VirtualMemory(f.stringsAddr+int64(sym.Name), slen+1, maxBytesSmallSection)
-	if err != nil {
+	// Verify that name matches, reading at most the expected length
+	nameOff, size, ok := f.FileOffsetByVirtualAddress(uint64(f.stringsAddr) + uint64(sym.Name))
+	if !ok {
 		return libpf.Symbol{}, false
 	}
-
-	// Verify that name matches
-	if sname[slen] != 0 || pfunsafe.ToString(sname[:slen]) != string(name) {
+	endOff := nameOff + min(size, int64(len(name))+1)
+	sname, err := libpf.UnsafeStringFromView(f.elfReader, nameOff, endOff)
+	if err != nil || sname != string(name) {
 		return libpf.Symbol{}, false
 	}
 
@@ -1494,21 +1404,31 @@ func decodeString(rdr *pfbufio.Reader) (string, error) {
 	return rdr.ReadStringN(int(size))
 }
 
-func readString(r io.ReaderAt, addr uint64) (string, error) {
-	var addrAndSize [16]byte
+// readString reads the Go string at addr. The result aliases the rdr buffer.
+func (f *File) readString(rdr *pfbufio.Reader, addr uint64) (string, error) {
+	const hdrSize = 16
 
-	if _, err := r.ReadAt(addrAndSize[:], int64(addr)); err != nil {
+	offs, avail, ok := f.FileOffsetByVirtualAddress(addr)
+	if !ok || avail < hdrSize {
+		return "", errNoGoBuildinfo
+	}
+	rdr.InitFromView(f.elfReader, offs, hdrSize)
+	hdr, err := rdr.ReadN(hdrSize)
+	if err != nil {
 		return "", err
 	}
-	addr = binary.LittleEndian.Uint64(addrAndSize[0:])
-	size := binary.LittleEndian.Uint64(addrAndSize[8:])
+	addr = binary.LittleEndian.Uint64(hdr[0:])
+	size := binary.LittleEndian.Uint64(hdr[8:])
 	if size >= maxBytesSmallSection {
 		return "", errNoGoBuildinfo
 	}
 
-	val := make([]byte, size)
-	_, err := r.ReadAt(val, int64(addr))
-	return pfunsafe.ToString(val), err
+	offs, avail, ok = f.FileOffsetByVirtualAddress(addr)
+	if !ok || uint64(avail) < size {
+		return "", errNoGoBuildinfo
+	}
+	rdr.InitFromView(f.elfReader, offs, int64(size))
+	return rdr.ReadStringN(int(size))
 }
 
 func (f *File) parseGoBuildinfo() error {
@@ -1590,7 +1510,7 @@ func (f *File) parseGoBuildinfo() error {
 		}
 		verPtr := binary.LittleEndian.Uint64(ptrs[0:])
 
-		ver, err := readString(f, verPtr)
+		ver, err := f.readString(&rdr, verPtr)
 		if err != nil {
 			return err
 		}

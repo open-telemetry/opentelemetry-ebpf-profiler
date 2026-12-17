@@ -652,3 +652,70 @@ func TestMergeSnapshotsPreservesEventResourceMetadata(t *testing.T) {
 	assert.Equal(t, eventAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
 	assert.Contains(t, rtp.Events, profileTypeSampling)
 }
+
+// TestMergeSnapshotsLinksSpan makes sure that rows of one stack but different
+// spans do not merge, so that each sample links to its own span.
+func TestMergeSnapshotsLinksSpan(t *testing.T) {
+	reporter := createTestBaseReporter(t, nil)
+	resourceKey := samples.ResourceKey{PID: 42, ExecutablePath: libpf.Intern("/bin/app")}
+	hash := libpf.NewTraceHash(1, 2)
+	frames := singleNativeFrameTrace().Frames
+	traceID := libpf.TraceID{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8,
+		0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10}
+	spanID := libpf.SpanID{0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18}
+	reporter.SetSnapshotSource(&testSnapshotSource{
+		profiles: []samples.SnapshotProfile{{
+			ProfileType: profileTypeOffCPU,
+			Samples: []samples.SnapshotSample{
+				{
+					ResourceKey:   resourceKey,
+					TraceHash:     hash,
+					Frames:        frames,
+					ContextValues: []uint64{10},
+					TraceID:       traceID,
+					SpanID:        spanID,
+				},
+				{
+					ResourceKey:   resourceKey,
+					TraceHash:     hash,
+					Frames:        frames,
+					ContextValues: []uint64{20},
+				},
+			},
+		}},
+	})
+
+	ts := time.Unix(1700, 0)
+	tree := make(samples.TraceEventsTree)
+	reporter.mergeSnapshots(tree, ts)
+
+	events := tree[resourceKey].Events[profileTypeOffCPU]
+	require.Len(t, events, 2)
+	linked := events[samples.SampleKey{Hash: hash, TraceID: traceID, SpanID: spanID}]
+	require.NotNil(t, linked)
+	assert.Equal(t, []int64{10}, linked.Values)
+	unlinked := events[samples.SampleKey{Hash: hash}]
+	require.NotNil(t, unlinked)
+	assert.Equal(t, []int64{20}, unlinked.Values)
+
+	profiles, err := reporter.pdata.Generate(tree, reporter.name, reporter.version,
+		ts.Add(-time.Second), ts)
+	require.NoError(t, err)
+	dic := profiles.Dictionary()
+	prof := profiles.ResourceProfiles().At(0).ScopeProfiles().At(0).Profiles().At(0)
+	require.Equal(t, 2, prof.Samples().Len())
+	for i := range prof.Samples().Len() {
+		sample := prof.Samples().At(i)
+		switch sample.Values().At(0) {
+		case 10:
+			require.NotZero(t, sample.LinkIndex())
+			link := dic.LinkTable().At(int(sample.LinkIndex()))
+			assert.Equal(t, traceID, libpf.TraceID(link.TraceID()))
+			assert.Equal(t, spanID, libpf.SpanID(link.SpanID()))
+		case 20:
+			assert.Zero(t, sample.LinkIndex())
+		default:
+			t.Fatalf("unexpected sample value %d", sample.Values().At(0))
+		}
+	}
+}

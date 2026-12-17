@@ -456,10 +456,6 @@ func TestSynchronizeProcessSkipsDllMappingsWithoutAnonymousMappingInterest(t *te
 			pid: {
 				mappings: []Mapping{
 					{
-						Vaddr:  libpf.Address(interpreterMapping.Vaddr),
-						Length: interpreterMapping.Length,
-						Device: interpreterMapping.Device,
-						Inode:  interpreterMapping.Inode,
 						FrameMapping: libpf.NewFrameMapping(libpf.FrameMappingData{
 							File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
 								FileID:   libpf.NewFileID(1, 0),
@@ -468,6 +464,8 @@ func TestSynchronizeProcessSkipsDllMappingsWithoutAnonymousMappingInterest(t *te
 							Start: 0,
 							End:   libpf.Address(interpreterMapping.Length),
 						}),
+						Vaddr:    libpf.Address(interpreterMapping.Vaddr),
+						identity: mappingIdentity(&interpreterMapping),
 					},
 				},
 			},

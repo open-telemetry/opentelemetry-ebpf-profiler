@@ -701,8 +701,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 
 		if mappingNeeded {
 			var fm libpf.FrameMapping
+			identity := mappingIdentity(&m)
 			if oldm, ok := mpRemove[m.Vaddr]; ok {
-				if oldm.Length == m.Length && oldm.Device == m.Device && oldm.Inode == m.Inode {
+				if oldm.identity == identity {
 					delete(mpRemove, m.Vaddr)
 					fm = oldm.FrameMapping
 				}
@@ -728,11 +729,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 				interpretersValid[key] = libpf.Void{}
 
 				mappings = append(mappings, Mapping{
-					Vaddr:        libpf.Address(m.Vaddr),
-					Length:       m.Length,
-					Device:       m.Device,
-					Inode:        m.Inode,
 					FrameMapping: fm,
+					Vaddr:        libpf.Address(m.Vaddr),
+					identity:     identity,
 				})
 				if newMapping {
 					mpAdd = append(mpAdd, &mappings[len(mappings)-1])
@@ -751,6 +750,15 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		// IterateMappings contract allows it. Treat as non-fatal and
 		// continue with whatever mappings were collected so far.
 		err = nil
+	}
+
+	// The error paths below keep the interpreters attached in the callback.
+	if collectAnonymousMappings != previousAnonymousMappingsWanted {
+		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
+			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
+		} else {
+			previousAnonymousMappingsWanted = collectAnonymousMappings
+		}
 	}
 
 	if err != nil {

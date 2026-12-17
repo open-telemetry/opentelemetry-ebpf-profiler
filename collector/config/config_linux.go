@@ -99,8 +99,13 @@ func (cfg *Config) Validate() error {
 		return fmt.Errorf("invalid monitor interval: %s", cfg.MonitorInterval)
 	}
 
-	if cfg.SamplesPerSecond < 1 {
+	// 0 disables the profiler's own sampling, e.g. when a probe samples instead.
+	if cfg.SamplesPerSecond < 0 {
 		return fmt.Errorf("invalid sampling frequency: %d", cfg.SamplesPerSecond)
+	}
+	if cfg.SamplesPerSecond == 0 && len(cfg.Probes) == 0 {
+		return errors.New("samples_per_second is 0 and no probes are configured, " +
+			"no stack traces would be collected")
 	}
 
 	if cfg.FrameCacheSize < minFrameCacheSize || cfg.FrameCacheSize > maxFrameCacheSize {

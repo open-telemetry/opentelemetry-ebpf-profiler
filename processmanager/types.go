@@ -9,12 +9,14 @@ import (
 	"sync/atomic"
 
 	lru "github.com/elastic/go-freelru"
+	"github.com/zeebo/xxh3"
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/kallsyms"
 	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/process/processcontext"
@@ -178,28 +180,20 @@ type ProcessManager struct {
 
 // Mapping represents an executable memory mapping of a process.
 type Mapping struct {
+	// FrameMapping data for this mapping.
+	FrameMapping libpf.FrameMapping
+
 	// Vaddr represents the starting virtual address of the mapping.
 	Vaddr libpf.Address
 
-	// Length is the length of the mapping
-	Length uint64
-
-	// Device number of the backing file
-	Device uint64
-
-	// Inode number of the backing file
-	Inode uint64
-
-	// FrameMapping data for this mapping.
-	FrameMapping libpf.FrameMapping
+	// identity is the mappingIdentity, used to detect a replaced mapping.
+	identity uint64
 }
 
-// GetOnDiskFileIdentifier returns the OnDiskFileIdentifier for the mapping
-func (m *Mapping) GetOnDiskFileIdentifier() util.OnDiskFileIdentifier {
-	return util.OnDiskFileIdentifier{
-		DeviceID: m.Device,
-		InodeNum: m.Inode,
-	}
+// mappingIdentity hashes the length, file offset and backing file of a mapping.
+func mappingIdentity(m *process.RawMapping) uint64 {
+	key := [...]uint64{m.Length, m.FileOffset, m.Device, m.Inode}
+	return xxh3.Hash(pfunsafe.FromPointer(&key))
 }
 
 // processInfo contains information about the executable mappings
