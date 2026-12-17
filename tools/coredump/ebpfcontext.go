@@ -19,6 +19,12 @@ import (
 */
 import "C"
 
+// stackDeltaMap is the equivalent of an inner map of exe_id_to_stack_deltas.
+type stackDeltaMap struct {
+	data       unsafe.Pointer
+	numEntries uint32
+}
+
 // ebpfContext is the context for EBPF code regarding the process it's unwinding.
 type ebpfContext struct {
 	// traceBuf holds the raw trace record for the process manager.
@@ -44,7 +50,7 @@ type ebpfContext struct {
 
 	// exeIDToStackDeltaMaps is the equivalent ebpf map implemented in Go.
 	// Implemented separately to handle the nested map, and improve performance.
-	exeIDToStackDeltaMaps map[C.u64]unsafe.Pointer
+	exeIDToStackDeltaMaps map[C.u64]stackDeltaMap
 
 	// maps is the generic ebpf map implementation and implements all the
 	// ebpf maps that do not need special handling (maps defined above)
@@ -78,7 +84,7 @@ func newEBPFContext(pr process.Process, faultAddresses map[uintptr]int) *ebpfCon
 		remoteMemory:          pr.GetRemoteMemory(),
 		PIDandTGID:            C.u64(pid) << 32,
 		pidToPageMapping:      make(map[C.PIDPage]unsafe.Pointer),
-		exeIDToStackDeltaMaps: make(map[C.u64]unsafe.Pointer),
+		exeIDToStackDeltaMaps: make(map[C.u64]stackDeltaMap),
 		maps:                  make(map[unsafe.Pointer]map[any]unsafe.Pointer),
 		perCPURecord:          C.malloc(C.sizeof_PerCPURecord),
 		unwindInfoArray:       C.malloc(C.sizeof_UnwindInfo * C.ulong(support.UnwindInfoMaxEntries)),
@@ -115,8 +121,8 @@ func (ec *ebpfContext) release() {
 		delete(ec.pidToPageMapping, pidPage)
 	}
 
-	for fileID, stackDeltaMap := range ec.exeIDToStackDeltaMaps {
-		C.free(stackDeltaMap)
+	for fileID, deltas := range ec.exeIDToStackDeltaMaps {
+		C.free(deltas.data)
 		delete(ec.exeIDToStackDeltaMaps, fileID)
 	}
 

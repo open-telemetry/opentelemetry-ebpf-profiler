@@ -433,8 +433,7 @@ var (
 
 // UpdateExeIDToStackDeltas creates a nested map for fileID in the eBPF map exeIDTostack_deltas,
 // and inserts the meta entry, the page descriptors and the stack delta pairs into it.
-// Returns the size of the nested map or error. Each successful call must be paired with
-// a call to DeleteExeIDToStackDeltas.
+// Returns the size of the nested map or error.
 func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltas []ebpfapi.StackDelta, pageDescs []ebpfapi.StackDeltaPageDesc,
 	firstPage uint64,

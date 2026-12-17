@@ -205,7 +205,10 @@ func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 			}
 		}
 	}
-	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = deltas
+	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = stackDeltaMap{
+		data:       deltas,
+		numEntries: uint32(numEntries),
+	}
 	return uint32(numEntries), nil
 }
 
@@ -213,7 +216,7 @@ func (emc *ebpfMapsCoredump) DeleteExeIDToStackDeltas(fileID host.FileID) error 
 	ctx := emc.ctx
 	key := C.u64(fileID)
 	if value, ok := ctx.exeIDToStackDeltaMaps[key]; ok {
-		C.free(value)
+		C.free(value.data)
 		delete(ctx.exeIDToStackDeltaMaps, key)
 	}
 	return nil

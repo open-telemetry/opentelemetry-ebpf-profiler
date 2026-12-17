@@ -30,6 +30,7 @@ type EbpfHandler interface {
 	// UpdateExeIDToStackDeltas defines a function that updates the eBPF maps for
 	// host.FileID with the given stack deltas and their page descriptors. firstPage
 	// is the page number of the first entry of pageDescs. It returns the inner map size.
+	// Each successful call must be paired with a call to DeleteExeIDToStackDeltas.
 	UpdateExeIDToStackDeltas(fileID host.FileID, deltas []StackDelta,
 		pageDescs []StackDeltaPageDesc, firstPage uint64) (uint32, error)
 
