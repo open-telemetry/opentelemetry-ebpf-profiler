@@ -5,6 +5,7 @@ package elfunwindinfo
 
 import (
 	"debug/elf"
+	"encoding/binary"
 	"testing"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -420,4 +421,29 @@ func TestEntryDetection(t *testing.T) {
 			assert.Equal(t, test.len, entryLen)
 		})
 	}
+}
+
+// TestParseFDENoInstructions verifies that an FDE without CFA instructions gets
+// the initial state of its CIE. E.g. musl call_once on arm64.
+func TestParseFDENoInstructions(t *testing.T) {
+	data := make([]byte, 16)
+	binary.LittleEndian.PutUint64(data[0:], 0x60d04) // initial_location
+	binary.LittleEndian.PutUint64(data[8:], 4)       // address_range
+
+	r := reader{machine: elf.EM_AARCH64, debugFrame: true}
+	r.Init(libpf.NewBytesView(data), 0, int64(len(data)))
+	defer r.Release()
+
+	ee := elfExtractor{
+		file:      &pfelf.File{},
+		intervals: &sdtypes.IntervalData{},
+		hooks:     &extractionFilter{},
+	}
+	cie := &cieInfo{initialState: newVMRegs(elf.EM_AARCH64)}
+	cie.initialState.cfa.reg = armRegSP
+	_, err := r.parseFDE(0, int64(len(data)), 0, cie, &ee)
+	require.NoError(t, err)
+	require.Len(t, ee.intervals.Blocks, 1)
+	assert.Equal(t, sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoLR}},
+		ee.intervals.Blocks[0].Deltas)
 }

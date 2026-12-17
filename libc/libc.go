@@ -190,6 +190,11 @@ const (
 	libcMusl
 )
 
+// IsMusl determines if the ELF is the musl C-library.
+func IsMusl(ef *pfelf.File) bool {
+	return libcFlavorOf(ef) == libcMusl
+}
+
 // Keep libpthread distinct because it can lack nptl_db descriptors even on
 // modern glibc. It must not seed DTV constants before libc supplies metadata.
 func libcFlavorOf(ef *pfelf.File) libcFlavor {

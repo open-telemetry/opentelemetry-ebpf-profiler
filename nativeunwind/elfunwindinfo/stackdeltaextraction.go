@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 )
@@ -86,6 +87,9 @@ type elfExtractor struct {
 	// functions that would trash these registers (we cannot recover these registers
 	// during unwind). This is currently enabled for openssl libcrypto only.
 	allowGenericRegs bool
+
+	// hasDebugFrame is true if .debug_frame was found for the file
+	hasDebugFrame bool
 
 	// deltas is a scratch buffer for the stack deltas of the FDE being parsed.
 	deltas sdtypes.StackDeltaArray
@@ -202,6 +206,9 @@ func extractFile(elfFile *pfelf.File, elfRef *pfelf.Reference) (*sdtypes.Interva
 	}
 	if filter.ehFrames {
 		intervals.Sort()
+	}
+	if ee.hasDebugFrame && elfFile.Machine == elf.EM_AARCH64 && libc.IsMusl(elfFile) {
+		ee.addMuslAsmDeltasARM()
 	}
 	return intervals, nil
 }
