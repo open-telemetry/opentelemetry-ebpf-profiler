@@ -116,11 +116,6 @@ const (
 )
 
 const (
-	// StackDeltaBucket[Smallest|Largest] define the boundaries of the bucket sizes of the various
-	// nested stack delta maps.
-	StackDeltaBucketSmallest = C.STACK_DELTA_BUCKET_SMALLEST
-	StackDeltaBucketLargest  = C.STACK_DELTA_BUCKET_LARGEST
-
 	// StackDeltaPage[Bits|Mask] determine the paging size of stack delta map information
 	StackDeltaPageBits = C.STACK_DELTA_PAGE_BITS
 	StackDeltaPageMask = C.STACK_DELTA_PAGE_MASK
@@ -304,7 +299,6 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_UnwindHotspotUnsupportedFrameSize:          metrics.IDHotspotUnsupportedFrameSize,
 	C.metricID_UnwindNativeSmallPC:                        metrics.IDUnwindNativeSmallPC,
 	C.metricID_UnwindNativeErrLookupStackDeltaInnerMap:    metrics.IDUnwindNativeErrLookupStackDeltaInnerMap,
-	C.metricID_UnwindNativeErrLookupStackDeltaOuterMap:    metrics.IDUnwindNativeErrLookupStackDeltaOuterMap,
 	C.metricID_ErrBPFCurrentComm:                          metrics.IDErrBPFCurrentComm,
 	C.metricID_UnwindPHPAttempts:                          metrics.IDUnwindPHPAttempts,
 	C.metricID_UnwindPHPFrames:                            metrics.IDUnwindPHPFrames,

@@ -31,6 +31,9 @@ import (
 // syscall will always take about equally long to return, causing significant
 // slowdown during startup.
 //
+// Linux 6.19 (commit ff34657aa72a) reduced the latency to around 100us. This
+// pool can be removed once that is the minimum supported kernel version.
+//
 // The use case in our profiling agent really doesn't need these strict sync
 // guarantees; we are perfectly happy with the update being performed in an
 // eventually consistent fashion. We achieve this by spawning N background
@@ -67,10 +70,12 @@ func newAsyncMapUpdaterPool(ctx context.Context,
 // the given `inner` map is transferred to the worker pool, which closes it
 // after the update was executed or immediately, if the request is dropped.
 //
+// The optional `onDone` receives the result, unless the request is dropped.
+//
 // Returns an error if the request was dropped, e.g. during shutdown. The
 // error is for the caller's control flow only; the drop is logged here.
 func (p *asyncMapUpdaterPool) EnqueueUpdate(
-	outer *cebpf.Map, fileID host.FileID, inner *cebpf.Map,
+	outer *cebpf.Map, fileID host.FileID, inner *cebpf.Map, onDone func(error),
 ) error {
 	workerIdx := uint64(fileID) % uint64(len(p.workers))
 	if err := p.workers[workerIdx].ctx.Err(); err != nil {
@@ -83,6 +88,7 @@ func (p *asyncMapUpdaterPool) EnqueueUpdate(
 		Outer:  outer,
 		FileID: fileID,
 		Inner:  inner,
+		OnDone: onDone,
 	}
 	return nil
 }
@@ -91,7 +97,8 @@ func (p *asyncMapUpdaterPool) EnqueueUpdate(
 type asyncMapInMapUpdate struct {
 	Outer  *cebpf.Map
 	FileID host.FileID
-	Inner  *cebpf.Map // nil = delete
+	Inner  *cebpf.Map  // nil = delete
+	OnDone func(error) // optional
 }
 
 // asyncUpdateWorker represents a worker in a newAsyncMapUpdaterPool.
@@ -118,6 +125,11 @@ WorkerLoop:
 			fd := uint32(update.Inner.FD())
 			err = update.Outer.Update(unsafe.Pointer(&update.FileID),
 				unsafe.Pointer(&fd), cebpf.UpdateNoExist)
+		}
+		if update.OnDone != nil {
+			update.OnDone(err)
+		}
+		if update.Inner != nil {
 			err = errors.Join(err, update.Inner.Close())
 		}
 

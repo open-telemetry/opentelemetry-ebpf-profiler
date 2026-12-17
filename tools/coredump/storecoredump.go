@@ -78,18 +78,21 @@ func (scd *StoreCoredump) Open(name string) (fs.File, error) {
 // pages of .NET 10 R2R DLLs) would read as zeros and break interpreters that
 // expect to find the file content in process memory.
 type remoteReaderWithModuleFallback struct {
-	scd *StoreCoredump
+	core interface {
+		process.Process
+		io.ReaderAt
+	}
 }
 
 func (r *remoteReaderWithModuleFallback) ReadAt(p []byte, addr int64) (int, error) {
-	n, err := r.scd.ReadAt(p, addr)
+	n, err := r.core.ReadAt(p, addr)
 	if err == nil {
 		return n, nil
 	}
 	// Locate the file-backed mapping covering this virtual address, if any.
 	var covering process.RawMapping
 	var found bool
-	_, _ = r.scd.IterateMappings(func(m process.RawMapping) bool {
+	_, _ = r.core.IterateMappings(func(m process.RawMapping) bool {
 		if uint64(addr) >= m.Vaddr && uint64(addr) < m.Vaddr+m.Length {
 			covering = m
 			found = true
@@ -100,7 +103,7 @@ func (r *remoteReaderWithModuleFallback) ReadAt(p []byte, addr int64) (int, erro
 	if !found {
 		return n, err
 	}
-	f, openErr := r.scd.OpenMappingFile(&covering)
+	f, openErr := r.core.OpenMappingFile(&covering)
 	if openErr != nil {
 		return n, err
 	}
@@ -114,11 +117,7 @@ func (r *remoteReaderWithModuleFallback) ReadAt(p []byte, addr int64) (int, erro
 }
 
 func (scd *StoreCoredump) GetRemoteMemory() remotememory.RemoteMemory {
-	base := scd.CoredumpProcess.GetRemoteMemory()
-	return remotememory.RemoteMemory{
-		ReaderAt: &remoteReaderWithModuleFallback{scd: scd},
-		Bias:     base.Bias,
-	}
+	return remotememory.RemoteMemory{ReaderAt: &remoteReaderWithModuleFallback{scd}}
 }
 
 func (scd *StoreCoredump) Close() error {

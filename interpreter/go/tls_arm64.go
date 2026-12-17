@@ -78,8 +78,8 @@ func extractRuntimeIsCgo(f *pfelf.File, b []byte, pc int64) (bool, int, error) {
 	}
 	addr := page + offset
 
-	runtimeIscgo, err := f.VirtualMemory(addr, 1, 1)
-	if err != nil {
+	var runtimeIscgo [1]byte
+	if _, err = f.ReadAt(runtimeIscgo[:], addr); err != nil {
 		return false, 0, fmt.Errorf("failed to read runtime.iscgo: %w", err)
 	}
 	return runtimeIscgo[0] != 0, prologueSize, nil
@@ -126,8 +126,8 @@ func extractTLSGOffset(f *pfelf.File, pclntab *elfunwindinfo.Gopclntab) (int32, 
 	}
 
 	pc := int64(sym.Address)
-	b, err := f.VirtualMemory(pc, 32, 32)
-	if err != nil {
+	b := make([]byte, 32)
+	if _, err := f.ReadAt(b, pc); err != nil {
 		return 0, err
 	}
 	isCgo, consumed, err := extractRuntimeIsCgo(f, b, pc)

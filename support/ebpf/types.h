@@ -164,9 +164,6 @@ enum {
   // number of times that a lookup of a inner map for stack deltas failed
   metricID_UnwindNativeErrLookupStackDeltaInnerMap,
 
-  // number of times that a lookup of the outer map for stack deltas failed
-  metricID_UnwindNativeErrLookupStackDeltaOuterMap,
-
   // number of times the bpf helper failed to get the current comm of the task
   metricID_ErrBPFCurrentComm,
 
@@ -1073,18 +1070,18 @@ _Static_assert(
   sizeof(struct StackDeltaPageDesc) == sizeof(struct StackDeltaPair),
   "StackDeltaPageDesc and StackDeltaPair sizes must equal");
 
-// StackDeltaMeta locates the stack delta data of an executable in the nested
-// stack delta maps: the inner map holds the page descriptors first, and the
-// stack delta pairs after them. All values fit 32 bits: the page numbers are
-// 64kB offsets of the user space text, and the mapID is bounded by
-// STACK_DELTA_BUCKET_LARGEST.
+// StackDeltaMeta is the first entry of the stack delta map of an executable.
+// The map holds the page descriptors after it, and then the stack delta
+// pairs. All values fit 32 bits: the page numbers are 64kB offsets of the
+// user space text.
 typedef struct StackDeltaMeta {
   u32 firstPage; // page number of the first StackDeltaPageDesc entry
   u32 numPages;  // number of StackDeltaPageDesc entries
-  u32 mapID;     // outer map bucket that holds the inner map with the data
 } StackDeltaMeta;
 
-_Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to 12 bytes");
+_Static_assert(
+  sizeof(struct StackDeltaMeta) == sizeof(struct StackDeltaPair),
+  "StackDeltaMeta and StackDeltaPair sizes must equal");
 
 // unwindInfo flag indicating that the value is UNWIND_COMMAND_* value and not an index to
 // the unwind info array.
@@ -1225,11 +1222,6 @@ typedef struct PIDPageMappingInfo {
 #define UNKNOWN_FILE      0x0
 // FUNC_TYPE_UNKNOWN indicates an unknown interpreted function.
 #define FUNC_TYPE_UNKNOWN 0xfffffffffffffffe
-
-// Smallest stack delta bucket that holds up to 2^8 entries
-#define STACK_DELTA_BUCKET_SMALLEST 8
-// Largest stack delta bucket that holds up to 2^23 entries
-#define STACK_DELTA_BUCKET_LARGEST  23
 
 // Avoid including all of arch/arm64/include/uapi/asm/ptrace.h by copying the
 // actually used values.

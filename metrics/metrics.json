@@ -536,6 +536,7 @@
     "id": 70
   },
   {
+    "obsolete": true,
     "description": "Number of times that a lookup of the outer map for stack deltas failed",
     "type": "counter",
     "name": "UnwindNativeErrLookupStackDeltaOuterMap",
@@ -2297,6 +2298,7 @@
     "id": 313
   },
   {
+    "obsolete": true,
     "description": "Number of times updating an element in exeIDToStackDeltaMeta failed",
     "type": "counter",
     "name": "ExeIDToStackDeltaMetaUpdate",
@@ -2304,6 +2306,7 @@
     "id": 314
   },
   {
+    "obsolete": true,
     "description": "Number of times deleting an element from exeIDToStackDeltaMeta failed",
     "type": "counter",
     "name": "ExeIDToStackDeltaMetaDelete",
@@ -2311,7 +2314,7 @@
     "id": 315
   },
   {
-    "description": "Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included",
+    "description": "Memory of the per-executable stack delta inner arrays (numEntries x sizeof(StackDeltaPair), summed over loaded executables). Kernel object overhead is not included",
     "type": "gauge",
     "name": "StackDeltaInnerBytes",
     "field": "agent.stack_delta_inner_bytes",

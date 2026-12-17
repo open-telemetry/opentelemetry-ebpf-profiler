@@ -24,7 +24,7 @@ func prepareMapInMap(t *testing.T) *ebpf.Map {
 
 	coll, err := support.LoadCollectionSpec()
 	require.NoError(t, err)
-	outerMapSpec := coll.Maps["exe_id_to_8_stack_deltas"]
+	outerMapSpec := coll.Maps["exe_id_to_stack_deltas"]
 
 	restoreRlimit, err := rlimit.MaximizeMemlock()
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ func TestAsyncMapUpdaterPool(t *testing.T) {
 
 				fileID := host.FileID(j)
 				// Simulate a delete attempt for fileID after the worker context expired.
-				amup.EnqueueUpdate(outer, fileID, nil)
+				amup.EnqueueUpdate(outer, fileID, nil, nil)
 			}
 			return nil
 		})

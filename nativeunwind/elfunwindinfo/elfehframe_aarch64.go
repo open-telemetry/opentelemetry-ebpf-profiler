@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/arch/arm64/arm64asm"
 
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfbufio"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
@@ -189,4 +191,129 @@ func detectEntryARM(code []byte) int {
 		}
 	}
 	return 0
+}
+
+// muslAsmFunc describes a handwritten musl function which has no FDE.
+type muslAsmFunc struct {
+	code   []byte
+	size   uint64
+	deltas sdtypes.StackDeltaArray
+}
+
+var muslAsmFuncsARM = []muslAsmFunc{
+	{
+		// https://git.musl-libc.org/cgit/musl/tree/src/thread/aarch64/syscall_cp.s?h=v1.2.5
+		code: []byte{
+			0x00, 0x00, 0x40, 0xb9, // ldr  w0, [x0]
+			0x40, 0x01, 0x00, 0x35, // cbnz w0, __cp_cancel
+			0xe8, 0x03, 0x01, 0xaa, // mov  x8, x1
+			0xe0, 0x03, 0x02, 0xaa, // mov  x0, x2
+			0xe1, 0x03, 0x03, 0xaa, // mov  x1, x3
+			0xe2, 0x03, 0x04, 0xaa, // mov  x2, x4
+			0xe3, 0x03, 0x05, 0xaa, // mov  x3, x5
+			0xe4, 0x03, 0x06, 0xaa, // mov  x4, x6
+			0xe5, 0x03, 0x07, 0xaa, // mov  x5, x7
+			0x01, 0x00, 0x00, 0xd4, // svc  #0
+			0xc0, 0x03, 0x5f, 0xd6, // ret
+		},
+		// Includes the "b __cancel" whose encoding varies
+		size:   48,
+		deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoLR}},
+	},
+	{
+		// https://git.musl-libc.org/cgit/musl/tree/src/thread/aarch64/clone.s?h=v1.2.5
+		code: []byte{
+			0x21, 0xec, 0x7c, 0x92, // and  x1, x1, #-16
+			0x20, 0x0c, 0xbf, 0xa9, // stp  x0, x3, [x1, #-16]!
+			0xe0, 0x03, 0x02, 0x2a, // mov  w0, w2
+			0xe2, 0x03, 0x04, 0xaa, // mov  x2, x4
+			0xe3, 0x03, 0x05, 0xaa, // mov  x3, x5
+			0xe4, 0x03, 0x06, 0xaa, // mov  x4, x6
+			0x88, 0x1b, 0x80, 0xd2, // mov  x8, #220
+			0x01, 0x00, 0x00, 0xd4, // svc  #0
+			0x40, 0x00, 0x00, 0xb4, // cbz  x0, 1f
+			0xc0, 0x03, 0x5f, 0xd6, // ret
+		},
+		// Child code up to its exit syscall, musl 1.2.6+ has one more instruction
+		size: 56,
+		deltas: sdtypes.StackDeltaArray{
+			{Offset: 0, Info: sdtypes.UnwindInfoLR},
+			// The child is the thread's root function
+			{Offset: 40, Info: sdtypes.UnwindInfoStop},
+		},
+	},
+	{
+		// https://git.musl-libc.org/cgit/musl/tree/src/thread/aarch64/__unmapself.s?h=v1.2.5
+		code: []byte{
+			0xe8, 0x1a, 0x80, 0xd2, // mov  x8, #215
+			0x01, 0x00, 0x00, 0xd4, // svc  #0
+			0xa8, 0x0b, 0x80, 0xd2, // mov  x8, #93
+			0x01, 0x00, 0x00, 0xd4, // svc  #0
+		},
+		size:   16,
+		deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoStop}},
+	},
+	{
+		// __restore_rt
+		code:   sigretCodeMap[elf.EM_AARCH64],
+		size:   8,
+		deltas: sdtypes.StackDeltaArray{{Offset: 0, Info: sdtypes.UnwindInfoSignal}},
+	},
+}
+
+// matchMuslAsmARM returns basic blocks for the known musl functions in code.
+func matchMuslAsmARM(code []byte, vaddr uint64) []sdtypes.BasicBlock {
+	var blocks []sdtypes.BasicBlock
+	for _, f := range muslAsmFuncsARM {
+		pos := bytes.Index(code, f.code)
+		if pos < 0 || uint64(len(code)-pos) < f.size {
+			continue
+		}
+		start := vaddr + uint64(pos)
+		bb := sdtypes.BasicBlock{Start: start, End: start + f.size}
+		for _, d := range f.deltas {
+			bb.Deltas.Add(d.Offset, d.Info)
+		}
+		blocks = append(blocks, bb)
+	}
+	return blocks
+}
+
+// addMuslAsmDeltasARM synthesizes stack deltas for musl's handwritten assembly.
+// Only the gaps between the (sorted) basic blocks are inspected.
+func (ee *elfExtractor) addMuslAsmDeltasARM() {
+	const minGap = 8 // smallest of muslAsmFuncsARM
+
+	var found []sdtypes.BasicBlock
+	var ph *pfelf.Prog // usually the same for all gaps
+	rdr := pfbufio.Reader{}
+	defer rdr.Release()
+
+	end := uint64(0)
+	for i, bb := range ee.intervals.Blocks {
+		gapStart := end
+		end = max(end, bb.End)
+		if i == 0 || bb.Start < gapStart+minGap {
+			continue
+		}
+		if ph == nil || gapStart < ph.Vaddr || gapStart >= ph.Vaddr+ph.Memsz {
+			ph = ee.file.ProgByVirtualAddress(gapStart)
+		}
+		if ph == nil || bb.Start > ph.Vaddr+ph.Filesz {
+			continue
+		}
+		size := bb.Start - gapStart
+		rdr.InitSlideView(ee.file.Underlying(), int64(ph.Off+gapStart-ph.Vaddr), int64(size))
+		code, err := rdr.Peek(int(size))
+		if err != nil {
+			continue
+		}
+		found = append(found, matchMuslAsmARM(code, gapStart)...)
+	}
+	if found != nil {
+		for _, bb := range found {
+			ee.intervals.Add(bb)
+		}
+		ee.intervals.Sort()
+	}
 }

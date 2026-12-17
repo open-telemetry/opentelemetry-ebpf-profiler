@@ -122,9 +122,6 @@ const (
 	// Number of times that a lookup of a inner map for stack deltas failed
 	IDUnwindNativeErrLookupStackDeltaInnerMap = 70
 
-	// Number of times that a lookup of the outer map for stack deltas failed
-	IDUnwindNativeErrLookupStackDeltaOuterMap = 71
-
 	// Number of times the bpf helper failed to get the current comm of the task
 	IDErrBPFCurrentComm = 75
 
@@ -701,13 +698,7 @@ const (
 	// Number of times updating an element in usdt_specs failed
 	IDUSDTSpecsUpdate = 313
 
-	// Number of times updating an element in exeIDToStackDeltaMeta failed
-	IDExeIDToStackDeltaMetaUpdate = 314
-
-	// Number of times deleting an element from exeIDToStackDeltaMeta failed
-	IDExeIDToStackDeltaMetaDelete = 315
-
-	// Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included
+	// Memory of the per-executable stack delta inner arrays (numEntries x sizeof(StackDeltaPair), summed over loaded executables). Kernel object overhead is not included
 	IDStackDeltaInnerBytes = 316
 
 	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU

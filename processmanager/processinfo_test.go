@@ -112,13 +112,13 @@ func (h *testEbpfHandler) UpdateUnwindInfo(uint16, sdtypes.UnwindInfo) error {
 
 func (h *testEbpfHandler) UpdateExeIDToStackDeltas(
 	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc, uint64,
-) (uint16, error) {
+) (uint32, error) {
 	h.loadedStackDeltas++
-	// A zero map ID means no stack deltas were loaded, so the manager would never unload them.
+	// Zero entries means no stack deltas were loaded, so the manager would never unload them.
 	return 1, nil
 }
 
-func (h *testEbpfHandler) DeleteExeIDToStackDeltas(host.FileID, uint16) error {
+func (h *testEbpfHandler) DeleteExeIDToStackDeltas(host.FileID) error {
 	h.loadedStackDeltas--
 	return nil
 }

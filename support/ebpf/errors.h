@@ -118,9 +118,6 @@ typedef enum ErrorCode {
   // Native: Unable to find the code section in the stack delta page info map
   ERR_NATIVE_LOOKUP_TEXT_SECTION = 4000,
 
-  // Native: Unable to look up the outer stack delta map (invalid map ID)
-  ERR_NATIVE_LOOKUP_STACK_DELTA_OUTER_MAP = 4001,
-
   // Native: Unable to look up the inner stack delta map (unknown text section ID)
   ERR_NATIVE_LOOKUP_STACK_DELTA_INNER_MAP = 4002,
 
