@@ -126,8 +126,13 @@ func __bpf_map_lookup_elem(id C.u64, mapdef unsafe.Pointer, keyptr unsafe.Pointe
 				return val
 			}
 		}
-	case unsafe.Pointer(&C.exe_id_to_stack_deltas):
-		ctx.stackDeltaFileID = *(*C.u64)(keyptr)
+        case unsafe.Pointer(&C.exe_id_to_stack_deltas):
+                fileID := *(*C.u64)(keyptr)
+                if _, ok := ctx.exeIDToStackDeltaMaps[fileID]; !ok {
+                        return nil
+                }
+                ctx.stackDeltaFileID = fileID
+                return stackDeltaInnerMap
 		return stackDeltaInnerMap
 	case unsafe.Pointer(&C.unwind_info_array):
 		key := uintptr(*(*C.u32)(keyptr))

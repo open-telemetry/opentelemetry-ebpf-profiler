@@ -554,7 +554,7 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 
 // DeleteExeIDToStackDeltas removes all eBPF stack delta entries for given fileID.
 func (impl *ebpfMapsImpl) DeleteExeIDToStackDeltas(fileID host.FileID) error {
-	// Deleting the entry from the outer maps deletes also the entries of the inner
+	// Deleting the entry from the outer map deletes also the entries of the inner
 	// map associated with this outer key.
 	impl.updateWorkers.EnqueueUpdate(impl.ExeIDToStackDeltas, fileID, nil,
 		func(error) { impl.numStackDeltaMaps.Add(-1) })
