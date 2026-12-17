@@ -42,7 +42,7 @@ type extractionFilter struct {
 var _ ehframeHooks = &extractionFilter{}
 
 // fdeHook filters out .eh_frame data that is superseded by .gopclntab data
-func (f *extractionFilter) fdeHook(_ *cieInfo, fde *fdeInfo) bool {
+func (f *extractionFilter) fdeHook(_ *cieInfo, fde fdeInfo) bool {
 	// Drop FDEs inside the gopclntab area
 	if f.start <= fde.ipStart && fde.ipStart+fde.ipLen <= f.end {
 		return false
@@ -62,7 +62,7 @@ func (f *extractionFilter) fdeHook(_ *cieInfo, fde *fdeInfo) bool {
 }
 
 // deltaHook is a stub to satisfy ehframeHooks interface
-func (f *extractionFilter) deltaHook(uintptr, *vmRegs, sdtypes.UnwindInfo) {
+func (f *extractionFilter) deltaHook(uintptr, vmRegs, sdtypes.UnwindInfo) {
 }
 
 // golangHook reports the .gopclntab area
@@ -89,6 +89,9 @@ type elfExtractor struct {
 
 	// hasDebugFrame is true if .debug_frame was found for the file
 	hasDebugFrame bool
+
+	// deltas is a scratch buffer for the stack deltas of the FDE being parsed.
+	deltas sdtypes.StackDeltaArray
 }
 
 func (ee *elfExtractor) extractDebugDeltas() (err error) {
@@ -147,8 +150,8 @@ func detectEntry(ef *pfelf.File) int {
 	}
 
 	// Typically 52-80 bytes, allow for a bit of variance
-	code, err := ef.VirtualMemory(int64(ef.Entry), 128, 128)
-	if err != nil {
+	code := make([]byte, 128)
+	if _, err := ef.ReadAt(code, int64(ef.Entry)); err != nil {
 		return 0
 	}
 	return detectEntryCode(ef.Machine, code)

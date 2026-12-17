@@ -18,7 +18,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/mdlayher/kobject v0.0.0-20200520190114-19ca17470d7d
 	github.com/minio/sha256-simd v1.0.1
-	github.com/open-telemetry/sig-profiling/profcheck v0.0.0-20261214161237-e2a1a72ed7a9
+	github.com/open-telemetry/sig-profiling/profcheck v0.0.0-20261216171343-06b617c9781e
 	github.com/stretchr/testify v1.12.1
 	github.com/zeebo/xxh3 v1.2.1
 	go.opentelemetry.io/collector/component v1.73.0
@@ -41,7 +41,7 @@ require (
 	go.opentelemetry.io/proto/slim/otlp/profiles/v1development v0.5.0
 	go.uber.org/zap/exp v0.3.0
 	golang.org/x/arch v0.34.0
-	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef
+	golang.org/x/exp v0.0.0-20261216152054-b7a3c825e62f
 	golang.org/x/mod v0.44.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0

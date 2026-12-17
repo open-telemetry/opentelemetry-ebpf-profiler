@@ -77,15 +77,11 @@ the options detailed in [the dedicated section][manually].
 ./coredump new -core path/to/coredump -name my-test-case-name
 ```
 
-**Important:** this will also import all ELF executables that were loaded when
-the coredump was created by attempting to find them on disk at the path where
-they were loaded at execution time. If this is incorrect, for example because
-the coredump was created on a different system where you absolutely can't run
-the `coredump` helper tool directly, you should pass `-no-module-bundling`.
-This will make the coredump tests fall back to memory-dumping the required ELF
-modules. It should generally be avoided because the environment presented to
-the testee differs from what it will observe in the real world, but is still
-preferable to bundling the wrong executables with the test case.
+**Important:** this will also bundle the files that were mapped when the
+coredump was created, by opening them at the path where they were loaded at
+execution time. If the coredump was created on a different system or in a
+container, copy the original files preserving their paths, and pass the
+directory containing them with `-sysroot`.
 
 ## Uploading test case data
 
@@ -112,29 +108,19 @@ crashed, causing the kernel to save a coredump for us.
 #### Setting the coredump filter (optional)
 
 Coredumps normally contain only the anonymous and modified pages to save disk
-space. This is sufficient if the mapped in ELF files are available to the
-`coredump` utility to be bundled. This is the case if you run
-`./coredump new -core core` on the same machine where the core was generated,
-or if you supply `-sysroot` as a prefix to find the correct files.
+space. This is sufficient because the mapped files are bundled with the test
+case.
 
-If the above is not possible, the testing infrastructure has limited support
-to allow reading the ELF file data directly from the coredump. In this case
-a full process memory dump that also contains the pages mapped into the process
-from the ELF files is needed.
-
-To get a full process memory dump one has to set the [`coredump_filter`][filter]
-in advance by running:
+**Note regarding PHP JIT:** if you want to add a PHP8+ coredump test you may
+need to set the [`coredump_filter`][filter] to also include shared pages. The
+reason for this is that PHP8+ uses shared pages for its JIT regions, and on some
+platforms like ARM64 the memory dump may not be able to capture this information:
 
 [filter]: https://man7.org/linux/man-pages/man5/core.5.html
 
 ```bash
-echo 0x3f > /proc/$PID/coredump_filter
+echo 0xff > /proc/$PID/coredump_filter
 ```
-
-**Note regarding PHP JIT:** if you want to add a PHP8+ coredump test you may 
-need to set the filter to `0xff` instead. The reason for this is that PHP8+ 
-uses shared pages for its JIT regions, and on some platforms like ARM64 the 
-memory dump may not be able to capture this information.
 
 #### Signals
 

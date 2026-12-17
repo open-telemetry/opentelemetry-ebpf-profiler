@@ -1004,6 +1004,101 @@ func TestGenerate_Validate(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestGenerate_SpanLinks makes sure that the encoded message keeps trace and
+// span IDs as Link entries of ProfilesDictionary.link_table, and that
+// Sample.link_index refers to them.
+func TestGenerate_SpanLinks(t *testing.T) {
+	d, err := New(nil)
+	require.NoError(t, err)
+
+	traceID := libpf.TraceID{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+		0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27}
+	spanA := libpf.SpanID{0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7}
+	spanB := libpf.SpanID{0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf}
+
+	// Probe profiles have no thread attributes, so a sample attribute can only
+	// come from a leaked ID.
+	profileType := &samples.TypeMetadata{
+		SampleTypes:       []samples.SampleType{{Type: "events", Unit: "count"}},
+		ReportValues:      true,
+		OmitThreadContext: true,
+	}
+	filePath := libpf.Intern("/bin/app")
+	mapping := libpf.NewFrameMapping(libpf.FrameMappingData{
+		File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
+			FileID:   libpf.NewFileID(7, 8),
+			FileName: filePath,
+		}),
+	})
+	frames := singleFrameTrace(libpf.PythonFrame, mapping, 0x30, "f", filePath, 1)
+	timestamp := uint64(testCollectionStart.Add(10 * time.Second).UnixNano())
+
+	// A unique value identifies each sample in the encoded message.
+	keys := map[int64]samples.SampleKey{
+		1: {TraceID: traceID, SpanID: spanA},
+		2: {TraceID: traceID, SpanID: spanA},
+		3: {TraceID: traceID, SpanID: spanB},
+		4: {},
+		5: {SpanID: spanA},
+	}
+	events := samples.SampleToEvents{}
+	for value, key := range keys {
+		key.Hash = libpf.NewTraceHash(0, uint64(value))
+		events[key] = &samples.TraceEvents{
+			Frames:     frames,
+			Timestamps: []uint64{timestamp},
+			Values:     []int64{value},
+		}
+	}
+	tree := samples.TraceEventsTree{
+		{ExecutablePath: filePath, PID: 42}: samples.ResourceToProfiles{
+			Events: map[*samples.TypeMetadata]samples.SampleToEvents{profileType: events},
+		},
+	}
+
+	profiles, err := testGenerate(d, tree, "agent", "v1")
+	require.NoError(t, err)
+
+	contents, err := pprofileotlp.NewExportRequestFromProfiles(profiles).MarshalProto()
+	require.NoError(t, err)
+	var data v1profiles.ProfilesData
+	require.NoError(t, proto.Unmarshal(contents, &data))
+	require.NoError(t, (profcheck.ConformanceChecker{
+		CheckDictionaryDuplicates: true,
+		CheckSampleTimestampShape: true,
+		CheckDictionaryOrphans:    true,
+	}).Check(&data))
+
+	// OTLP requires the zero Link at index 0. Each span adds one Link.
+	links := data.GetDictionary().GetLinkTable()
+	require.Len(t, links, 3)
+	assert.Empty(t, links[0].GetTraceId())
+	assert.Empty(t, links[0].GetSpanId())
+
+	prof := data.GetResourceProfiles()[0].GetScopeProfiles()[0].GetProfiles()[0]
+	require.Len(t, prof.GetSamples(), len(keys))
+	linkOf := make(map[int64]int32, len(keys))
+	for _, sample := range prof.GetSamples() {
+		require.Len(t, sample.GetValues(), 1)
+		assert.Empty(t, sample.GetAttributeIndices())
+		linkOf[sample.GetValues()[0]] = sample.GetLinkIndex()
+	}
+
+	// Samples of one span share its Link.
+	assert.Equal(t, linkOf[1], linkOf[2])
+	assert.NotEqual(t, linkOf[1], linkOf[3])
+	for value, span := range map[int64]libpf.SpanID{1: spanA, 3: spanB} {
+		require.Positive(t, linkOf[value])
+		link := links[linkOf[value]]
+		assert.Equal(t, traceID[:], link.GetTraceId())
+		assert.Equal(t, span[:], link.GetSpanId())
+	}
+
+	// OTLP needs both IDs in a Link, so these samples have no link.
+	assert.Zero(t, linkOf[4])
+	assert.Zero(t, linkOf[5])
+}
+
 func singleEventTree(rk samples.ResourceKey, resourceAttrs attribute.Set) samples.TraceEventsTree {
 	filePath := libpf.Intern("/bin/svc")
 	mapping := libpf.NewFrameMapping(libpf.FrameMappingData{
