@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pprofile"
 	"go.opentelemetry.io/otel/attribute"
 
+	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/reporter/internal/orderedset"
 )
@@ -108,6 +109,7 @@ func (m *AttrTableManager) AppendAttribute(attrs pcommon.Int32Slice, kv attribut
 	case attribute.STRING:
 		k.str = kv.Value.AsString()
 	default:
+		log.Debugf("Drop attribute %q with unsupported type %s", string(kv.Key), k.typ)
 		return
 	}
 
