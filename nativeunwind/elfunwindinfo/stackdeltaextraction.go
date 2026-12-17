@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 )
@@ -117,11 +118,6 @@ func isLibGenericRegsAllowed(elfFile *pfelf.File) bool {
 	return false
 }
 
-func isMusl(elfFile *pfelf.File) bool {
-	name, err := elfFile.DynString(elf.DT_SONAME)
-	return err == nil && len(name) == 1 && strings.HasPrefix(name[0], "libc.musl-")
-}
-
 // Extract takes the fs.FS path name of a modern ELF file in fsys and provides
 // the stack delta intervals in the interval parameter. Auxiliary files (e.g.
 // .gnu_debuglink targets) are also looked up in fsys.
@@ -211,7 +207,7 @@ func extractFile(elfFile *pfelf.File, elfRef *pfelf.Reference) (*sdtypes.Interva
 	if filter.ehFrames {
 		intervals.Sort()
 	}
-	if ee.hasDebugFrame && elfFile.Machine == elf.EM_AARCH64 && isMusl(elfFile) {
+	if ee.hasDebugFrame && elfFile.Machine == elf.EM_AARCH64 && libc.IsMusl(elfFile) {
 		ee.addMuslAsmDeltasARM()
 	}
 	return intervals, nil
