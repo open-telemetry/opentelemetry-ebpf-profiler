@@ -172,21 +172,25 @@ func (emc *ebpfMapsCoredump) UpdateUnwindInfo(index uint16, info sdtypes.UnwindI
 func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltaArrays []pmebpf.StackDelta, pageDescs []pmebpf.StackDeltaPageDesc,
 	firstPage uint64,
-) (uint16, error) {
+) (uint32, error) {
 	ctx := emc.ctx
 	entSize := int(C.sizeof_StackDeltaPair)
-	numPairs := (len(deltaArrays) + 1) / 2
-	deltas := C.malloc(C.size_t((len(pageDescs) + numPairs) * entSize))
-	// The page descriptors precede the stack delta pairs.
+	// The meta entry and the page descriptors precede the stack delta pairs.
+	base := 1 + len(pageDescs)
+	numEntries := base + (len(deltaArrays)+1)/2
+	deltas := C.malloc(C.size_t(numEntries * entSize))
+	*(*C.StackDeltaMeta)(deltas) = C.StackDeltaMeta{
+		firstPage: C.u32(firstPage),
+		numPages:  C.u32(len(pageDescs)),
+	}
 	for index, desc := range pageDescs {
-		entry := (*C.StackDeltaPageDesc)(unsafe.Add(deltas, uintptr(index*entSize)))
+		entry := (*C.StackDeltaPageDesc)(unsafe.Add(deltas, uintptr((1+index)*entSize)))
 		*entry = C.StackDeltaPageDesc{
 			firstPair:    C.u32(desc.FirstPair),
 			numPairs:     C.u16(desc.NumPairs),
 			fallbackInfo: C.u16(desc.FallbackInfo),
 		}
 	}
-	base := len(pageDescs)
 	for index, delta := range deltaArrays {
 		pair := (*C.StackDeltaPair)(unsafe.Add(deltas, uintptr((base+index/2)*entSize)))
 		if index%2 == 0 {
@@ -201,31 +205,19 @@ func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 			}
 		}
 	}
-	// The coredump framework has only one map because we don't have the kernel limitation
-	// of requiring fixed size inner maps. Return StackDeltaBucketSmallest as fixed mapID.
-	mapID := uint16(support.StackDeltaBucketSmallest)
-	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = deltas
-	meta := C.malloc(C.sizeof_StackDeltaMeta)
-	*(*C.StackDeltaMeta)(meta) = C.StackDeltaMeta{
-		firstPage: C.u32(firstPage),
-		numPages:  C.u32(len(pageDescs)),
-		mapID:     C.u32(mapID),
+	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = stackDeltaMap{
+		data:       deltas,
+		numEntries: uint32(numEntries),
 	}
-	ctx.exeIDToStackDeltaMeta[C.u64(fileID)] = meta
-	return mapID, nil
+	return uint32(numEntries), nil
 }
 
-func (emc *ebpfMapsCoredump) DeleteExeIDToStackDeltas(fileID host.FileID,
-	_ uint16) error {
+func (emc *ebpfMapsCoredump) DeleteExeIDToStackDeltas(fileID host.FileID) error {
 	ctx := emc.ctx
 	key := C.u64(fileID)
 	if value, ok := ctx.exeIDToStackDeltaMaps[key]; ok {
-		C.free(value)
+		C.free(value.data)
 		delete(ctx.exeIDToStackDeltaMaps, key)
-	}
-	if meta, ok := ctx.exeIDToStackDeltaMeta[key]; ok {
-		C.free(meta)
-		delete(ctx.exeIDToStackDeltaMeta, key)
 	}
 	return nil
 }

@@ -75,41 +75,23 @@ BPF_RODATA_VAR(PIDNamespaceLayout, pid_namespace_layout, {})
 // origin_id_sampling is set during load time.
 BPF_RODATA_VAR(u16, origin_id_sampling, 0)
 
-// Macro to create a map named exe_id_to_X_stack_deltas that is a nested maps with a fileID for the
-// outer map and an array as inner map that holds up to 2^X stack delta entries for the given
-// fileID. The inner array holds the page descriptors first, then the stack delta pairs.
-#define STACK_DELTA_BUCKET(X)                                                                      \
-  struct exe_id_to_##X##_stack_deltas_t {                                                          \
-    __uint(type, BPF_MAP_TYPE_HASH_OF_MAPS);                                                       \
-    __type(key, u64);                                                                              \
-    __type(value, u32);                                                                            \
-    __uint(max_entries, 4096);                                                                     \
-    __array(                                                                                       \
-      values, struct {                                                                             \
-        __uint(type, BPF_MAP_TYPE_ARRAY);                                                          \
-        __uint(max_entries, 1 << X);                                                               \
-        __type(key, u32);                                                                          \
-        __type(value, StackDeltaPair);                                                             \
-      });                                                                                          \
-  } exe_id_to_##X##_stack_deltas SEC(".maps");
-
-// Create buckets to hold the stack delta information for the executables.
-STACK_DELTA_BUCKET(8);
-STACK_DELTA_BUCKET(9);
-STACK_DELTA_BUCKET(10);
-STACK_DELTA_BUCKET(11);
-STACK_DELTA_BUCKET(12);
-STACK_DELTA_BUCKET(13);
-STACK_DELTA_BUCKET(14);
-STACK_DELTA_BUCKET(15);
-STACK_DELTA_BUCKET(16);
-STACK_DELTA_BUCKET(17);
-STACK_DELTA_BUCKET(18);
-STACK_DELTA_BUCKET(19);
-STACK_DELTA_BUCKET(20);
-STACK_DELTA_BUCKET(21);
-STACK_DELTA_BUCKET(22);
-STACK_DELTA_BUCKET(23);
+// Maps fileID to the stack delta data of the executable. The inner map is a
+// template: BPF_F_INNER_MAP allows each inner map to have its own size.
+struct exe_id_to_stack_deltas_t {
+  __uint(type, BPF_MAP_TYPE_HASH_OF_MAPS);
+  __type(key, u64);
+  __type(value, u32);
+  __uint(max_entries, 4096);
+  __array(
+    values, struct {
+      __uint(type, BPF_MAP_TYPE_ARRAY);
+      __uint(map_flags, BPF_F_INNER_MAP);
+      __uint(max_entries, 1);
+      __type(key, u32);
+      // clang 17 emits only a BTF forward declaration for __type here.
+      __uint(value_size, sizeof(StackDeltaPair));
+    });
+} exe_id_to_stack_deltas SEC(".maps");
 
 // An array of unwind info contains the all the different UnwindInfo instances
 // needed system wide. Individual stack delta entries refer to this array.
@@ -130,15 +112,6 @@ struct interpreter_offsets_t {
   __type(value, OffsetRange);
   __uint(max_entries, 256);
 } interpreter_offsets SEC(".maps");
-
-// Maps fileID to the location of the stack delta data of the executable in the
-// nested stack delta maps.
-struct exe_id_to_stackdelta_meta_t {
-  __uint(type, BPF_MAP_TYPE_HASH);
-  __type(key, u64);
-  __type(value, StackDeltaMeta);
-  __uint(max_entries, 4096);
-} exe_id_to_stackdelta_meta SEC(".maps");
 
 #include "native_stack_trace.h"
 

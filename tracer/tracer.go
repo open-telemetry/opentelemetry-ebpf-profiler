@@ -498,9 +498,8 @@ func initializeMapsAndPrograms(kmod *kallsyms.Module, cfg *Config, origins *pm.O
 		}
 	}()
 
-	// Use the specification of the first exe_id_to_Y_stack_deltas inner map
-	// as template for further updates.
-	innerMapTemplate := coll.Maps["exe_id_to_8_stack_deltas"].InnerMap.Copy()
+	// Template for the per-executable inner maps of exe_id_to_stack_deltas.
+	innerMapTemplate := coll.Maps["exe_id_to_stack_deltas"].InnerMap.Copy()
 
 	// Since we load maps individually with cebpf.NewMap, we must manually propagate
 	// variable values back into the map spec contents before creating the maps.
@@ -756,8 +755,6 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 
 	adaption["pid_page_to_mapping_info"] = 1 << uint32(pidPageMappingInfoSize+cfg.MapScaleFactor)
 
-	adaption["exe_id_to_stackdelta_meta"] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
-
 	// Allow for 1s of 'burst' trace data (sizing by Trace length worst-case).
 	// As CPU hot-plugging during runtime is currently not supported use the number of online CPUs
 	// rather than runtime.NumCPU(), which only reflects the CPUs this process may be scheduled on
@@ -776,10 +773,7 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 	ringbufSize := uint64(ringbufRate * len(onlineCPUs) * support.Sizeof_TraceWithData)
 	adaption["trace_events"] = uint32(min(util.NextPowerOfTwo(ringbufSize), 1<<31))
 
-	for i := support.StackDeltaBucketSmallest; i <= support.StackDeltaBucketLargest; i++ {
-		mapName := fmt.Sprintf("exe_id_to_%d_stack_deltas", i)
-		adaption[mapName] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
-	}
+	adaption["exe_id_to_stack_deltas"] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
 
 	noPrealloc := probeNoPrealloc()
 
@@ -815,8 +809,7 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 			log.Debugf("Size of eBPF map %s: %v", mapName, newSize)
 			mapSpec.MaxEntries = newSize
 		}
-		if noPrealloc && strings.HasPrefix(mapName, "exe_id_to_") &&
-			strings.HasSuffix(mapName, "_stack_deltas") {
+		if noPrealloc && mapName == "exe_id_to_stack_deltas" {
 			mapSpec.Flags |= features.BPF_F_NO_PREALLOC
 		}
 		ebpfMap, err := cebpf.NewMap(mapSpec)
