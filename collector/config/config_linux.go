@@ -64,6 +64,7 @@ type Config struct {
 	VerboseMode                 bool                               `mapstructure:"verbose_mode"`
 	IncludeEnvVars              string                             `mapstructure:"include_env_vars"`
 	MapScaleFactor              uint                               `mapstructure:"map_scale_factor"`
+	StackDeltaInnerBytesQuota   uint64                             `mapstructure:"stack_delta_inner_bytes_quota"`
 	BPFVerifierLogLevel         uint                               `mapstructure:"bpf_verifier_log_level"`
 	MaxConcurrentProgLoads      uint                               `mapstructure:"max_concurrent_prog_loads"`
 	NoKernelVersionCheck        bool                               `mapstructure:"no_kernel_version_check"`

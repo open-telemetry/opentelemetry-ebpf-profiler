@@ -713,6 +713,9 @@ const (
 	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU
 	IDNestedEventDrop = 317
 
+	// Cumulative number of times loading an executable's stack deltas was deferred because the stack delta inner bytes quota was reached
+	IDStackDeltaQuotaDeferred = 318
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 318
+	IDMax = 319
 )

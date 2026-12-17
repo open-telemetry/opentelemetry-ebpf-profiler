@@ -2324,5 +2324,12 @@
     "name": "NestedEventDrop",
     "field": "bpf.nested_event_drop",
     "id": 317
+  },
+  {
+    "description": "Cumulative number of times loading an executable's stack deltas was deferred because the stack delta inner bytes quota was reached",
+    "type": "gauge",
+    "name": "StackDeltaQuotaDeferred",
+    "field": "agent.stack_delta_quota_deferred",
+    "id": 318
   }
 ]
