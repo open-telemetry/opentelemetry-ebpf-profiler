@@ -168,6 +168,7 @@ type SnapshotSample struct {
 
 	// SampleAttrs holds the sample attributes. Rows with different sets do not
 	// merge. The reporter exports only bool, int64, float64 and string values.
+	// Thread and CPU keys need OmitThreadContext, else the reporter adds them too.
 	SampleAttrs attribute.Set
 }
 
