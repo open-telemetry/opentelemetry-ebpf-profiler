@@ -521,6 +521,12 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
 			continue
 		}
 
+		// Thread-local Python frames need a live bytecode lookup.
+		if frame.Type() == libpf.PythonFrame && frame.Length() == 4 {
+			pm.convertFrame(pid, frame, &trace.Frames)
+			continue
+		}
+
 		oldLen := len(trace.Frames)
 		key := frameCacheKey{}
 		if frame.Flags().PIDSpecific() {
