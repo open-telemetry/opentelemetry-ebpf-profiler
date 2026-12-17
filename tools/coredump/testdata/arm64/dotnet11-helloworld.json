@@ -1,0 +1,251 @@
+{
+  "coredump-ref": "528511250a2e6facee137771a7e021bc31068b6e97b5f68f9b7929d6fa3f85cc",
+  "threads": [
+    {
+      "lwp": 17415,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x69da3",
+        "libSystem.Native.so+0x1d5bf",
+        "System.IO.StreamWriter.Flush+223 in System.Private.CoreLib.dll:0",
+        "System.IO.StreamWriter.WriteLine+6 in System.Private.CoreLib.dll:0",
+        "System.IO.TextWriter/SyncTextWriter.WriteLine+0 in System.Private.CoreLib.dll:0",
+        "System.Console.WriteLine+0 in System.Console.dll:0",
+        "foo.bar+1 in helloworld.dll:0",
+        "main.Main+10 in helloworld.dll:0",
+        "System.Environment.CallEntryPoint+52 in System.Private.CoreLib.dll:0",
+        "libcoreclr.so+0x2e9e0b",
+        "libcoreclr.so+0x2e835f",
+        "libcoreclr.so+0x2e86fb",
+        "libcoreclr.so+0x30cf27",
+        "libcoreclr.so+0x4c286f",
+        "libhostpolicy.so+0x401db",
+        "libhostpolicy.so+0x4147b",
+        "libhostfxr.so+0x3187b",
+        "libhostfxr.so+0x30663",
+        "libhostfxr.so+0x2bddb",
+        "helloworld+0x15917",
+        "ld-musl-aarch64.so.1+0x1fdf7",
+        "<unwinding aborted due to error native_zero_pc>"
+      ]
+    },
+    {
+      "lwp": 17425,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x697e3",
+        "libSystem.Native.so+0x2597f",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17424,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x60a13",
+        "ld-musl-aarch64.so.1+0x61d73",
+        "libcoreclr.so+0x4f093b",
+        "libcoreclr.so+0x4f05fb",
+        "libcoreclr.so+0x4f2b7b",
+        "libcoreclr.so+0x4f26a3",
+        "libcoreclr.so+0x47fd97",
+        "libcoreclr.so+0x3b4d0f",
+        "libcoreclr.so+0x3b4b3f",
+        "libcoreclr.so+0x3b1a7b",
+        "libcoreclr.so+0x3b4a57",
+        "libcoreclr.so+0x4f58a7",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17423,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x60a13",
+        "ld-musl-aarch64.so.1+0x61d73",
+        "libcoreclr.so+0x4f093b",
+        "libcoreclr.so+0x4f05fb",
+        "libcoreclr.so+0x4f2b7b",
+        "libcoreclr.so+0x4f26a3",
+        "libcoreclr.so+0x47fd97",
+        "libcoreclr.so+0x4122cb",
+        "libcoreclr.so+0x412477",
+        "libcoreclr.so+0x4123f3",
+        "libcoreclr.so+0x3b1a7b",
+        "libcoreclr.so+0x4129eb",
+        "libcoreclr.so+0x4f58a7",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17422,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x60a13",
+        "ld-musl-aarch64.so.1+0x61d73",
+        "libcoreclr.so+0x4f0843",
+        "libcoreclr.so+0x4f05fb",
+        "libcoreclr.so+0x4f2b7b",
+        "libcoreclr.so+0x1df053",
+        "libcoreclr.so+0x1deed7",
+        "libcoreclr.so+0x1ded63",
+        "libcoreclr.so+0x4f58a7",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17421,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x2098f",
+        "libcoreclr.so+0x1e53df",
+        "libcoreclr.so+0x1e23b3",
+        "libcoreclr.so+0x1e1277",
+        "libcoreclr.so+0x1e0687",
+        "libcoreclr.so+0x4f58a7",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17420,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x60cf8",
+        "ld-musl-aarch64.so.1+0x618f3",
+        "ld-musl-aarch64.so.1+0x51a67",
+        "libcoreclr.so+0x1e5a0f",
+        "libcoreclr.so+0x1863df",
+        "libcoreclr.so+0x18a53b",
+        "libcoreclr.so+0x4f58a7",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17419,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x3d7c8",
+        "liblttng-ust.so.1.0.0+0xafbf",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    },
+    {
+      "lwp": 17418,
+      "frames": [
+        "ld-musl-aarch64.so.1+0x3d7c8",
+        "liblttng-ust.so.1.0.0+0xafbf",
+        "ld-musl-aarch64.so.1+0x628d3",
+        "ld-musl-aarch64.so.1+0x60ccb"
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "ref": "a18cd62e6b47b499f32b1ec054ebaff4f8eb90211f1a13c0f77bb064272a8b3e",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Private.CoreLib.dll"
+    },
+    {
+      "ref": "50694aab5d8fd618352b4939ab9238a99cb94130a4bd467e2e3df250a48deadf",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/Microsoft.Win32.Primitives.dll"
+    },
+    {
+      "ref": "b137e631cc8580cde3511c45d7018b2a743481aeb0e4290c25bf7dc9be1a01db",
+      "local-path": "/usr/lib/liblttng-ust-tracepoint.so.1.0.0"
+    },
+    {
+      "ref": "773c2288eed0821e298e07d2ca610556f8de4e4d118cf30b20ba2bee64c95711",
+      "local-path": "/samples/dotnet/helloworld/bin/Debug/net11.0/helloworld.dll"
+    },
+    {
+      "ref": "0b51cff425b9f73763114b6a6c1537c27ded0c9333dcbfbeecfc90fbc2d6fee4",
+      "local-path": "/samples/dotnet/helloworld/bin/Debug/net11.0/helloworld"
+    },
+    {
+      "ref": "5778ddd9ff600e9a429767a1b76983d35792d2d907ed4c53f2eb4045230eed4e",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Threading.dll"
+    },
+    {
+      "ref": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "local-path": "/dev/shm/lttng-ust-wait-8-1000"
+    },
+    {
+      "ref": "490acac3e0f5f0b82bc59b5fd6e4a939a6e6ceadcc9fc9fe8ac62197d36fe958",
+      "local-path": "/usr/lib/debug/lib/ld-musl-aarch64.so.1.debug"
+    },
+    {
+      "ref": "29f1c717ed2b0a7da568c5849f1426550eee80a40dc127c6790072fc748d7174",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/libSystem.Native.so"
+    },
+    {
+      "ref": "85906bb241d320931f60e112e4e5a640fba319ef553d235ea74e7002a958c03c",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/libcoreclrtraceptprovider.so"
+    },
+    {
+      "ref": "3c0969830df40fd3da850ca98ed919d12fc6321bcd04f046e5f0bed555420efc",
+      "local-path": "/usr/lib/liblttng-ust-common.so.1.0.0"
+    },
+    {
+      "ref": "3f9f1998970b1a4def7dcc9a16a67052027cc5375d9e6a01710daab1ca358939",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/libcoreclr.so"
+    },
+    {
+      "ref": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "local-path": "/dev/shm/lttng-ust-wait-8"
+    },
+    {
+      "ref": "9c07cf8dad1459c4892b03603eb2a0863b879ff475e2713a8d28ba4b6a76f1f9",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/libhostpolicy.so"
+    },
+    {
+      "ref": "10d3794c987973e8f862cbfc9e4a534c0c85886663159886f8da701326e17f86",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Collections.dll"
+    },
+    {
+      "ref": "28022f6bdd8e16e34cb0d814fef6ae14de5338f4f094a276ad8ef2f5d4677bfb",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Runtime.InteropServices.dll"
+    },
+    {
+      "ref": "2bda9747debfab22dc24394b238f805812dbc1c41b18a3dc72a01c7d7961eac5",
+      "local-path": "/usr/lib/liblttng-ust.so.1.0.0"
+    },
+    {
+      "ref": "b945910ae2f1cb8a9acfe06287948a1a3819c36fa84f2b2d73326c1b5cb03e88",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Runtime.dll"
+    },
+    {
+      "ref": "b83bc14b3e1660d66b0387077aea7e104fce3ed93bb56d05e30e4e2cdb37b473",
+      "local-path": "/usr/lib/libgcc_s.so.1"
+    },
+    {
+      "ref": "3671d78999bb38764c3937d9c4760996d86e29adffe5aaf7fc2264a956a97037",
+      "local-path": "/usr/lib/libstdc++.so.6.0.34"
+    },
+    {
+      "ref": "51c05eda79b86cb60798848d0cb26dbc05567e1a8883ceaf40c6896a94922184",
+      "local-path": "/usr/lib/dotnet/host/fxr/11.0.1/libhostfxr.so"
+    },
+    {
+      "ref": "4723e4caefd84b40d4164d62762360d3e7ab0b968eae16ea4aa6781e6d59141e",
+      "local-path": "/lib/ld-musl-aarch64.so.1"
+    },
+    {
+      "ref": "16fed39fd3e4dec021553156700eda2ca12403a94ce6557b1022d0fa6434ac66",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/System.Console.dll"
+    },
+    {
+      "ref": "6a8bdee1be0e560a92352e5dccaa14c45bc17d8f3e92984190517c659e7c0119",
+      "local-path": "/usr/lib/dotnet/shared/Microsoft.NETCore.App/11.0.1/libclrjit.so"
+    }
+  ]
+}

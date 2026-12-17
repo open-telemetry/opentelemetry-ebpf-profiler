@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
-	"go.opentelemetry.io/ebpf-profiler/support"
 
 	"github.com/elastic/go-freelru"
 
@@ -61,10 +60,9 @@ var methodClassficationName = []string{
 	mcDynamic:      "dynamic",
 }
 
-// non-JIT code / stub types
+// non-JIT code / stub types. The values are internal to us, and the runtime's
+// StubCodeBlockKind is mapped to these with the dotnet*StubKinds tables.
 const (
-	// according to dotnet8 enum StubCodeBlockKind
-	// https://github.com/dotnet/runtime/blob/v8.0.4/src/coreclr/vm/codeman.h#L97
 	codeStubUnknown = iota
 	codeStubJump
 	codeStubPrecode
@@ -75,12 +73,13 @@ const (
 	codeStubVirtualCallResolve
 	codeStubVirtualCallLookup
 	codeStubVirtualCallVtable
-
-	// additional entries from dotnet6 and dotnet7
 	codeStubLink
 	codeStubThunkHeap
 	codeStubDelegateInvoke
 	codeStubVirtualCallCacheEntry
+	codeStubCallCounting
+	codeStubWrapper
+	codeStubShuffleThunk
 
 	// synthetic entries
 	codeDynamic
@@ -89,9 +88,14 @@ const (
 	// keep these in sync with the dotnet_tracer.c
 	codeJIT      = 0x1f
 	codeFlagLeaf = 0x80
+
+	// stubKindLast is the last valid StubCodeBlockKind (STUB_CODE_BLOCK_LAST). The JIT
+	// code header has this instead of a pointer for stubs.
+	stubKindLast = 0xf
 )
 
 var codeName = []string{
+	codeStubUnknown:             "unknown",
 	codeStubJump:                "jump",
 	codeStubPrecode:             "precode",
 	codeStubDynamicHelper:       "dynamic helper",
@@ -106,7 +110,40 @@ var codeName = []string{
 	codeStubThunkHeap:             "thunk",
 	codeStubDelegateInvoke:        "delegate",
 	codeStubVirtualCallCacheEntry: "VC/cache",
+	codeStubCallCounting:          "call counting",
+	codeStubWrapper:               "wrapper",
+	codeStubShuffleThunk:          "shuffle thunk",
 	codeDynamic:                   "dynamic",
+}
+
+// dotnet8StubKinds maps the dotnet8-10 enum StubCodeBlockKind to our stub types.
+// https://github.com/dotnet/runtime/blob/v8.0.4/src/coreclr/vm/codeman.h#L97
+var dotnet8StubKinds = []uint{
+	1: codeStubJump,
+	2: codeStubPrecode,
+	3: codeStubDynamicHelper,
+	4: codeStubStubPrecode,
+	5: codeStubFixupPrecode,
+	6: codeStubVirtualCallDispatch,
+	7: codeStubVirtualCallResolve,
+	8: codeStubVirtualCallLookup,
+	9: codeStubVirtualCallVtable,
+}
+
+// dotnet11StubKinds maps the renumbered dotnet11 enum StubCodeBlockKind to our stub types.
+// https://github.com/dotnet/runtime/blob/v11.0.1/src/coreclr/vm/codeman.h#L97
+var dotnet11StubKinds = []uint{
+	1:   codeStubJump,
+	2:   codeStubDynamicHelper,
+	3:   codeStubStubPrecode,
+	4:   codeStubFixupPrecode,
+	5:   codeStubVirtualCallDispatch,
+	6:   codeStubVirtualCallResolve,
+	7:   codeStubVirtualCallLookup,
+	8:   codeStubVirtualCallVtable,
+	9:   codeStubCallCounting,
+	0xa: codeStubWrapper,
+	0xb: codeStubShuffleThunk,
 }
 
 var stubFrameName = func() []libpf.String {
@@ -252,15 +289,11 @@ func (i *dotnetInstance) addRange(ebpf interpreter.EbpfHandler, pid libpf.PID,
 	// Known stub types that have no stack frame
 	switch stubTypeOrHdrMap {
 	case codeStubPrecode, codeStubFixupPrecode, codeStubLink, codeStubThunkHeap,
-		codeStubDelegateInvoke, codeStubVirtualCallVtable:
+		codeStubDelegateInvoke, codeStubVirtualCallVtable, codeStubCallCounting:
 		stubTypeOrHdrMap |= codeFlagLeaf
 	}
 
-	unwinder := uint8(support.ProgUnwindDotnet)
-	if i.d.Get().Contracts.ExecutionManager >= 2 {
-		unwinder = support.ProgUnwindDotnet10
-	}
-
+	unwinder := i.d.Get().codeMap.unwinder
 	var rs dotnetRangeSection
 	for _, prefix := range prefixes {
 		err := ebpf.UpdatePidInterpreterMapping(pid, prefix, unwinder,
@@ -362,7 +395,7 @@ func (i *dotnetInstance) addRangeSection(ebpf interpreter.EbpfHandler, pid libpf
 		log.Debugf("%x-%x flags:%x  rangeListPtr %#x, type %d",
 			lowAddress, highAddress, flags,
 			rangeListPtr, stubKind)
-		i.addRange(ebpf, pid, lowAddress, highAddress, lowAddress, uint64(stubKind))
+		i.addRange(ebpf, pid, lowAddress, highAddress, lowAddress, uint64(i.d.Get().stubType(stubKind)))
 	}
 
 	// Determine and parse the heapListOrZapModule content
@@ -953,6 +986,10 @@ func (i *dotnetInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 			Mapping:    module.mapping,
 		})
 	case codeJIT:
+		if codeHeaderPtr <= stubKindLast {
+			i.appendStubFrame(frames, i.d.Get().stubType(uint32(codeHeaderPtr)))
+			break
+		}
 		// JITted frame in anonymous mapping
 		method, err := i.getMethod(codeHeaderPtr)
 		if err != nil {

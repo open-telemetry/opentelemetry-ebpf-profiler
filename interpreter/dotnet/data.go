@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/libpf/xsync"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
+	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
 // dotnetCdacHeader is the Dotnet CDAC header
@@ -34,29 +35,62 @@ type dotnetCdacHeader struct {
 	dataPtr   uint64
 }
 
-// globalVar is a helper type to decode a Global definition from CDAC JSON contract
-// https://github.com/dotnet/runtime/blob/v10.0.2/docs/design/datacontracts/data_descriptor.md#global-values
-type globalVar uint64
+// contractVersion is a helper type to decode a Contract version from CDAC JSON contract
+type contractVersion uint32
 
-func (gv *globalVar) UnmarshalJSON(b []byte) error {
+// contractCoreCLR marks the dotnet11+ "c<N>" versions, which restarted the numbering.
+const contractCoreCLR contractVersion = 1 << 31
+
+func (cv *contractVersion) UnmarshalJSON(b []byte) error {
+	var ver uint32
+	var spec string
+
+	if err := json.Unmarshal(b, &spec); err == nil && len(spec) >= 2 {
+		val, err := strconv.ParseUint(spec[1:], 10, 31)
+		if err == nil && spec[0] == 'c' {
+			*cv = contractCoreCLR | contractVersion(val)
+			return nil
+		}
+	} else if err := json.Unmarshal(b, &ver); err == nil && ver < uint32(contractCoreCLR) {
+		*cv = contractVersion(ver)
+		return nil
+	}
+	return fmt.Errorf("unsupported contract spec: %s", b)
+}
+
+func (cv contractVersion) String() string {
+	if cv&contractCoreCLR != 0 {
+		return fmt.Sprintf("c%d", uint32(cv&^contractCoreCLR))
+	}
+	return strconv.FormatUint(uint64(cv), 10)
+}
+
+// globalInt is a helper type to decode a Global definition from CDAC JSON contract
+// https://github.com/dotnet/runtime/blob/v10.0.2/docs/design/datacontracts/data_descriptor.md#global-values
+type globalInt uint64
+
+func (gv *globalInt) UnmarshalJSON(b []byte) error {
+	var value string
 	var fields []string
-	if err := json.Unmarshal(b, &fields); err != nil {
+	if err := json.Unmarshal(b, &fields); err == nil {
+		if len(fields) < 2 {
+			return errors.New("unknown global var format")
+		}
+
+		switch fields[1] {
+		case "uint8", "uint16", "uint32", "uint64":
+			value = fields[0]
+		default:
+			return fmt.Errorf("unexpected global var type: %v", fields[1])
+		}
+	} else if err := json.Unmarshal(b, &value); err != nil {
 		return err
 	}
-	if len(fields) < 2 {
-		return errors.New("unknown global var format")
+	val, err := strconv.ParseUint(value, 0, 64)
+	if err != nil {
+		return err
 	}
-
-	switch fields[1] {
-	case "uint8", "uint16", "uint32", "uint64":
-		val, err := strconv.ParseUint(fields[0], 0, 64)
-		if err != nil {
-			return err
-		}
-		*gv = globalVar(val)
-	default:
-		return fmt.Errorf("unexpected global var type: %v", fields[1])
-	}
+	*gv = globalInt(val)
 	return nil
 }
 
@@ -152,12 +186,14 @@ type dotnetCdac struct {
 	}
 
 	Globals struct {
-		MethodDescTokenRemainderBitCount globalVar
-		MethodDescAlignment              globalVar
+		MethodDescTokenRemainderBitCount globalInt
+		MethodDescAlignment              globalInt
 	}
 
 	Contracts struct {
-		ExecutionManager uint
+		ExecutionManager contractVersion
+		// DebugInfo is present starting dotnet11
+		DebugInfo contractVersion
 	}
 
 	// The additional data not present in CDAC that we track or synthesize.
@@ -171,6 +207,27 @@ type dotnetCdac struct {
 		ThunkHeapStubManager          uint
 		DelegateInvokeStubManager     uint
 		VirtualCallStubManagerManager uint
+	}
+
+	// codeMap is determined by the ExecutionManager contract.
+	codeMap struct {
+		// unwinder is the eBPF program supporting the nibble map format.
+		unwinder uint8
+		// stubKinds maps the runtime's StubCodeBlockKind to our stub types.
+		stubKinds []uint
+	}
+
+	// debugInfo describes the DebugInfo encoding.
+	debugInfo struct {
+		// unsupported is set if the DebugInfo contract is not known.
+		unsupported bool
+		// chunkHeader is set if DebugInfo starts with the dotnet11+ chunk size header.
+		chunkHeader bool
+		// boundsSourceBits is the source type width in bit packed bounds (dotnet10+),
+		// or zero if the bounds are nibble encoded.
+		boundsSourceBits uint
+		// noCallSites is set if the JIT does not emit CALL_INSTRUCTION bounds (dotnet11+).
+		noCallSites bool
 	}
 
 	calculated struct {
@@ -236,18 +293,59 @@ func (i *dotnetInstance) UsesAnonymousMappings() bool {
 	return true
 }
 
+// applyContracts selects the algorithms matching the contract versions.
+func (c *dotnetCdac) applyContracts() error {
+	switch c.Contracts.ExecutionManager {
+	case 1:
+		c.codeMap.unwinder = support.ProgUnwindDotnet
+		c.codeMap.stubKinds = dotnet8StubKinds
+	case 2:
+		c.codeMap.unwinder = support.ProgUnwindDotnet10
+		c.codeMap.stubKinds = dotnet8StubKinds
+	case contractCoreCLR | 1:
+		c.codeMap.unwinder = support.ProgUnwindDotnet10
+		c.codeMap.stubKinds = dotnet11StubKinds
+	default:
+		return fmt.Errorf("unsupported ExecutionManager contract: %v",
+			c.Contracts.ExecutionManager)
+	}
+
+	switch c.Contracts.DebugInfo {
+	case 0:
+		// Not present before dotnet11
+	case contractCoreCLR | 1:
+		c.debugInfo.chunkHeader = true
+		c.debugInfo.boundsSourceBits = 3
+		c.debugInfo.noCallSites = true
+	default:
+		// Affects only the IL offsets, so continue without them
+		log.Warnf("Unsupported dotnet DebugInfo contract: %v", c.Contracts.DebugInfo)
+		c.debugInfo.unsupported = true
+	}
+	return nil
+}
+
+// stubType converts the runtime's StubCodeBlockKind to our stub type.
+func (c *dotnetCdac) stubType(kind uint32) uint {
+	if uint64(kind) < uint64(len(c.codeMap.stubKinds)) {
+		return c.codeMap.stubKinds[kind]
+	}
+	return codeStubUnknown
+}
+
 func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address) (dotnetCdac, error) {
 	cdac := dotnetCdac{}
 	vms := &cdac.Types
 
 	// Addresses
-	cdac.Contracts.ExecutionManager = 1
 	cdac.dacTable.ExecutionManagerCodeRangeList = 0x0
 	vms.RealCodeHeader.DebugInfo = 0x0
 	vms.StubManager.SizeOf = 0x10
 
 	// Introspection data present in CDAC starting dotnet 10
 	if d.version < dotnetVer(10, 0, 0) {
+		cdac.Contracts.ExecutionManager = 1
+
 		// Slot numbers
 		cdac.dacTable.StubLinkStubManager = 0xa
 		cdac.dacTable.ThunkHeapStubManager = 0xb
@@ -301,7 +399,7 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 			vms.Module.SimpleName = 0x108
 		}
 		fallthrough
-	case 10:
+	case 10, 11:
 		vms.CodeRangeMapRangeList.RangeListType = 0x120
 		vms.PatchpointInfo.SizeOf = 32
 		vms.PatchpointInfo.NumberOfLocals = 8
@@ -337,6 +435,8 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 		vms.VirtualCallStubManager.Next = 0x268
 	case 10:
 		cdac.dacTable.StubLinkStubManager = 0xa
+		// dotnet10 has no DebugInfo contract
+		cdac.debugInfo.boundsSourceBits = 2
 	}
 
 	if d.cdacDescAddr != libpf.SymbolValueInvalid {
@@ -371,6 +471,10 @@ func (d *dotnetData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address)
 		}
 	}
 	vms.RealCodeHeader.SizeOf = vms.RealCodeHeader.MethodDesc + 8
+
+	if err := cdac.applyContracts(); err != nil {
+		return dotnetCdac{}, err
+	}
 
 	// Validate that all struct sizes used for allocations are within bounds.
 	// The JSON descriptor is read from target memory and is attacker-controlled.
