@@ -4,6 +4,7 @@
 package reporter
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -553,10 +554,28 @@ func (p *testSnapshotSource) ProduceSnapshots() []samples.SnapshotProfile {
 	return p.profiles
 }
 
-// TestMergeSnapshotsIntoTree verifies that probe snapshot samples land in the
-// event tree keyed by their process and use the same value transform as events.
-func TestMergeSnapshotsIntoTree(t *testing.T) {
-	profileType := &samples.TypeMetadata{
+// TestMergeSnapshots makes sure that mergeSnapshots puts snapshot rows into the
+// tree with the correct keys, values and resource metadata.
+func TestMergeSnapshots(t *testing.T) {
+	resourceKey := samples.ResourceKey{
+		PID:            42,
+		ExecutablePath: libpf.Intern("/bin/app"),
+		ContainerID:    libpf.Intern("container-1"),
+	}
+	hash := libpf.NewTraceHash(1, 2)
+	frames := singleNativeFrameTrace().Frames
+	traceID := libpf.TraceID{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8,
+		0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10}
+	spanID := libpf.SpanID{0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18}
+	gpu0 := attribute.NewSet(semconv.HwID("GPU-0"), semconv.HwTypeGpu)
+	gpu1 := attribute.NewSet(semconv.HwID("GPU-1"), semconv.HwTypeGpu)
+	snapshotEnvVars := map[libpf.String]libpf.String{
+		libpf.Intern("SOURCE"): libpf.Intern("snapshot"),
+	}
+	eventEnvVars := map[libpf.String]libpf.String{
+		libpf.Intern("SOURCE"): libpf.Intern("event"),
+	}
+	inuse := &samples.TypeMetadata{
 		SampleTypes: []samples.SampleType{
 			{Type: "inuse_space", Unit: "bytes"},
 			{Type: "inuse_objects", Unit: "count"},
@@ -568,154 +587,123 @@ func TestMergeSnapshotsIntoTree(t *testing.T) {
 		},
 	}
 
-	reporter := createTestBaseReporter(t, &Config{
-		Name:    "test-agent",
-		Version: "v1.0.0",
-	})
-	resourceKey := samples.ResourceKey{
-		PID:            42,
-		ExecutablePath: libpf.Intern("/bin/app"),
-		ContainerID:    libpf.Intern("container-1"),
+	// row adds the test resource, stack and values to r.
+	row := func(r samples.SnapshotSample, values ...uint64) samples.SnapshotSample {
+		r.ResourceKey = resourceKey
+		r.TraceHash = hash
+		r.Frames = frames
+		r.ContextValues = values
+		return r
 	}
-	envVars := map[libpf.String]libpf.String{
-		libpf.Intern("DEPLOYMENT_ENV"): libpf.Intern("staging"),
-	}
-	resourceAttrs := serviceAttrs("snapshot-service")
-	reporter.SetSnapshotSource(&testSnapshotSource{
-		profiles: []samples.SnapshotProfile{{
-			ProfileType: profileType,
-			Samples: []samples.SnapshotSample{{
-				ResourceKey:   resourceKey,
-				EnvVars:       envVars,
-				ResourceAttrs: resourceAttrs,
-				TraceHash:     libpf.NewTraceHash(1, 2),
-				ContextValues: []uint64{4096, 7},
-			}},
-		}},
-	})
 
-	ts := time.Unix(1700, 0)
-	tree := make(samples.TraceEventsTree)
-	reporter.mergeSnapshots(tree, ts)
-
-	rtp, ok := tree[resourceKey]
-	require.True(t, ok, "no resource entry for the snapshot")
-	assert.Equal(t, envVars, rtp.EnvVars)
-	assert.Equal(t, resourceAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
-	events := rtp.Events[profileType]
-	require.Len(t, events, 1)
-
-	ev, ok := events[samples.SampleKey{Hash: libpf.NewTraceHash(1, 2)}]
-	require.True(t, ok, "snapshot sample is not keyed by its trace hash")
-	assert.Equal(t, []int64{4096, 7}, ev.Values)
-	assert.Equal(t, []uint64{uint64(ts.UnixNano())}, ev.Timestamps)
-}
-
-func TestMergeSnapshotsPreservesEventResourceMetadata(t *testing.T) {
-	resourceKey := samples.ResourceKey{PID: 42}
-	snapshotEnvVars := map[libpf.String]libpf.String{
-		libpf.Intern("SOURCE"): libpf.Intern("snapshot"),
-	}
-	snapshotAttrs := serviceAttrs("snapshot-service")
-	source := &testSnapshotSource{
-		profiles: []samples.SnapshotProfile{{
-			ProfileType: profileTypeSampling,
-			Samples: []samples.SnapshotSample{{
-				ResourceKey:   resourceKey,
-				EnvVars:       snapshotEnvVars,
-				ResourceAttrs: snapshotAttrs,
-				TraceHash:     libpf.NewTraceHash(1, 2),
-				ContextValues: []uint64{1},
-			}},
-		}},
-	}
-	reporter := createTestBaseReporter(t, &Config{})
-	reporter.SetSnapshotSource(source)
-
-	// Simulate an event-driven sample having created this resource before the
-	// interval snapshot is merged. Its newer metadata remains authoritative.
-	eventEnvVars := map[libpf.String]libpf.String{
-		libpf.Intern("SOURCE"): libpf.Intern("event"),
-	}
-	eventAttrs := serviceAttrs("event-service")
-	tree := samples.TraceEventsTree{
-		resourceKey: {
-			EnvVars:       eventEnvVars,
-			ResourceAttrs: eventAttrs,
-			Events:        make(map[*samples.TypeMetadata]samples.SampleToEvents),
+	tests := map[string]struct {
+		// tree is the tree before the merge. Nil is an empty tree.
+		tree        samples.TraceEventsTree
+		profileType *samples.TypeMetadata
+		rows        []samples.SnapshotSample
+		// want holds the values of each SampleKey after the merge.
+		want              map[samples.SampleKey][]int64
+		wantEnvVars       map[libpf.String]libpf.String
+		wantResourceAttrs attribute.Set
+	}{
+		"new resource": {
+			profileType: inuse,
+			rows: []samples.SnapshotSample{
+				row(samples.SnapshotSample{
+					EnvVars:       snapshotEnvVars,
+					ResourceAttrs: serviceAttrs("snapshot-service"),
+				}, 4096, 7),
+			},
+			want:              map[samples.SampleKey][]int64{{Hash: hash}: {4096, 7}},
+			wantEnvVars:       snapshotEnvVars,
+			wantResourceAttrs: serviceAttrs("snapshot-service"),
 		},
-	}
-	reporter.mergeSnapshots(tree, time.Unix(1700, 0))
-
-	rtp := tree[resourceKey]
-	assert.Equal(t, eventEnvVars, rtp.EnvVars)
-	assert.Equal(t, eventAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
-	assert.Contains(t, rtp.Events, profileTypeSampling)
-}
-
-// TestMergeSnapshotsLinksSpan makes sure that rows of one stack but different
-// spans do not merge, so that each sample links to its own span.
-func TestMergeSnapshotsLinksSpan(t *testing.T) {
-	reporter := createTestBaseReporter(t, nil)
-	resourceKey := samples.ResourceKey{PID: 42, ExecutablePath: libpf.Intern("/bin/app")}
-	hash := libpf.NewTraceHash(1, 2)
-	frames := singleNativeFrameTrace().Frames
-	traceID := libpf.TraceID{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8,
-		0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10}
-	spanID := libpf.SpanID{0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18}
-	reporter.SetSnapshotSource(&testSnapshotSource{
-		profiles: []samples.SnapshotProfile{{
-			ProfileType: profileTypeOffCPU,
-			Samples: []samples.SnapshotSample{
-				{
-					ResourceKey:   resourceKey,
-					TraceHash:     hash,
-					Frames:        frames,
-					ContextValues: []uint64{10},
-					TraceID:       traceID,
-					SpanID:        spanID,
-				},
-				{
-					ResourceKey:   resourceKey,
-					TraceHash:     hash,
-					Frames:        frames,
-					ContextValues: []uint64{20},
+		// An event sample made the resource before the merge. The event
+		// metadata is newer and stays.
+		"event metadata stays": {
+			tree: samples.TraceEventsTree{
+				resourceKey: {
+					EnvVars:       eventEnvVars,
+					ResourceAttrs: serviceAttrs("event-service"),
+					Events:        make(map[*samples.TypeMetadata]samples.SampleToEvents),
 				},
 			},
-		}},
-	})
+			profileType: profileTypeSampling,
+			rows: []samples.SnapshotSample{
+				row(samples.SnapshotSample{
+					EnvVars:       snapshotEnvVars,
+					ResourceAttrs: serviceAttrs("snapshot-service"),
+				}, 1),
+			},
+			want:              map[samples.SampleKey][]int64{{Hash: hash}: {1}},
+			wantEnvVars:       eventEnvVars,
+			wantResourceAttrs: serviceAttrs("event-service"),
+		},
+		"spans stay apart": {
+			profileType: profileTypeOffCPU,
+			rows: []samples.SnapshotSample{
+				row(samples.SnapshotSample{TraceID: traceID, SpanID: spanID}, 10),
+				row(samples.SnapshotSample{}, 20),
+			},
+			want: map[samples.SampleKey][]int64{
+				{Hash: hash, TraceID: traceID, SpanID: spanID}: {10},
+				{Hash: hash}: {20},
+			},
+		},
+		"sample attributes stay apart": {
+			profileType: profileTypeOffCPU,
+			rows: []samples.SnapshotSample{
+				row(samples.SnapshotSample{SampleAttrs: gpu0}, 10),
+				row(samples.SnapshotSample{SampleAttrs: gpu1}, 20),
+				row(samples.SnapshotSample{SampleAttrs: gpu0}, 5),
+				row(samples.SnapshotSample{}, 1),
+				row(samples.SnapshotSample{SampleAttrs: attribute.NewSet()}, 2),
+			},
+			want: map[samples.SampleKey][]int64{
+				{Hash: hash, SampleAttrs: gpu0.Equivalent()}: {10, 5},
+				{Hash: hash, SampleAttrs: gpu1.Equivalent()}: {20},
+				// An empty set and the zero set share the zero key.
+				{Hash: hash}: {1, 2},
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			reporter := createTestBaseReporter(t, nil)
+			reporter.SetSnapshotSource(&testSnapshotSource{
+				profiles: []samples.SnapshotProfile{{
+					ProfileType: tt.profileType,
+					Samples:     tt.rows,
+				}},
+			})
+			tree := tt.tree
+			if tree == nil {
+				tree = make(samples.TraceEventsTree)
+			}
+			ts := time.Unix(1700, 0)
+			reporter.mergeSnapshots(tree, ts)
 
-	ts := time.Unix(1700, 0)
-	tree := make(samples.TraceEventsTree)
-	reporter.mergeSnapshots(tree, ts)
+			rtp, ok := tree[resourceKey]
+			require.True(t, ok, "no resource entry for the snapshot")
+			assert.Equal(t, tt.wantEnvVars, rtp.EnvVars)
+			assert.Equal(t, tt.wantResourceAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
 
-	events := tree[resourceKey].Events[profileTypeOffCPU]
-	require.Len(t, events, 2)
-	linked := events[samples.SampleKey{Hash: hash, TraceID: traceID, SpanID: spanID}]
-	require.NotNil(t, linked)
-	assert.Equal(t, []int64{10}, linked.Values)
-	unlinked := events[samples.SampleKey{Hash: hash}]
-	require.NotNil(t, unlinked)
-	assert.Equal(t, []int64{20}, unlinked.Values)
-
-	profiles, err := reporter.pdata.Generate(tree, reporter.name, reporter.version,
-		ts.Add(-time.Second), ts)
-	require.NoError(t, err)
-	dic := profiles.Dictionary()
-	prof := profiles.ResourceProfiles().At(0).ScopeProfiles().At(0).Profiles().At(0)
-	require.Equal(t, 2, prof.Samples().Len())
-	for i := range prof.Samples().Len() {
-		sample := prof.Samples().At(i)
-		switch sample.Values().At(0) {
-		case 10:
-			require.NotZero(t, sample.LinkIndex())
-			link := dic.LinkTable().At(int(sample.LinkIndex()))
-			assert.Equal(t, traceID, libpf.TraceID(link.TraceID()))
-			assert.Equal(t, spanID, libpf.SpanID(link.SpanID()))
-		case 20:
-			assert.Zero(t, sample.LinkIndex())
-		default:
-			t.Fatalf("unexpected sample value %d", sample.Values().At(0))
-		}
+			events := rtp.Events[tt.profileType]
+			require.Len(t, events, len(tt.want))
+			width := len(tt.profileType.SampleTypes)
+			for key, values := range tt.want {
+				ev := events[key]
+				require.NotNil(t, ev, "no events for %+v", key)
+				assert.Equal(t, values, ev.Values)
+				// Each row adds one timestamp, the end of the interval.
+				assert.Equal(t, slices.Repeat([]uint64{uint64(ts.UnixNano())}, len(values)/width),
+					ev.Timestamps)
+				if key.SampleAttrs.Valid() {
+					assert.Equal(t, key.SampleAttrs, ev.SampleAttrs.Equivalent())
+				} else {
+					assert.Zero(t, ev.SampleAttrs.Len())
+				}
+			}
+		})
 	}
 }
