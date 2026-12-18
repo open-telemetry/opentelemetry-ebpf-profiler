@@ -271,7 +271,7 @@ func TestReportTraceEventWithoutContextValues(t *testing.T) {
 	for _, rtp := range *treePtr {
 		for _, events := range rtp.Events {
 			for _, traceEvents := range events {
-				assert.Equal(t, []int64{0}, traceEvents.Values)
+				assert.Nil(t, traceEvents.Values)
 				assert.Len(t, traceEvents.Timestamps, 1)
 			}
 		}

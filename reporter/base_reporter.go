@@ -36,6 +36,10 @@ type baseReporter struct {
 	// traceEvents stores reported trace events (trace metadata with frames and counts)
 	traceEvents xsync.RWMutex[samples.TraceEventsTree]
 
+	// valueScratch validates transforms for event profiles that do not report
+	// values, without retaining a value per event. Protected by traceEvents.
+	valueScratch []int64
+
 	// collectionStartTime tracks when the current collection window started.
 	// Initialized when Start() is called. The duration of the first profile may be
 	// slightly overestimated as it includes tracer setup time before samples arrive.
@@ -91,7 +95,7 @@ func (b *baseReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceE
 		ExtraMeta: extraMeta,
 	}
 	if events, exists := rtp.Events[meta.ProfileType][sampleKey]; exists {
-		values, err := appendEventValues(events.Values, meta)
+		values, err := b.appendReportedEventValues(events.Values, meta)
 		if err != nil {
 			return err
 		}
@@ -100,7 +104,7 @@ func (b *baseReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceE
 		return nil
 	}
 
-	values, err := appendEventValues(nil, meta)
+	values, err := b.appendReportedEventValues(nil, meta)
 	if err != nil {
 		return err
 	}
@@ -111,6 +115,22 @@ func (b *baseReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceE
 		Labels:     trace.CustomLabels,
 	}
 	return nil
+}
+
+// appendReportedEventValues keeps event values only when they will be exported.
+// Even discarded values are transformed synchronously and checked for the
+// expected width. The caller must hold the traceEvents write lock.
+func (b *baseReporter) appendReportedEventValues(dst []int64, meta *samples.TraceEventMeta) ([]int64, error) {
+	if meta.ProfileType.ReportValues {
+		return appendEventValues(dst, meta)
+	}
+
+	values, err := appendEventValues(b.valueScratch[:0], meta)
+	if err != nil {
+		return nil, err
+	}
+	b.valueScratch = values
+	return nil, nil
 }
 
 // appendEventValues applies the event type's transform and verifies its fixed
