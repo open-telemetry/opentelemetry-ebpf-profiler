@@ -72,13 +72,7 @@ type ProcessManager struct {
 	// eim stores per executable (file ID) information.
 	eim *eim.ExecutableInfoManager
 
-	// interpreters records the interpreter.Instance interface which contains hooks for
-	// process exits, and various other situations needing interpreter specific attention.
-	// The key of the first map is a process ID, while the key of the second map is
-	// the unique on-disk identifier of the interpreter DSO.
-	interpreters map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance
-
-	// pidToProcessInfo keeps track of the executable memory mappings.
+	// pidToProcessInfo keeps the per-process state.
 	pidToProcessInfo map[libpf.PID]*processInfo
 
 	// exitEvents records the pid exit time and is a list of pending exit events to be handled.
@@ -178,6 +172,22 @@ type ProcessManager struct {
 	threadLabels threadLabelResolver
 }
 
+// attachedInterpreter is an interpreter attached to a process.
+type attachedInterpreter struct {
+	odfi     util.OnDiskFileIdentifier
+	instance interpreter.Instance
+}
+
+// usesAnonymousMappings returns whether any interpreter uses anonymous executable mappings.
+func usesAnonymousMappings(interpreters []attachedInterpreter) bool {
+	for _, ai := range interpreters {
+		if ai.instance.UsesAnonymousMappings() {
+			return true
+		}
+	}
+	return false
+}
+
 // Mapping represents an executable memory mapping of a process.
 type Mapping struct {
 	// FrameMapping data for this mapping.
@@ -196,8 +206,8 @@ func mappingIdentity(m *process.RawMapping) uint64 {
 	return xxh3.Hash(pfunsafe.FromPointer(&key))
 }
 
-// processInfo contains information about the executable mappings
-// and Thread Specific Data of a process.
+// processInfo contains information about the executable mappings,
+// Thread Specific Data and attached interpreters of a process.
 type processInfo struct {
 	// process metadata, updated on executable changes
 	meta process.Meta
@@ -208,4 +218,22 @@ type processInfo struct {
 	mappings []Mapping
 	// C-library Thread Specific Data information
 	libcInfo *libc.LibcInfo
+	// interpreters attached to the process, nil if none (copy-on-write)
+	interpreters *[]attachedInterpreter
+}
+
+// attachedInterpreters returns the attached interpreters, none for a nil info. Read-only.
+func (info *processInfo) attachedInterpreters() []attachedInterpreter {
+	if info == nil || info.interpreters == nil {
+		return nil
+	}
+	return *info.interpreters
+}
+
+// setAttachedInterpreters stores the interpreters. Do not modify the slice afterwards.
+func (info *processInfo) setAttachedInterpreters(interpreters []attachedInterpreter) {
+	info.interpreters = nil
+	if len(interpreters) > 0 {
+		info.interpreters = &interpreters
+	}
 }

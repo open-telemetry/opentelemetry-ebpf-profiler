@@ -278,11 +278,11 @@ func TestFrameCacheCrossProcessPollution(t *testing.T) {
 
 	capture := &traceCapture{}
 	pm := &ProcessManager{
-		interpreters: map[libpf.PID]map[util.OnDiskFileIdentifier]interpreter.Instance{
-			goPID: {goODID: goInstance},
-		},
 		pidToProcessInfo: map[libpf.PID]*processInfo{
-			goPID:  {mappings: goMappings},
+			goPID: {
+				mappings:     goMappings,
+				interpreters: &[]attachedInterpreter{{odfi: goODID, instance: goInstance}},
+			},
 			catPID: {mappings: catMappings},
 		},
 		frameCache:    frameCache,
