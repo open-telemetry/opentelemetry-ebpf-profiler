@@ -11,6 +11,7 @@ import (
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pprofile"
+	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.34.0"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -101,5 +102,36 @@ func TestAttrTableManager(t *testing.T) {
 				assert.Equal(t, v.Value, attr.Value().AsRaw())
 			}
 		})
+	}
+}
+
+// TestAttrTableManagerAppendAttribute makes sure that values of a different
+// type get different entries, and that unsupported values get no entry.
+func TestAttrTableManagerAppendAttribute(t *testing.T) {
+	strSet := orderedset.OrderedSet[string]{}
+	attrTable := pprofile.NewKeyValueAndUnitSlice()
+	mgr := NewAttrTableManager(strSet, attrTable)
+
+	attrs := pcommon.NewInt32Slice()
+	for _, kv := range []attribute.KeyValue{
+		attribute.Int64("k", 1),
+		attribute.String("k", "1"),
+		attribute.Bool("k", true),
+		attribute.Float64("k", 1),
+		attribute.String("k", ""),
+		attribute.Int64Slice("k", []int64{1}),
+		attribute.Int64("k", 1),
+	} {
+		mgr.AppendAttribute(attrs, kv)
+	}
+
+	assert.Equal(t, []int32{0, 1, 2, 3, 4, 0}, attrs.AsRaw())
+	want := []any{int64(1), "1", true, float64(1), ""}
+	require.Equal(t, len(want), attrTable.Len())
+	strSlice := strSet.ToSlice()
+	for i, v := range want {
+		attr := attrTable.At(i)
+		assert.Equal(t, "k", strSlice[int(attr.KeyStrindex())])
+		assert.Equal(t, v, attr.Value().AsRaw())
 	}
 }
