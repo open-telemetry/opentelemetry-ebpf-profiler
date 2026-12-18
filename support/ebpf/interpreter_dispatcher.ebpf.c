@@ -325,9 +325,8 @@ static EBPF_INLINE bool go_labels_get_from_slice(PerCPURecord *record, void *lab
     return false;
   }
 
-  // Convert the data from the scratch array to event label data payload. The
-  // early exit compares against the raw slice length, not num: clang can't bound
-  // it, so it keeps the constant loop bound that older verifiers need.
+  // Convert the data from the scratch array to event label data payload.
+  // Break on len, not num, or clang drops the constant bound older verifiers need.
   bool ret = false;
   for (u64 i = 0; i < MAX_GO_LABELS; i++) {
     if (i >= labels_slice.len)
