@@ -100,8 +100,9 @@ func (pm *ProcessManager) assignLibcInfo(pid libpf.PID, libcInfo *libc.LibcInfo)
 	info.libcInfo = &newLibcInfo
 
 	// Update the tsdInfo to interpreters that are already attached
-	for _, instance := range pm.interpreters[pid] {
-		if err := instance.UpdateLibcInfo(pm.ebpf, pid, newLibcInfo); err != nil {
+	for oid, instance := range pm.interpreters[pid] {
+		if err := instance.UpdateLibcInfo(pm.procData.handler(pm.ebpf, pid, oid), pid,
+			newLibcInfo); err != nil {
 			log.Errorf("Failed to update PID %v LibcInfo: %v",
 				pid, err)
 		}
@@ -207,8 +208,12 @@ func (pm *ProcessManager) handleNewInterpreter(pr process.Process, bias libpf.Ad
 		}
 	}
 	// Slow path: Interpreter detection or attachment needed
-	instance, err := data.Attach(pm.ebpf, pid, bias, pr.GetRemoteMemory())
+	instance, err := data.Attach(pm.procData.handler(pm.ebpf, pid, oid), pid, bias,
+		pr.GetRemoteMemory())
 	if err != nil {
+		if err2 := pm.procData.forget(pm.ebpf, pid, oid); err2 != nil {
+			log.Errorf("Failed to restore interpreter data for PID %d: %v", pid, err2)
+		}
 		return anonymousMappingsWanted, fmt.Errorf("failed to attach to %v in PID %v: %w",
 			data, pid, err)
 	}
@@ -217,7 +222,7 @@ func (pm *ProcessManager) handleNewInterpreter(pr process.Process, bias libpf.Ad
 	pm.assignInterpreter(pid, oid, instance)
 
 	if libcInfo := pm.getLibcInfo(pid); libcInfo != nil {
-		err = instance.UpdateLibcInfo(pm.ebpf, pid, *libcInfo)
+		err = instance.UpdateLibcInfo(pm.procData.handler(pm.ebpf, pid, oid), pid, *libcInfo)
 		if err != nil {
 			log.Errorf("Failed to update PID %v LibcInfo: %v", pid, err)
 		}
@@ -378,9 +383,12 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 			anonymousMappingsWanted = anonymousMappingsWanted || instance.UsesAnonymousMappings()
 			continue
 		}
-		if err := instance.Detach(pm.ebpf, pid); err != nil {
+		if err := instance.Detach(pm.procData.handler(pm.ebpf, pid, key), pid); err != nil {
 			log.Errorf("Failed to unload interpreter for PID %d: %v",
 				pid, err)
+		}
+		if err := pm.procData.forget(pm.ebpf, pid, key); err != nil {
+			log.Errorf("Failed to restore interpreter data for PID %d: %v", pid, err)
 		}
 		delete(pm.interpreters[pid], key)
 	}
@@ -389,6 +397,7 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 		// There are no longer any mapped interpreters in the process, therefore we can
 		// remove the entry.
 		delete(pm.interpreters, pid)
+		pm.procData.forgetPID(pid)
 	}
 	return anonymousMappingsWanted
 }
@@ -855,8 +864,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	pm.mu.Unlock()
 
 	// Synchronize all interpreters with updated mappings
-	for _, instance := range interpreters {
-		err := instance.SynchronizeMappings(pm.ebpf, pm.exeReporter, pr, interpreterMappings.mappings())
+	for oid, instance := range interpreters {
+		err := instance.SynchronizeMappings(pm.procData.handler(pm.ebpf, pid, oid), pm.exeReporter,
+			pr, interpreterMappings.mappings())
 		if err != nil {
 			if alive, _ := isPIDLive(pid); alive {
 				log.Debugf("Failed to handle new anonymous mapping for PID %d: %v", pid, err)
@@ -1014,14 +1024,15 @@ func (pm *ProcessManager) processedUntil(watermark times.KTime) {
 		log.Debugf("PID %v deleted", pid)
 		delete(pm.pidToProcessInfo, pid)
 
-		for _, instance := range pm.interpreters[pid] {
-			if err2 := instance.Detach(pm.ebpf, pid); err2 != nil {
+		for oid, instance := range pm.interpreters[pid] {
+			if err2 := instance.Detach(pm.procData.handler(pm.ebpf, pid, oid), pid); err2 != nil {
 				err = errors.Join(err,
 					fmt.Errorf("failed to handle interpreted process exit for PID %d: %v",
 						pid, err2))
 			}
 		}
 		delete(pm.interpreters, pid)
+		pm.procData.forgetPID(pid)
 		delete(pm.exitEvents, pid)
 		log.Debugf("PID %v exit latency %v ms", pid, (nowKTime-pidExitKTime)/1e6)
 	}

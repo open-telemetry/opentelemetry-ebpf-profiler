@@ -50,6 +50,10 @@ type EbpfHandler interface {
 	// CollectMetrics returns gathered errors for changes to eBPF maps.
 	CollectMetrics() []metrics.Metric
 
+	// ProcDataSize returns the size of the interpreter process data of the given
+	// type, which is what UpdateProcData reads from its data pointer.
+	ProcDataSize(typ libpf.InterpreterType) (int, error)
+
 	// SupportsLPMTrieBatchOperations returns true if the kernel supports eBPF batch operations
 	// on LPM trie maps.
 	SupportsLPMTrieBatchOperations() bool
