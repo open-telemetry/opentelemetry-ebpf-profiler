@@ -249,6 +249,9 @@ func TestTraceHooksUseContextValues(t *testing.T) {
 	assert.True(t, hp.PreHandleTrace(alloc))
 	hp.PostHandleTrace(alloc, &libpf.Trace{})
 	assert.Equal(t, 1, hp.tracker.LiveCount())
+	snap := hp.ProduceSnapshots()
+	require.Len(t, snap, 1)
+	assert.Equal(t, []uint64{1000, 10}, snap[0].Samples[0].ContextValues)
 
 	free := &pm.TraceContext{
 		Origin:        hp.originFree,
@@ -274,8 +277,8 @@ func TestProduceSnapshotsCarriesSpaceAndObjects(t *testing.T) {
 
 	hash := libpf.NewTraceHash(1, 2)
 	res := Resource{Key: samples.ResourceKey{PID: pid}}
-	hp.tracker.HandleAlloc(pid, 0x1000, hash, 1024, nil, res)
-	hp.tracker.HandleAlloc(pid, 0x2000, hash, 3072, nil, res)
+	hp.tracker.HandleAlloc(pid, 0x1000, hash, 1024, 256, nil, res)
+	hp.tracker.HandleAlloc(pid, 0x2000, hash, 3072, 1024, nil, res)
 
 	profiles := hp.ProduceSnapshots()
 	require.Len(t, profiles, 1)
@@ -284,10 +287,10 @@ func TestProduceSnapshotsCarriesSpaceAndObjects(t *testing.T) {
 
 	row := profiles[0].Samples[0]
 	assert.Equal(t, res.Key, row.ResourceKey)
-	assert.Equal(t, []uint64{4096, 2}, row.ContextValues)
+	assert.Equal(t, []uint64{4096, 7}, row.ContextValues)
 
 	meta := &samples.TraceEventMeta{ContextValues: row.ContextValues}
-	assert.Equal(t, []int64{4096, 2}, inuseProfileType.AppendValues(nil, meta))
+	assert.Equal(t, []int64{4096, 7}, inuseProfileType.AppendValues(nil, meta))
 }
 
 func TestTraceHooksDisabledNoOp(t *testing.T) {
@@ -318,7 +321,7 @@ func TestDetachClearsTracker(t *testing.T) {
 	hp := newTestProbe(t)
 	hp.tracker = NewTracker()
 	hp.tracker.SetPIDLiveHeapSupport(pid, true)
-	hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 1024, nil, Resource{})
+	hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 1024, 1024, nil, Resource{})
 	require.Equal(t, 1, hp.tracker.LiveCount())
 
 	hp.Detach(pid)

@@ -24,7 +24,7 @@ func TestTracker_AllocThenFreeRemovesEntry(t *testing.T) {
 	tr := NewTracker()
 	tr.SetPIDLiveHeapSupport(1, true)
 
-	tr.HandleAlloc(1, 0xdead, libpf.NewTraceHash(0, 1), 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xdead, libpf.NewTraceHash(0, 1), 100, 100, testFrames(), Resource{})
 	require.Equal(t, 1, tr.LiveCount())
 
 	snap := tr.Snapshot()
@@ -40,7 +40,7 @@ func TestTracker_AllocThenFreeRemovesEntry(t *testing.T) {
 func TestTracker_UntrackedPIDIgnored(t *testing.T) {
 	tr := NewTracker()
 	// PID 1 was never marked live-heap-supported.
-	tr.HandleAlloc(1, 0xdead, libpf.NewTraceHash(0, 1), 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xdead, libpf.NewTraceHash(0, 1), 100, 100, testFrames(), Resource{})
 
 	assert.Equal(t, 0, tr.LiveCount(), "alloc from unsupported PID must not be tracked")
 }
@@ -51,10 +51,10 @@ func TestTracker_ZeroPtrIgnored(t *testing.T) {
 
 	// ptr == 0 means eBPF did not live-track the alloc (dropped / non-live /
 	// first sighting), so it is never added to the live set.
-	tr.HandleAlloc(1, 0, libpf.NewTraceHash(0, 1), 100, nil, Resource{})
+	tr.HandleAlloc(1, 0, libpf.NewTraceHash(0, 1), 100, 100, nil, Resource{})
 	assert.Equal(t, 0, tr.LiveCount(), "ptr == 0 must not enter the live set")
 
-	tr.HandleAlloc(1, 0xdead, libpf.NewTraceHash(0, 2), 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xdead, libpf.NewTraceHash(0, 2), 100, 100, testFrames(), Resource{})
 	assert.Equal(t, 1, tr.LiveCount())
 }
 
@@ -65,17 +65,18 @@ func TestTracker_DuplicatePtrOverwrites(t *testing.T) {
 	h1 := libpf.NewTraceHash(0, 1)
 	h2 := libpf.NewTraceHash(0, 2)
 
-	tr.HandleAlloc(1, 0xaaa, h1, 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xaaa, h1, 100, 100, testFrames(), Resource{})
 	require.Equal(t, 1, tr.LiveCount())
 
-	// A duplicate ptr overwrites the existing entry and refreshes hash/weight.
-	tr.HandleAlloc(1, 0xaaa, h2, 200, testFrames(), Resource{})
+	// A duplicate ptr overwrites the existing entry and refreshes hash/weight/objects.
+	tr.HandleAlloc(1, 0xaaa, h2, 200, 50, testFrames(), Resource{})
 	assert.Equal(t, 1, tr.LiveCount())
 
 	snap := tr.Snapshot()
 	require.Len(t, snap, 1)
 	assert.Equal(t, h2, snap[0].TraceHash, "duplicate ptr refreshes the trace hash")
 	assert.Equal(t, int64(200), snap[0].Space, "duplicate ptr refreshes the weight")
+	assert.Equal(t, int64(4), snap[0].Objects, "duplicate ptr refreshes estimated objects")
 }
 
 func TestTracker_SnapshotAggregatesByPIDAndStack(t *testing.T) {
@@ -84,9 +85,9 @@ func TestTracker_SnapshotAggregatesByPIDAndStack(t *testing.T) {
 	tr.SetPIDLiveHeapSupport(2, true)
 
 	h := libpf.NewTraceHash(0, 1)
-	tr.HandleAlloc(1, 0xa, h, 100, testFrames(), Resource{})
-	tr.HandleAlloc(1, 0xb, h, 200, testFrames(), Resource{}) // same PID + stack
-	tr.HandleAlloc(2, 0xc, h, 50, testFrames(), Resource{})  // same stack, different PID
+	tr.HandleAlloc(1, 0xa, h, 100, 25, testFrames(), Resource{}) // 4 estimated objects
+	tr.HandleAlloc(1, 0xb, h, 200, 50, testFrames(), Resource{}) // 4 estimated objects
+	tr.HandleAlloc(2, 0xc, h, 50, 50, testFrames(), Resource{})  // same stack, different PID
 
 	snap := tr.Snapshot()
 	require.Len(t, snap, 2, "aggregation is per (PID, stack)")
@@ -96,7 +97,7 @@ func TestTracker_SnapshotAggregatesByPIDAndStack(t *testing.T) {
 		byPID[e.PID] = e
 	}
 	assert.Equal(t, int64(300), byPID[1].Space)
-	assert.Equal(t, int64(2), byPID[1].Objects)
+	assert.Equal(t, int64(8), byPID[1].Objects)
 	assert.Equal(t, int64(50), byPID[2].Space)
 	assert.Equal(t, int64(1), byPID[2].Objects)
 }
@@ -107,8 +108,8 @@ func TestTracker_SnapshotPrunesUnreferencedFrames(t *testing.T) {
 
 	h1 := libpf.NewTraceHash(0, 1)
 	h2 := libpf.NewTraceHash(0, 2)
-	tr.HandleAlloc(1, 0xa, h1, 100, testFrames(), Resource{})
-	tr.HandleAlloc(1, 0xb, h2, 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xa, h1, 100, 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xb, h2, 100, 100, testFrames(), Resource{})
 
 	tr.mu.Lock()
 	require.Len(t, tr.frames, 2)
@@ -135,16 +136,16 @@ func TestTracker_HandleProcessExit(t *testing.T) {
 	tr.SetPIDLiveHeapSupport(2, true)
 
 	h := libpf.NewTraceHash(0, 1)
-	tr.HandleAlloc(1, 0xa, h, 100, testFrames(), Resource{})
-	tr.HandleAlloc(1, 0xb, h, 100, testFrames(), Resource{})
-	tr.HandleAlloc(2, 0xc, h, 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xa, h, 100, 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xb, h, 100, 100, testFrames(), Resource{})
+	tr.HandleAlloc(2, 0xc, h, 100, 100, testFrames(), Resource{})
 
 	ptrs := tr.HandleProcessExit(1)
 	assert.ElementsMatch(t, []uint64{0xa, 0xb}, ptrs, "returns the exited PID's live ptrs")
 	assert.Equal(t, 1, tr.LiveCount(), "other PIDs are untouched")
 
 	// Exit clears the PID's live-heap support, so later allocs are ignored.
-	tr.HandleAlloc(1, 0xd, h, 100, testFrames(), Resource{})
+	tr.HandleAlloc(1, 0xd, h, 100, 100, testFrames(), Resource{})
 	assert.Equal(t, 1, tr.LiveCount())
 }
 
@@ -155,7 +156,7 @@ func TestTracker_ClonesEnvVars(t *testing.T) {
 	env := map[libpf.String]libpf.String{
 		libpf.Intern("ENV"): libpf.Intern("prod"),
 	}
-	tr.HandleAlloc(1, 0xa, libpf.NewTraceHash(0, 1), 100, testFrames(), Resource{
+	tr.HandleAlloc(1, 0xa, libpf.NewTraceHash(0, 1), 100, 100, testFrames(), Resource{
 		EnvVars: env,
 	})
 

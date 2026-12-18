@@ -716,8 +716,12 @@ func (hp *Probe) PostHandleTrace(ctx *pm.TraceContext, trace *libpf.Trace) {
 	if hp.tracker == nil || len(ctx.ContextValues) < 2 {
 		return
 	}
+	var rawSize uint64
+	if len(ctx.ContextValues) > 2 {
+		rawSize = ctx.ContextValues[2]
+	}
 	hp.tracker.HandleAlloc(ctx.PID, ctx.ContextValues[1], trace.Hash(),
-		int64(ctx.ContextValues[0]), trace.Frames, Resource{
+		int64(ctx.ContextValues[0]), rawSize, trace.Frames, Resource{
 			Key:     ctx.ResourceKey,
 			EnvVars: ctx.EnvVars,
 			Attrs:   ctx.ResourceAttrs,

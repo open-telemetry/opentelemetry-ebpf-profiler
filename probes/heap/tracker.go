@@ -41,6 +41,7 @@ type allocKey struct {
 type allocEntry struct {
 	TraceHash libpf.TraceHash
 	Weight    int64
+	Objects   int64
 }
 
 // InuseEntry is one row in the aggregated snapshot: a unique call stack
@@ -50,8 +51,8 @@ type InuseEntry struct {
 	Frames    libpf.Frames
 	PID       libpf.PID
 	Resource  Resource
-	Space     int64 // total weight of live allocations with this stack
-	Objects   int64 // count of live allocations with this stack
+	Space     int64 // total weighted bytes of live allocations with this stack
+	Objects   int64 // estimated live object count with this stack
 }
 
 // Tracker maintains the live allocation set for all tracked processes.
@@ -97,7 +98,7 @@ func (t *Tracker) SetPIDLiveHeapSupport(pid libpf.PID, supported bool) {
 // HandleAlloc records a live-tracked allocation. No-op when ptr == 0 (not
 // tracked in eBPF) or pid does not support live heap.
 func (t *Tracker) HandleAlloc(pid libpf.PID, ptr uint64, traceHash libpf.TraceHash,
-	weight int64, frames libpf.Frames, res Resource) {
+	weight int64, rawSize uint64, frames libpf.Frames, res Resource) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -119,6 +120,7 @@ func (t *Tracker) HandleAlloc(pid libpf.PID, ptr uint64, traceHash libpf.TraceHa
 	t.live[key] = allocEntry{
 		TraceHash: traceHash,
 		Weight:    weight,
+		Objects:   allocObjectsValue(weight, rawSize),
 	}
 
 	if _, ok := t.frames[traceHash]; !ok && len(frames) > 0 {
@@ -201,7 +203,7 @@ func (t *Tracker) Snapshot() []InuseEntry {
 			agg[ak] = v
 		}
 		v.Space += entry.Weight
-		v.Objects++
+		v.Objects += entry.Objects
 	}
 
 	result := make([]InuseEntry, 0, len(agg))
