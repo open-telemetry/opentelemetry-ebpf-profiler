@@ -87,7 +87,7 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
 
   // V8 links each chain through Smi indexes ending at NODE_TC_HASH_NOT_FOUND.
   // Entries fill in insertion order, so any index at or past used is garbage.
-  // The extra pass checks if the link after the last entry read ends the chain.
+  // The extra pass reads no entry. It only checks if the last link ends the chain.
   u64 link  = head;
   u64 value = 0;
   for (u32 i = 0; i <= NODE_TC_MAX_CHAIN; i++) {

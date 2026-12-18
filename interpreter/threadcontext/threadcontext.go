@@ -10,7 +10,6 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -19,6 +18,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/xsync"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/support"
@@ -45,10 +45,6 @@ var (
 	exportAmbiguous atomic.Int64
 	// exportConflict counts attaches that replaced another ELF's entry for a PID.
 	exportConflict atomic.Int64
-
-	attachedMu sync.Mutex
-	// attached is the Instance whose export thread_context_procs holds for a PID.
-	attached = map[libpf.PID]*Instance{}
 )
 
 // GetAndResetMetrics returns the thread context counters and resets them to zero.
@@ -66,12 +62,19 @@ func GetAndResetMetrics() []metrics.Metric {
 }
 
 func GetLoader(_ Config) interpreter.Loader {
-	return interpreter.NewLoader(loader, []interpreter.InterpreterResource{
-		{MapName: BPFMapName},
-	})
+	// Each ProcessManager has its own eBPF maps, so each loader has its own registry.
+	attached := xsync.NewRWMutex(map[libpf.PID]*Instance{})
+	return interpreter.NewLoader(
+		func(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
+			return loader(info, &attached)
+		},
+		[]interpreter.InterpreterResource{{MapName: BPFMapName}},
+	)
 }
 
-func loader(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
+func loader(info *interpreter.LoaderInfo, attached *xsync.RWMutex[map[libpf.PID]*Instance]) (
+	interpreter.Data, error,
+) {
 	ef, err := info.GetELF()
 	if err != nil {
 		return nil, err
@@ -103,6 +106,7 @@ func loader(_ interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interprete
 	if found == nil {
 		return nil, nil
 	}
+	found.attached = attached
 	found.fileName = info.FileName()
 	log.Debugf("%s: %s is %v", info.FileName(), found.export.name, found.tlsVar)
 	return found, nil
@@ -134,6 +138,8 @@ func loadExport(ef *pfelf.File, export tlsExport) (*threadcontextData, error) {
 }
 
 type threadcontextData struct {
+	// attached holds the Instance that owns the thread_context_procs entry of each PID.
+	attached *xsync.RWMutex[map[libpf.PID]*Instance]
 	fileName string
 	tlsVar   tls.Var
 	export   tlsExport
@@ -166,18 +172,18 @@ func (d *threadcontextData) attach(ebpf interpreter.EbpfHandler, pid libpf.PID,
 ) (*Instance, error) {
 	i := &Instance{data: d, pendingTLS: pendingTLS}
 
-	attachedMu.Lock()
-	defer attachedMu.Unlock()
+	attached := d.attached.WLock()
+	defer d.attached.WUnlock(&attached)
 	if err := i.update(ebpf, pid, tlsInfo); err != nil {
 		return nil, err
 	}
 	// The eBPF map holds one entry per PID, so the last ELF attached wins.
-	if prev := attached[pid]; prev != nil {
+	if prev := (*attached)[pid]; prev != nil {
 		exportConflict.Add(1)
 		log.Warnf("PID %d: thread context %s in %s replaces %s in %s",
 			pid, d.export.name, d.fileName, prev.data.export.name, prev.data.fileName)
 	}
-	attached[pid] = i
+	(*attached)[pid] = i
 
 	log.Debugf("PID %d: thread context TLS %+v, pending %v", pid, tlsInfo, pendingTLS)
 	return i, nil
@@ -212,10 +218,10 @@ func (i *Instance) UpdateLibcInfo(ebpf interpreter.EbpfHandler, pid libpf.PID,
 		return err
 	}
 
-	attachedMu.Lock()
-	defer attachedMu.Unlock()
+	attached := i.data.attached.RLock()
+	defer i.data.attached.RUnlock(&attached)
 	// Another ELF took the entry over, which this location must not overwrite.
-	if attached[pid] != i {
+	if (*attached)[pid] != i {
 		i.pendingTLS = nil
 		return nil
 	}
@@ -236,12 +242,12 @@ func (i *Instance) update(ebpf interpreter.EbpfHandler, pid libpf.PID,
 }
 
 func (i *Instance) Detach(ebpf interpreter.EbpfHandler, pid libpf.PID) error {
-	attachedMu.Lock()
-	defer attachedMu.Unlock()
+	attached := i.data.attached.WLock()
+	defer i.data.attached.WUnlock(&attached)
 	// The entry belongs to the ELF that took it over.
-	if attached[pid] != i {
+	if (*attached)[pid] != i {
 		return nil
 	}
-	delete(attached, pid)
+	delete(*attached, pid)
 	return ebpf.DeleteProcData(libpf.ThreadContext, pid)
 }

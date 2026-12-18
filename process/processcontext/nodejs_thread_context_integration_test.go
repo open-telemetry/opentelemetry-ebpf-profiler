@@ -207,8 +207,8 @@ func (img *nodeImage) setSingleEntry(buckets int64) {
 	img.setEntry(0, img.alsKey, img.wrapperValue(), -1)
 }
 
-// setLongChain replaces the table with one whose published bucket chains
-// NODE_TC_MAX_CHAIN decoys.
+// setLongChain replaces the table with one that has a chain of NODE_TC_MAX_CHAIN
+// decoys in the bucket nodeHash selects.
 func (img *nodeImage) setLongChain() {
 	n := int64(support.NodeTCMaxChain)
 	img.setTable(n/support.NodeTCHashLoadFactor, n, 0)
