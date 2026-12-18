@@ -639,7 +639,10 @@ static inline EBPF_INLINE bool unwinder_unwind_frame_pointer(UnwindState *state)
 // other portions.
 static inline EBPF_INLINE void *reserve_variable_data(Trace *trace, u16 alloc_sz, u16 reserve_sz)
 {
-  u16 index = trace->variable_data_end;
+  // Load from memory every time: in loops clang would otherwise keep
+  // variable_data_end in a register and truncate it to u16 twice, once for the
+  // checks and once for the access, and the verifier loses the bound.
+  u16 index = *(volatile u16 *)&trace->variable_data_end;
   // Older verifiers need a constant bound before comparing against a variable
   // allocation size.
   if (index > sizeof(trace->variable_data)) {
