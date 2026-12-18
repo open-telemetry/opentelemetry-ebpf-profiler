@@ -348,12 +348,13 @@ static EBPF_INLINE bool go_labels_get_from_slice(PerCPURecord *record, void *lab
     return false;
   }
 
-  // Convert the data from the scratch array to event label data payload
+  // Convert the data from the scratch array to event label data payload.
+  // Break on len, not num, or clang drops the constant bound older verifiers need.
   bool ret = false;
-  for (u64 i = 0; i < 2 * MAX_GO_LABELS; i += 2) {
-    if (i >= num)
+  for (u64 i = 0; i < MAX_GO_LABELS; i++) {
+    if (i >= labels_slice.len)
       break;
-    if (!golabel_push(&record->trace, &record->goLabels[i], &record->goLabels[i + 1]))
+    if (!golabel_push(&record->trace, &record->goLabels[2 * i], &record->goLabels[2 * i + 1]))
       goto done;
   }
   ret = true;
