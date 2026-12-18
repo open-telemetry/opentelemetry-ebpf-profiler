@@ -60,7 +60,7 @@ static EBPF_INLINE ErrorCode push_v8(
 // Verify a V8 tagged pointer
 static EBPF_INLINE uintptr_t v8_verify_pointer(uintptr_t maybe_pointer)
 {
-  if ((maybe_pointer & V8_HeapObjectTagMask) != V8_HeapObjectTag) {
+  if (!v8_is_heap_object(maybe_pointer)) {
     return 0;
   }
   return maybe_pointer & ~V8_HeapObjectTagMask;

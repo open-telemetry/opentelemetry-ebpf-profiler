@@ -22,11 +22,6 @@ static EBPF_INLINE s64 node_tc_smi(u64 word)
   return (s64)word >> V8_SmiValueShift;
 }
 
-static EBPF_INLINE bool node_tc_is_heap_object(u64 word)
-{
-  return (word & V8_HeapObjectTagMask) == V8_HeapObjectTag;
-}
-
 // node_tc_record walks from the discovery struct ctx to the record the active
 // async context frame holds for the published AsyncLocalStorage.
 // Returns NULL when there is none, counting the failures among them.
@@ -48,7 +43,7 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
   if (frame == ctx->undefined_addr) {
     return NULL;
   }
-  if (!node_tc_is_heap_object(frame)) {
+  if (!v8_is_heap_object(frame)) {
     goto invalid;
   }
 
@@ -62,7 +57,7 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
         &table, sizeof(table), (void *)(frame - V8_HeapObjectTag + NODE_TC_JSMAP_TABLE_OFFSET))) {
     goto read_err;
   }
-  if (!node_tc_is_heap_object(table)) {
+  if (!v8_is_heap_object(table)) {
     goto invalid;
   }
   const u64 data = table - V8_HeapObjectTag + NODE_TC_FIXED_ARRAY_HEADER;
@@ -144,7 +139,7 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
   if (value == ctx->undefined_addr) {
     return NULL;
   }
-  if (!node_tc_is_heap_object(value)) {
+  if (!v8_is_heap_object(value)) {
     goto invalid;
   }
 

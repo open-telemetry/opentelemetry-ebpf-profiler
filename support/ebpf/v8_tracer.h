@@ -47,3 +47,13 @@
 #define V8_JSDISPATCH_ENCODED_WORD_OFFSET  8
 // JSDispatchEntry::kObjectPointerShift: Code pointer occupies the high bits.
 #define V8_JSDISPATCH_OBJECT_POINTER_SHIFT 16
+
+#ifndef EBPF_TRACE_HEADER_ONLY
+  #include "bpfdefs.h"
+
+// Check if a V8 tagged value is a heap object pointer.
+static EBPF_INLINE bool v8_is_heap_object(uintptr_t maybe_pointer)
+{
+  return (maybe_pointer & V8_HeapObjectTagMask) == V8_HeapObjectTag;
+}
+#endif
