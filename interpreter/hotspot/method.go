@@ -24,13 +24,13 @@ const maxInlinedScopes = 64
 // information from Hotspot class Method, the connected class ConstMethod, and
 // chasing the pointers in the ConstantPool and other dynamic parts.
 type hotspotMethod struct {
-	constMethodAddr libpf.Address
-	sourceFileName  libpf.String
-	objectID        libpf.FileID
-	methodName      libpf.String
-	bytecodeSize    uint16
-	startLineNo     uint16
-	lineTable       []byte
+	sourceFileName   libpf.String
+	objectID         libpf.FileID
+	methodName       libpf.String
+	bytecodeSize     uint16
+	startLineNo      uint16
+	constMethodCheck uint32
+	lineTable        []byte
 }
 
 // Symbolize generates symbolization information for given hotspot method and
@@ -151,7 +151,7 @@ func (ji *hotspotJITInfo) symbolize(ripDelta int32, ii *hotspotInstance,
 
 		if methodIdx != 0 {
 			methodPtr := npsr.Ptr(ji.metadata, 8*uint(methodIdx-1))
-			method, err := ii.getMethod(methodPtr)
+			method, err := ii.getMethod(methodPtr, 0)
 			if err != nil {
 				return err
 			}

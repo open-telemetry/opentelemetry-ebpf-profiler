@@ -327,3 +327,95 @@ func TestSyncStubMappingsFrameDuringScan(t *testing.T) {
 	ii.syncStubMappings(vmd, nil, 0)
 	assert.Equal(t, numStubs, stubCount(ii))
 }
+
+func TestGetMethodPtrCheck(t *testing.T) {
+	const (
+		methodAddr         = 0x40
+		constMethodOffset  = 8
+		oldConstMethodAddr = 0x100
+		newConstMethodAddr = 0x180
+		oldCpoolAddr       = 0x200
+		newCpoolAddr       = 0x280
+		oldKlassAddr       = 0x300
+		newKlassAddr       = 0x340
+		oldKlassSym        = 0x400
+		newKlassSym        = 0x480
+		methodSym          = 0x500
+		sigSym             = 0x580
+		oldCheck           = uint32(oldConstMethodAddr >> 3)
+		newCheck           = uint32(newConstMethodAddr >> 3)
+	)
+
+	mem := make([]byte, 2048)
+	putSym := func(addr int, s string) {
+		binary.LittleEndian.PutUint16(mem[addr:], uint16(len(s)))
+		copy(mem[addr+2:], s)
+	}
+	putMethod := func(cmAddr, cpoolAddr, klassAddr, klassSym int) {
+		binary.LittleEndian.PutUint64(mem[methodAddr+constMethodOffset:], uint64(cmAddr))
+		binary.LittleEndian.PutUint64(mem[cmAddr:], uint64(cpoolAddr))
+		binary.LittleEndian.PutUint16(mem[cmAddr+8:], 1)
+		binary.LittleEndian.PutUint16(mem[cmAddr+10:], 2)
+		binary.LittleEndian.PutUint64(mem[cpoolAddr:], uint64(klassAddr))
+		binary.LittleEndian.PutUint64(mem[cpoolAddr+24+8:], methodSym)
+		binary.LittleEndian.PutUint64(mem[cpoolAddr+24+16:], sigSym)
+		binary.LittleEndian.PutUint64(mem[klassAddr:], uint64(klassSym))
+	}
+	putSym(oldKlassSym, "Old")
+	putSym(newKlassSym, "New")
+	putSym(methodSym, "m")
+	putSym(sigSym, "()V")
+	putMethod(oldConstMethodAddr, oldCpoolAddr, oldKlassAddr, oldKlassSym)
+
+	id := hotspotData{}
+	_, err := id.GetOrInit(func() (hotspotVMData, error) {
+		v := hotspotVMData{}
+		v.vmStructs.Method.ConstMethod = constMethodOffset
+		v.vmStructs.ConstMethod.Sizeof = 16
+		v.vmStructs.ConstMethod.NameIndex = 8
+		v.vmStructs.ConstMethod.SignatureIndex = 10
+		v.vmStructs.ConstMethod.CodeSize = 12
+		v.vmStructs.ConstMethod.Flags = 14
+		v.vmStructs.ConstantPool.Sizeof = 24
+		v.vmStructs.ConstantPool.SourceFileNameIndex = 8
+		v.vmStructs.InstanceKlass.Sizeof = 16
+		v.vmStructs.Symbol.Body = 2
+		return v, nil
+	})
+	require.NoError(t, err)
+
+	cr := &countingReaderAt{r: bytes.NewReader(mem)}
+	instance, err := id.Attach(nil, 0, 0, remotememory.RemoteMemory{ReaderAt: cr})
+	require.NoError(t, err)
+	ii := instance.(*hotspotInstance)
+
+	// 1. Cold load populates the cache and resolves Old.m.
+	got, err := ii.getMethod(methodAddr, oldCheck)
+	require.NoError(t, err)
+	assert.Equal(t, "void Old.m()", got.methodName.String())
+
+	// 2. Matching ptrCheck hits cache with zero remote reads.
+	cr.reads = 0
+	hit, err := ii.getMethod(methodAddr, oldCheck)
+	require.NoError(t, err)
+	assert.Same(t, got, hit)
+	assert.Zero(t, cr.reads)
+
+	// 3. Method* reuse reloads New.m when live ConstMethod matches the new ptrCheck.
+	putMethod(newConstMethodAddr, newCpoolAddr, newKlassAddr, newKlassSym)
+	reloaded, err := ii.getMethod(methodAddr, newCheck)
+	require.NoError(t, err)
+	assert.Equal(t, "void New.m()", reloaded.methodName.String())
+
+	// 4. Stale ptrCheck is rejected without evicting the valid live cache entry.
+	_, err = ii.getMethod(methodAddr, oldCheck)
+	require.Error(t, err)
+	cr.reads = 0
+	stillCached, err := ii.getMethod(methodAddr, newCheck)
+	require.NoError(t, err)
+	assert.Same(t, reloaded, stillCached)
+	unchecked, err := ii.getMethod(methodAddr, 0)
+	require.NoError(t, err)
+	assert.Same(t, reloaded, unchecked)
+	assert.Zero(t, cr.reads)
+}

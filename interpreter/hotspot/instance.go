@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
-	"math"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -276,12 +275,21 @@ func (d *hotspotInstance) getStubName(ripOrBci uint32, addr libpf.Address) libpf
 }
 
 // getMethod reads and returns the interesting data from "class Method" at given address
-func (d *hotspotInstance) getMethod(addr libpf.Address) (*hotspotMethod, error) {
+func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32) (*hotspotMethod, error) {
 	if value, ok := d.addrToMethod.Get(addr); ok {
-		return value, nil
+		if addrCheck == 0 || value.constMethodCheck == addrCheck {
+			return value, nil
+		}
 	}
 	vms := &d.d.Get().vmStructs
-	constMethodAddr := d.rm.Ptr(addr + libpf.Address(vms.Method.ConstMethod))
+	constMethodAddr, err := d.rm.ReadPtr(addr + libpf.Address(vms.Method.ConstMethod))
+	if err != nil {
+		return nil, fmt.Errorf("invalid Method ptr: %w", err)
+	}
+	constMethodCheck := uint32(constMethodAddr >> 3)
+	if addrCheck != 0 && constMethodCheck != addrCheck {
+		return nil, errors.New("interpreted method evicted since eBPF snapshot")
+	}
 	constMethod := make([]byte, vms.ConstMethod.Sizeof)
 	if err := d.rm.Read(constMethodAddr, constMethod); err != nil {
 		return nil, fmt.Errorf("invalid ConstMethod ptr: %v", err)
@@ -344,7 +352,7 @@ func (d *hotspotInstance) getMethod(addr libpf.Address) (*hotspotMethod, error) 
 	// Read the byte code for CodeObjectID
 	bytecodeSize := npsr.Uint16(constMethod, vms.ConstMethod.CodeSize)
 	byteCode := make([]byte, bytecodeSize)
-	err := d.rm.Read(constMethodAddr+libpf.Address(vms.ConstMethod.Sizeof), byteCode)
+	err = d.rm.Read(constMethodAddr+libpf.Address(vms.ConstMethod.Sizeof), byteCode)
 	if err != nil {
 		return nil, fmt.Errorf("invalid ByteCode ptr: %v", err)
 	}
@@ -406,70 +414,16 @@ func (d *hotspotInstance) getMethod(addr libpf.Address) (*hotspotMethod, error) 
 
 	demangledName := demangleJavaMethod(klassName, methodName.String(), signature.String())
 	sym := &hotspotMethod{
-		constMethodAddr: constMethodAddr,
-		sourceFileName:  sourceFileName,
-		objectID:        objectID,
-		methodName:      libpf.Intern(demangledName),
-		bytecodeSize:    bytecodeSize,
-		lineTable:       lineTable,
-		startLineNo:     uint16(startLine),
+		sourceFileName:   sourceFileName,
+		objectID:         objectID,
+		methodName:       libpf.Intern(demangledName),
+		bytecodeSize:     bytecodeSize,
+		lineTable:        lineTable,
+		startLineNo:      uint16(startLine),
+		constMethodCheck: constMethodCheck,
 	}
 	d.addrToMethod.Add(addr, sym)
 	return sym, nil
-}
-
-func (d *hotspotInstance) readConstMethodAddr(addr libpf.Address) (libpf.Address, error) {
-	offset := uint64(d.d.Get().vmStructs.Method.ConstMethod)
-	if offset > math.MaxInt64 || uint64(addr) > math.MaxInt64-offset {
-		return 0, errors.New("hotspot method pointer overflow")
-	}
-	var raw [8]byte
-	n, err := d.rm.ReadAt(raw[:], int64(addr+libpf.Address(offset)))
-	if err != nil && (n != len(raw) || !errors.Is(err, io.EOF)) {
-		return 0, fmt.Errorf("read interpreted ConstMethod identity: %w", err)
-	}
-	if n != len(raw) {
-		return 0, fmt.Errorf("read interpreted ConstMethod identity: %w", io.ErrUnexpectedEOF)
-	}
-	ptr := libpf.Address(binary.LittleEndian.Uint64(raw[:]))
-	if ptr == 0 || ptr < d.rm.Bias {
-		return 0, errors.New("null or invalid interpreted ConstMethod identity")
-	}
-	return ptr - d.rm.Bias, nil
-}
-
-func (d *hotspotInstance) getInterpretedMethod(
-	addr libpf.Address,
-	addrCheck uint32,
-) (*hotspotMethod, error) {
-	if cached, ok := d.addrToMethod.Get(addr); ok {
-		if uint32(uint64(cached.constMethodAddr+d.rm.Bias)>>3) == addrCheck {
-			return cached, nil
-		}
-		d.addrToMethod.Remove(addr)
-	}
-	ptr, err := d.readConstMethodAddr(addr)
-	if err != nil {
-		return nil, err
-	}
-	if uint32(uint64(ptr+d.rm.Bias)>>3) != addrCheck {
-		return nil, errors.New("interpreted method evicted since eBPF snapshot")
-	}
-	method, err := d.getMethod(addr)
-	if err != nil {
-		return nil, err
-	}
-	// Recheck the live pointer after metadata lookup to reject ConstMethod
-	// replacement that raced with uncached getMethod resolution.
-	current, err := d.readConstMethodAddr(addr)
-	if err != nil || current != ptr || method.constMethodAddr != ptr {
-		d.addrToMethod.Remove(addr)
-		if err != nil {
-			return nil, err
-		}
-		return nil, errors.New("interpreted ConstMethod changed during symbolization")
-	}
-	return method, nil
 }
 
 // getJITInfo reads and returns the interesting data from "class nmethod" at given address
@@ -510,7 +464,7 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 		return nil, errors.New("JIT info evicted since eBPF snapshot")
 	}
 
-	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method))
+	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method), 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT Method: %v", err)
 	}
@@ -1010,7 +964,7 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 			FunctionName: stubName,
 		})
 	case support.FrameHotspotInterpreter:
-		method, err1 := d.getInterpretedMethod(ptr, ptrCheck)
+		method, err1 := d.getMethod(ptr, ptrCheck)
 		if err1 != nil {
 			return err1
 		}
