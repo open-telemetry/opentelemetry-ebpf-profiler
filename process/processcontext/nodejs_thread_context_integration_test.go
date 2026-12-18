@@ -207,6 +207,18 @@ func (img *nodeImage) setSingleEntry(buckets int64) {
 	img.setEntry(0, img.alsKey, img.wrapperValue(), -1)
 }
 
+// setLongChain replaces the table with one whose published bucket chains
+// NODE_TC_MAX_CHAIN decoys.
+func (img *nodeImage) setLongChain() {
+	n := int64(support.NodeTCMaxChain)
+	img.setTable(n/support.NodeTCHashLoadFactor, n, 0)
+	img.setHead(nodeHash, 0)
+	for i := range n - 1 {
+		img.setEntry(i, img.decoy(), img.undefinedAddr, i+1)
+	}
+	img.setEntry(n-1, img.decoy(), img.undefinedAddr, -1)
+}
+
 // publish writes the image into its arena.
 func (img *nodeImage) publish(t *testing.T) {
 	t.Helper()
@@ -353,6 +365,13 @@ func TestNodeThreadContextRecord(t *testing.T) {
 			},
 			want: found,
 		},
+		"found at the end of the longest chain": {
+			mutate: func(img *nodeImage) {
+				img.setLongChain()
+				img.setEntry(support.NodeTCMaxChain-1, img.alsKey, img.wrapperValue(), -1)
+			},
+			want: found,
+		},
 		"found past a deleted entry": {
 			// Deleted entries keep their index, so used = elements + deleted
 			// bounds the walk rather than elements alone.
@@ -382,6 +401,10 @@ func TestNodeThreadContextRecord(t *testing.T) {
 		},
 		"key absent from its bucket": {
 			mutate: func(img *nodeImage) { img.setHead(nodeHash, -1) },
+			want:   none,
+		},
+		"key absent from the longest chain": {
+			mutate: func(img *nodeImage) { img.setLongChain() },
 			want:   none,
 		},
 		"key in another bucket": {

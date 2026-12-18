@@ -87,18 +87,21 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
 
   // V8 links each chain through Smi indexes ending at NODE_TC_HASH_NOT_FOUND.
   // Entries fill in insertion order, so any index at or past used is garbage.
-  u64 link   = head;
-  u64 value  = 0;
-  bool found = false;
-  bool ended = false;
-  for (u32 i = 0; i < NODE_TC_MAX_CHAIN; i++) {
+  // The extra pass checks if the link after the last entry read ends the chain.
+  u64 link  = head;
+  u64 value = 0;
+  for (u32 i = 0; i <= NODE_TC_MAX_CHAIN; i++) {
     if (!v8_is_smi(link)) {
       goto invalid;
     }
     s64 entry = v8_smi_value(link);
+    // Absent from this frame.
     if (entry == NODE_TC_HASH_NOT_FOUND) {
-      ended = true;
-      break;
+      return NULL;
+    }
+    // A chain this long is almost certainly a cycle.
+    if (i == NODE_TC_MAX_CHAIN) {
+      goto invalid;
     }
     if (entry < 0 || entry >= used) {
       goto invalid;
@@ -110,18 +113,9 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
     }
     if (slot[0] == key) {
       value = slot[1];
-      found = true;
       break;
     }
     link = slot[2];
-  }
-  // Absent from this frame.
-  if (ended) {
-    return NULL;
-  }
-  // A chain this long is almost certainly a cycle.
-  if (!found) {
-    goto invalid;
   }
   // Explicitly detached.
   if (value == ctx->undefined_addr) {
