@@ -27,6 +27,10 @@ type Reporter interface {
 
 	// Stop triggers a graceful shutdown of the reporter.
 	Stop()
+
+	// Flush exports buffered profiles. Reporters with no buffered profiles
+	// return nil.
+	Flush(context.Context) error
 }
 
 type TraceReporter interface {

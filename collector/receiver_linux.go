@@ -117,7 +117,7 @@ func (r *profilesReceiver) Start(ctx context.Context, host component.Host) error
 }
 
 // Shutdown the receiver.
-func (r *profilesReceiver) Shutdown(_ context.Context) error {
+func (r *profilesReceiver) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	for _, probe := range r.probes {
 		shutdownErr = errors.Join(shutdownErr, probe.Unload())
@@ -125,6 +125,10 @@ func (r *profilesReceiver) Shutdown(_ context.Context) error {
 	r.probes = nil
 
 	r.stopProfiler()
+
+	if r.reporter != nil {
+		shutdownErr = errors.Join(shutdownErr, r.reporter.Flush(ctx))
+	}
 
 	if r.opts.onShutdown != nil {
 		shutdownErr = errors.Join(shutdownErr, r.opts.onShutdown())

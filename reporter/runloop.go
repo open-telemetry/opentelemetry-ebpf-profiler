@@ -5,6 +5,7 @@ package reporter // import "go.opentelemetry.io/ebpf-profiler/reporter"
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -14,17 +15,18 @@ import (
 type runLoop struct {
 	// stopSignal is the stop signal for shutting down all background tasks.
 	stopSignal chan libpf.Void
+	wg         sync.WaitGroup
 }
 
 func (rl *runLoop) Start(ctx context.Context, reportInterval time.Duration, jitter float64,
 	run, purge func()) {
-	go func() {
+	rl.wg.Go(func() {
 		tick := time.NewTicker(reportInterval)
 		defer tick.Stop()
 		purgeTick := time.NewTicker(5 * time.Minute)
 		defer purgeTick.Stop()
 
-		for {
+		for ctx.Err() == nil {
 			select {
 			case <-ctx.Done():
 				return
@@ -37,9 +39,10 @@ func (rl *runLoop) Start(ctx context.Context, reportInterval time.Duration, jitt
 				purge()
 			}
 		}
-	}()
+	})
 }
 
 func (rl *runLoop) Stop() {
 	close(rl.stopSignal)
+	rl.wg.Wait()
 }
