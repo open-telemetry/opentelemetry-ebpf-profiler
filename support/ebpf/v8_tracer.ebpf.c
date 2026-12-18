@@ -81,10 +81,10 @@ static EBPF_INLINE uintptr_t v8_read_object_ptr(uintptr_t addr)
 // Returns the SMI value, or def_value in case of errors.
 static EBPF_INLINE uintptr_t v8_parse_smi(uintptr_t maybe_smi, uintptr_t def_value)
 {
-  if ((maybe_smi & V8_SmiTagMask) != V8_SmiTag) {
+  if (!v8_is_smi(maybe_smi)) {
     return def_value;
   }
-  return maybe_smi >> V8_SmiValueShift;
+  return (uintptr_t)v8_smi_value(maybe_smi);
 }
 
 // Read the type tag of a Heap Object at given memory location.
@@ -155,7 +155,7 @@ unwind_one_v8_frame(PerCPURecord *record, V8ProcInfo *vi, u64 isolate_group, boo
   //
   // Before V8 5.8.261 the frame marker was a SMI. Now it has the tag, but it's not shifted fully.
   // The special coding was done to reduce the frame marker push <immed64> to <immed32>.
-  if ((fp_marker & V8_SmiTagMask) == V8_SmiTag) {
+  if (v8_is_smi(fp_marker)) {
     // Shift with the tag length only (shift on normal SMI is different).
     delta_or_marker = fp_marker >> V8_SmiTagShift;
     DEBUG_PRINT("v8:  -> stub frame, tag %ld", delta_or_marker);

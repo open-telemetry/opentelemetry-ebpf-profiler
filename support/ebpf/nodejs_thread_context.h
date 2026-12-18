@@ -12,16 +12,6 @@
 #include "types.h"
 #include "v8_tracer.h"
 
-static EBPF_INLINE bool node_tc_is_smi(u64 word)
-{
-  return (word & V8_SmiTagMask) == V8_SmiTag;
-}
-
-static EBPF_INLINE s64 node_tc_smi(u64 word)
-{
-  return (s64)word >> V8_SmiValueShift;
-}
-
 // node_tc_record walks from the discovery struct ctx to the record the active
 // async context frame holds for the published AsyncLocalStorage.
 // Returns NULL when there is none, counting the failures among them.
@@ -68,15 +58,13 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
     goto read_err;
   }
   // A rehash leaves a pointer to the new table in the element count.
-  if (
-    !node_tc_is_smi(hdr[0]) || !node_tc_is_smi(hdr[1]) || !node_tc_is_smi(hdr[2]) ||
-    !node_tc_is_smi(hdr[3])) {
+  if (!v8_is_smi(hdr[0]) || !v8_is_smi(hdr[1]) || !v8_is_smi(hdr[2]) || !v8_is_smi(hdr[3])) {
     goto invalid;
   }
-  s64 length   = node_tc_smi(hdr[0]);
-  s64 elements = node_tc_smi(hdr[1]);
-  s64 deleted  = node_tc_smi(hdr[2]);
-  s64 buckets  = node_tc_smi(hdr[3]);
+  s64 length   = v8_smi_value(hdr[0]);
+  s64 elements = v8_smi_value(hdr[1]);
+  s64 deleted  = v8_smi_value(hdr[2]);
+  s64 buckets  = v8_smi_value(hdr[3]);
   if (buckets <= 0 || (buckets & (buckets - 1)) != 0 || elements < 0 || deleted < 0) {
     goto invalid;
   }
@@ -104,10 +92,10 @@ static EBPF_INLINE void *node_tc_record(const NodeThreadCtx *ctx)
   bool found = false;
   bool ended = false;
   for (u32 i = 0; i < NODE_TC_MAX_CHAIN; i++) {
-    if (!node_tc_is_smi(link)) {
+    if (!v8_is_smi(link)) {
       goto invalid;
     }
-    s64 entry = node_tc_smi(link);
+    s64 entry = v8_smi_value(link);
     if (entry == NODE_TC_HASH_NOT_FOUND) {
       ended = true;
       break;

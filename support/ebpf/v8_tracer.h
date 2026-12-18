@@ -52,8 +52,20 @@
   #include "bpfdefs.h"
 
 // Check if a V8 tagged value is a heap object pointer.
-static EBPF_INLINE bool v8_is_heap_object(uintptr_t maybe_pointer)
+static inline EBPF_INLINE bool v8_is_heap_object(uintptr_t maybe_pointer)
 {
   return (maybe_pointer & V8_HeapObjectTagMask) == V8_HeapObjectTag;
+}
+
+// Check if a V8 tagged value is a SMI.
+static inline EBPF_INLINE bool v8_is_smi(uintptr_t maybe_smi)
+{
+  return (maybe_smi & V8_SmiTagMask) == V8_SmiTag;
+}
+
+// Return the signed value of a V8 SMI.
+static inline EBPF_INLINE s64 v8_smi_value(uintptr_t smi)
+{
+  return (s64)smi >> V8_SmiValueShift;
 }
 #endif
