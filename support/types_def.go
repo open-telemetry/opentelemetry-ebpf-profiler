@@ -58,8 +58,8 @@ const (
 )
 
 const (
-	DeltaCommandFlag = C.STACK_DELTA_COMMAND_FLAG
-	DeltaGlobalFlag  = C.STACK_DELTA_GLOBAL_FLAG
+	DeltaCommandFlag     = C.STACK_DELTA_COMMAND_FLAG
+	DeltaIndexGlobalFlag = C.STACK_DELTA_INDEX_GLOBAL_FLAG
 )
 
 const (

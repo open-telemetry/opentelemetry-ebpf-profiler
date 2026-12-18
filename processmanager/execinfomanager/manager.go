@@ -440,12 +440,6 @@ func (state *executableInfoManagerState) loadDeltas(
 
 	for blockIndex, block := range intervals.Blocks {
 		err := encoder.ForEachDelta(block, func(delta *sdtypes.MergedDelta) error {
-			unwindInfo, err := state.encodeUnwindInfo(ruleIndex, delta.Info, delta.Rule,
-				delta.IsRule)
-			if err != nil {
-				return err
-			}
-
 			addr := delta.Addr
 			if delta.Info.Flags&support.UnwindFlagCommand != 0 &&
 				delta.Info.Param == support.UnwindCommandSignal {
@@ -456,6 +450,15 @@ func (state *executableInfoManagerState) loadDeltas(
 				// C-libraries will have a 'nop' inserted to make sure
 				// nothing conflicts.
 				addr--
+			}
+			if addr < lastAddr {
+				// Skip before encoding: unwind info array slots are never freed.
+				return nil
+			}
+			unwindInfo, err := state.encodeUnwindInfo(ruleIndex, delta.Info, delta.Rule,
+				delta.IsRule)
+			if err != nil {
+				return err
 			}
 			return addDelta(addr, unwindInfo, delta.EndInfo, delta.Rule.Merge != 0)
 		})
@@ -510,7 +513,7 @@ func (state *executableInfoManagerState) encodeUnwindInfo(
 	if isRule {
 		index, ok := ruleIndex[rule]
 		if !ok {
-			if len(ruleIndex) >= support.DeltaGlobalFlag {
+			if len(ruleIndex) >= support.DeltaIndexGlobalFlag {
 				return 0, fmt.Errorf("too many stack delta rules (%d)", len(ruleIndex))
 			}
 			index = uint16(len(ruleIndex))
@@ -528,7 +531,7 @@ func (state *executableInfoManagerState) encodeUnwindInfo(
 		}
 		state.unwindInfoIndex[info] = index
 	}
-	return index | support.DeltaGlobalFlag, nil
+	return index | support.DeltaIndexGlobalFlag, nil
 }
 
 // unloadDeltas removes information that was previously added by loadDeltas from our BPF maps.

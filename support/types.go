@@ -50,8 +50,8 @@ const (
 )
 
 const (
-	DeltaCommandFlag = 0x8000
-	DeltaGlobalFlag  = 0x4000
+	DeltaCommandFlag     = 0x8000
+	DeltaIndexGlobalFlag = 0x4000
 )
 
 const (

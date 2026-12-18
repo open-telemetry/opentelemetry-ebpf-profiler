@@ -1089,17 +1089,18 @@ _Static_assert(sizeof(StackDeltaPair) == 8, "StackDeltaPair must be 8 bytes");
 
 // unwindInfo flag indicating that the value is UNWIND_COMMAND_* value and not an index.
 #define STACK_DELTA_COMMAND_FLAG 0x8000UL
+
 // unwindInfo flag indicating that the index is to the global unwind info array, and
 // not to the StackDeltaRule entries of the stack delta map.
-#define STACK_DELTA_GLOBAL_FLAG  0x4000UL
+// Valid only when STACK_DELTA_COMMAND_FLAG is not set.
+#define STACK_DELTA_INDEX_GLOBAL_FLAG 0x4000UL
 
 // Commands carrying this bit are implemented by the native unwinder only. The combined
 // interpreter+native programs report such a frame to their caller instead of unwinding it
 // themselves, so that the implementation is not inlined into them. Keeping this a property
 // of the command means a new native-only command cannot forget to opt in.
-// Only meaningful when STACK_DELTA_COMMAND_FLAG is set, so it does not reduce the index
-// space of the unwind info array.
-#define STACK_DELTA_NATIVE_COMMAND_BIT 0x4000UL
+// Valid only when STACK_DELTA_COMMAND_FLAG is set.
+#define STACK_DELTA_COMMAND_NATIVE_FLAG 0x4000UL
 
 // Unsupported or no value for the register
 #define UNWIND_COMMAND_INVALID       0
@@ -1113,10 +1114,10 @@ _Static_assert(sizeof(StackDeltaPair) == 8, "StackDeltaPair must be 8 bytes");
 #define UNWIND_COMMAND_FRAME_POINTER 4
 // Cross the Go runtime.asmcgocall stack-switch boundary (arm64) by reading the
 // goroutine saved context from gobuf
-#define UNWIND_COMMAND_GO_ASMCGOCALL (STACK_DELTA_NATIVE_COMMAND_BIT | 5)
+#define UNWIND_COMMAND_GO_ASMCGOCALL (STACK_DELTA_COMMAND_NATIVE_FLAG | 5)
 // Unwind past Go runtime.morestack by reading the caller registers it saved
 // into the goroutine's gobuf
-#define UNWIND_COMMAND_GO_MORESTACK  (STACK_DELTA_NATIVE_COMMAND_BIT | 6)
+#define UNWIND_COMMAND_GO_MORESTACK  (STACK_DELTA_COMMAND_NATIVE_FLAG | 6)
 
 // Keep stack deltas in 64kB pages to limit search space and to fit the low address
 // bits into the addrLow field of struct StackDelta.

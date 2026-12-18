@@ -166,8 +166,8 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, UnwindInfo *unwind)
   if (info & STACK_DELTA_COMMAND_FLAG) {
     return ERR_OK;
   }
-  if (info & STACK_DELTA_GLOBAL_FLAG) {
-    u32 globalIdx      = info & ~STACK_DELTA_GLOBAL_FLAG;
+  if (info & STACK_DELTA_INDEX_GLOBAL_FLAG) {
+    u32 globalIdx      = info & ~STACK_DELTA_INDEX_GLOBAL_FLAG;
     UnwindInfo *global = bpf_map_lookup_elem(&unwind_info_array, &globalIdx);
     if (!global) {
       goto err_bad_index;
@@ -246,7 +246,7 @@ unwind_calc_register_with_deref(UnwindState *state, u8 baseReg, s32 param, bool 
 // thread spawn function, signal handlers, ...).
 //
 // delegate_command selects the flavor: NULL unwinds every command, non-NULL reports
-// STACK_DELTA_NATIVE_COMMAND_BIT commands through the flag instead, leaving state and
+// STACK_DELTA_COMMAND_NATIVE_FLAG commands through the flag instead, leaving state and
 // trace untouched so the caller can hand the frame to the fully capable flavor.
 #if defined(__x86_64__)
 static EBPF_INLINE ErrorCode
@@ -268,7 +268,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
 
   if (unwindInfo & STACK_DELTA_COMMAND_FLAG) {
     u32 command = unwindInfo & ~STACK_DELTA_COMMAND_FLAG;
-    if (command & STACK_DELTA_NATIVE_COMMAND_BIT) {
+    if (command & STACK_DELTA_COMMAND_NATIVE_FLAG) {
       // Implemented by the native unwinder only. Callers that cannot afford the
       // implementation inlined into them report the frame instead, which also keeps
       // the bodies below out of their program.
@@ -384,7 +384,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
 
   if (unwindInfo & STACK_DELTA_COMMAND_FLAG) {
     u32 command = unwindInfo & ~STACK_DELTA_COMMAND_FLAG;
-    if (command & STACK_DELTA_NATIVE_COMMAND_BIT) {
+    if (command & STACK_DELTA_COMMAND_NATIVE_FLAG) {
       // Implemented by the native unwinder only. Callers that cannot afford the
       // implementation inlined into them report the frame instead, which also keeps
       // the bodies below out of their program.
