@@ -300,6 +300,28 @@ func TestExtractTLSSlot(t *testing.T) {
 			expectedError: "could not follow the result of the TLS call",
 		},
 		{
+			name: "x86_64 __tls_get_addr result read GS-relative",
+			code: []byte{
+				0x48, 0x8d, 0x3d, 0xf9, 0x2f, 0x00, 0x00, // lea rdi, [rip+0x2ff9]
+				0xe8, 0x00, 0x00, 0x00, 0x00, // call __tls_get_addr@plt
+				0x65, 0x48, 0x8b, 0x00, // mov rax, gs:[rax]
+				0xc3, // ret
+			},
+			baseAddr:      0x1000,
+			expectedError: "unexpected access to TLS call result",
+		},
+		{
+			name: "x86_64 __tls_get_addr result truncated to 32 bits",
+			code: []byte{
+				0x48, 0x8d, 0x3d, 0xf9, 0x2f, 0x00, 0x00, // lea rdi, [rip+0x2ff9]
+				0xe8, 0x00, 0x00, 0x00, 0x00, // call __tls_get_addr@plt
+				0x67, 0x48, 0x8b, 0x00, // mov rax, [eax]
+				0xc3, // ret
+			},
+			baseAddr:      0x1000,
+			expectedError: "unexpected access to TLS call result",
+		},
+		{
 			// A descriptor returns a TP-relative offset, which must be read
 			// FS-relative.
 			name: "x86_64 TLS descriptor result read without FS",
