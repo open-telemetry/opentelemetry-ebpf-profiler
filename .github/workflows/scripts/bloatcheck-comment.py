@@ -24,15 +24,21 @@ API_BASE = "https://api.github.com"
 REQUIRED_ENV = ("GITHUB_TOKEN", "REPO", "BASE_COMMIT", "HEAD_SHA",
                 "HEAD_REPO", "HEAD_BRANCH", "RUN_URL")
 
+# Only comments posted with the workflow token are updated.
+COMMENT_AUTHOR = "github-actions[bot]"
+
 # The report artifact is controlled by the pull request: accept only the
-# markdown table grammar bloat-o-meter emits, or the no-differences line.
-# Legit table cells are symbol names and numbers, which cannot contain
-# markdown or mention syntax; reject anything that could. The length is
-# capped at GitHub's comment limit.
+# exact markdown table grammar bloat-o-meter emits, or the no-differences
+# line. The length is capped below GitHub's comment limit, leaving room for
+# the text added around the report.
 NO_DIFF_REPORT = "No eBPF size differences."
-REPORT_ROW_RE = re.compile(r"\|([^|]*\|)+")
-REPORT_MARKDOWN_RE = re.compile(r"[@`<>\[\]()!\\]")
-MAX_REPORT_LEN = 65536
+_NAME = r"(?:static\.)?[A-Za-z_]\w*"
+_CELL0 = (r"(?:program/function|\*\*Total insns\*\*|\.rodata bytes|\*\*File bytes\*\*|"
+          + _NAME + ")")
+_CELLN = r"(?:[a-z0-9]+|[+-]?\d+|-)"
+REPORT_ROW_RE = re.compile(
+    r"\| " + _CELL0 + r" (?:\| " + _CELLN + r" )+\||\|---(?:\|---:)+\|", re.ASCII)
+MAX_REPORT_LEN = 60000
 
 
 def api_request(method, path, token, payload=None):
@@ -60,7 +66,8 @@ def find_comment_id(repo, pr_number, token):
         if not comments:
             return None
         for comment in comments:
-            if comment.get("body", "").startswith(MARKER):
+            if (comment.get("user", {}).get("login") == COMMENT_AUTHOR
+                    and comment.get("body", "").startswith(MARKER)):
                 return comment["id"]
         page += 1
 
@@ -116,7 +123,7 @@ def main():
     if not report:
         print(f"Empty bloatcheck report in {report_path}, skipping the bloatcheck comment.")
         return 0
-    if len(report) > MAX_REPORT_LEN or REPORT_MARKDOWN_RE.search(report) or (
+    if len(report) > MAX_REPORT_LEN or (
             report != NO_DIFF_REPORT
             and not all(REPORT_ROW_RE.fullmatch(line) for line in report.split("\n"))):
         print(f"Bloatcheck report in {report_path} failed validation; doing nothing.",
@@ -140,10 +147,6 @@ def main():
                         {"body": body})
             print(f"Updated the bloatcheck report comment on pull request #{pr_number}.")
     except urllib.error.HTTPError as e:
-        if e.code == 403:
-            print("Insufficient permissions to post the bloatcheck comment (HTTP 403). "
-                  "This is expected for pull requests from forks.")
-            return 0
         print(f"Failed to post the bloatcheck comment: HTTP {e.code} {e.reason}: "
               f"{e.read().decode(errors='replace')}", file=sys.stderr)
         return 1

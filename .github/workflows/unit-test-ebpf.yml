@@ -20,8 +20,6 @@ jobs:
     defaults:
       run:
         shell: bash --login {0}
-    permissions:
-      contents: read
     env:
       # Written by bloat-o-meter; posted on the PR by bloatcheck-comment.
       BLOATCHECK_REPORT: ${{ github.workspace }}/bloatcheck.md
