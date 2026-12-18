@@ -275,12 +275,21 @@ func (d *hotspotInstance) getStubName(ripOrBci uint32, addr libpf.Address) libpf
 }
 
 // getMethod reads and returns the interesting data from "class Method" at given address
-func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMethod, error) {
+func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32) (*hotspotMethod, error) {
 	if value, ok := d.addrToMethod.Get(addr); ok {
-		return value, nil
+		if addrCheck == 0 || value.constMethodCheck == addrCheck {
+			return value, nil
+		}
 	}
 	vms := &d.d.Get().vmStructs
-	constMethodAddr := d.rm.Ptr(addr + libpf.Address(vms.Method.ConstMethod))
+	constMethodAddr, err := d.rm.ReadPtr(addr + libpf.Address(vms.Method.ConstMethod))
+	if err != nil {
+		return nil, fmt.Errorf("invalid Method ptr: %w", err)
+	}
+	constMethodCheck := uint32(constMethodAddr >> 3)
+	if addrCheck != 0 && constMethodCheck != addrCheck {
+		return nil, errors.New("interpreted method evicted since eBPF snapshot")
+	}
 	constMethod := make([]byte, vms.ConstMethod.Sizeof)
 	if err := d.rm.Read(constMethodAddr, constMethod); err != nil {
 		return nil, fmt.Errorf("invalid ConstMethod ptr: %v", err)
@@ -343,7 +352,7 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 	// Read the byte code for CodeObjectID
 	bytecodeSize := npsr.Uint16(constMethod, vms.ConstMethod.CodeSize)
 	byteCode := make([]byte, bytecodeSize)
-	err := d.rm.Read(constMethodAddr+libpf.Address(vms.ConstMethod.Sizeof), byteCode)
+	err = d.rm.Read(constMethodAddr+libpf.Address(vms.ConstMethod.Sizeof), byteCode)
 	if err != nil {
 		return nil, fmt.Errorf("invalid ByteCode ptr: %v", err)
 	}
@@ -405,12 +414,13 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 
 	demangledName := demangleJavaMethod(klassName, methodName.String(), signature.String())
 	sym := &hotspotMethod{
-		sourceFileName: sourceFileName,
-		objectID:       objectID,
-		methodName:     libpf.Intern(demangledName),
-		bytecodeSize:   bytecodeSize,
-		lineTable:      lineTable,
-		startLineNo:    uint16(startLine),
+		sourceFileName:   sourceFileName,
+		objectID:         objectID,
+		methodName:       libpf.Intern(demangledName),
+		bytecodeSize:     bytecodeSize,
+		lineTable:        lineTable,
+		startLineNo:      uint16(startLine),
+		constMethodCheck: constMethodCheck,
 	}
 	d.addrToMethod.Add(addr, sym)
 	return sym, nil
