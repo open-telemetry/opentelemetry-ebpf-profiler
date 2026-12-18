@@ -3,10 +3,11 @@
 
 package processmanager // import "go.opentelemetry.io/ebpf-profiler/processmanager"
 
-// This file is the only place that should access pidToProcessInfo.
-// The map is used to synchronize state between eBPF maps and process
-// manager. The access needs to stay here so the interaction between
-// these two components can be audited to be consistent.
+// This file is the only place that should modify pidToProcessInfo and the
+// per-process state. The map is used to synchronize state between eBPF maps
+// and process manager. The modifications need to stay here so the interaction
+// between these two components can be audited to be consistent. Other files
+// only read the attached interpreters with pm.mu held.
 
 // The public functions in this file are restricted to be used from the
 // HA/tracer and tools/coredump modules only.
@@ -629,8 +630,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	if updateProcessMeta {
 		oldProcessContext = processcontext.Info{}
 	}
-	numInterpreters := len(info.attachedInterpreters())
-	collectAnonymousMappings := usesAnonymousMappings(info.attachedInterpreters())
+	interpreters := info.attachedInterpreters()
+	numInterpreters := len(interpreters)
+	collectAnonymousMappings := usesAnonymousMappings(interpreters)
 	previousAnonymousMappingsWanted := collectAnonymousMappings
 	pm.mu.Unlock()
 
@@ -835,7 +837,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		}
 		info.processContext = newProcessContextInfo
 	}
-	interpreters := info.attachedInterpreters()
+	interpreters = info.attachedInterpreters()
 	pm.mu.Unlock()
 
 	// Synchronize all interpreters with updated mappings
