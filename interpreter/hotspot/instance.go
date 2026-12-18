@@ -405,15 +405,64 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 
 	demangledName := demangleJavaMethod(klassName, methodName.String(), signature.String())
 	sym := &hotspotMethod{
-		sourceFileName: sourceFileName,
-		objectID:       objectID,
-		methodName:     libpf.Intern(demangledName),
-		bytecodeSize:   bytecodeSize,
-		lineTable:      lineTable,
-		startLineNo:    uint16(startLine),
+		constMethodAddr: constMethodAddr,
+		sourceFileName:  sourceFileName,
+		objectID:        objectID,
+		methodName:      libpf.Intern(demangledName),
+		bytecodeSize:    bytecodeSize,
+		lineTable:       lineTable,
+		startLineNo:     uint16(startLine),
 	}
 	d.addrToMethod.Add(addr, sym)
 	return sym, nil
+}
+
+func (d *hotspotInstance) readConstMethodAddr(addr libpf.Address) (libpf.Address, error) {
+	offset := uint64(d.d.Get().vmStructs.Method.ConstMethod)
+	if uint64(addr) > ^uint64(0)-offset {
+		return 0, errors.New("hotspot method pointer overflow")
+	}
+	var raw [8]byte
+	n, err := d.rm.ReadAt(raw[:], int64(addr+libpf.Address(offset)))
+	if err != nil {
+		return 0, fmt.Errorf("read interpreted ConstMethod identity: %w", err)
+	}
+	if n != len(raw) {
+		return 0, fmt.Errorf("read interpreted ConstMethod identity: %w", io.ErrUnexpectedEOF)
+	}
+	ptr := libpf.Address(binary.LittleEndian.Uint64(raw[:]))
+	if ptr == 0 || ptr < d.rm.Bias {
+		return 0, errors.New("null or invalid interpreted ConstMethod identity")
+	}
+	return ptr - d.rm.Bias, nil
+}
+
+func (d *hotspotInstance) getInterpretedMethod(addr libpf.Address, addrCheck uint32) (*hotspotMethod, error) {
+	ptr, err := d.readConstMethodAddr(addr)
+	if err != nil {
+		return nil, err
+	}
+	if uint32(uint64(ptr+d.rm.Bias)>>3) != addrCheck {
+		return nil, errors.New("interpreted method changed since eBPF snapshot")
+	}
+	if cached, ok := d.addrToMethod.Get(addr); ok && cached.constMethodAddr != ptr {
+		d.addrToMethod.Remove(addr)
+	}
+	method, err := d.getMethod(addr, 0)
+	if err != nil {
+		return nil, err
+	}
+	// Recheck the live pointer after metadata lookup to reject ConstMethod
+	// replacement that raced with uncached or cached getMethod resolution.
+	current, err := d.readConstMethodAddr(addr)
+	if err != nil || current != ptr || method.constMethodAddr != ptr {
+		d.addrToMethod.Remove(addr)
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("interpreted ConstMethod changed during symbolization")
+	}
+	return method, nil
 }
 
 // getJITInfo reads and returns the interesting data from "class nmethod" at given address
@@ -954,7 +1003,7 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 			FunctionName: stubName,
 		})
 	case support.FrameHotspotInterpreter:
-		method, err1 := d.getMethod(ptr, ptrCheck)
+		method, err1 := d.getInterpretedMethod(ptr, ptrCheck)
 		if err1 != nil {
 			return err1
 		}

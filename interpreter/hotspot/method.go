@@ -24,12 +24,13 @@ const maxInlinedScopes = 64
 // information from Hotspot class Method, the connected class ConstMethod, and
 // chasing the pointers in the ConstantPool and other dynamic parts.
 type hotspotMethod struct {
-	sourceFileName libpf.String
-	objectID       libpf.FileID
-	methodName     libpf.String
-	bytecodeSize   uint16
-	startLineNo    uint16
-	lineTable      []byte
+	constMethodAddr libpf.Address
+	sourceFileName  libpf.String
+	objectID        libpf.FileID
+	methodName      libpf.String
+	bytecodeSize    uint16
+	startLineNo     uint16
+	lineTable       []byte
 }
 
 // Symbolize generates symbolization information for given hotspot method and
