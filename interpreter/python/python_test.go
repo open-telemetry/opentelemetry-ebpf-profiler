@@ -11,6 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestWalkLineTable(t *testing.T) {
+	// Python 3.10 stores byte lengths and signed line deltas.
+	m := &pythonCodeObject{lineTable: []byte{4, 1, 2, 0, 2, 0x80, 4, 2, 2, 0xff}}
+	for index, want := range []uint32{1, 1, 1, 0, 3, 3, 2, 0} {
+		assert.Equal(t, want, walkLineTable(m, uint32(index)), "code unit %d", index)
+	}
+}
+
 func TestValidateMaxValue(t *testing.T) {
 	type testStruct struct {
 		Sizeof uint `maxValue:"4096"`
