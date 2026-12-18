@@ -9,6 +9,11 @@ on:
 
 permissions: {}
 
+# Serialize runs per pull request head so concurrent runs cannot both post.
+concurrency:
+  group: bloatcheck-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
 jobs:
   comment:
     if: >-

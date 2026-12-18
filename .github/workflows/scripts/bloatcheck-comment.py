@@ -108,7 +108,12 @@ def main():
     # it: post only on the open pull request for the run's head repository
     # and branch, with its head commit matching the run. A mismatch is the
     # normal outcome for a superseded run.
-    pull = find_pull(repo, head_repo, head_branch, head_sha, token)
+    try:
+        pull = find_pull(repo, head_repo, head_branch, head_sha, token)
+    except urllib.error.HTTPError as e:
+        print(f"Failed to look up the pull request: HTTP {e.code} {e.reason}: "
+              f"{e.read().decode(errors='replace')}", file=sys.stderr)
+        return 1
     if pull is None:
         print("No open pull request with this head commit; doing nothing.")
         return 0
@@ -132,7 +137,8 @@ def main():
 
     intro = (f"Rebuilt `support/ebpf/tracer.ebpf.*` blob sizes compared against "
              f"base commit `{base_commit}`.")
-    footer = f"Updated automatically by the [CI-EBPF workflow]({run_url})."
+    footer = (f"Report for `{head_sha[:12]}`; updated automatically by the "
+              f"[CI-EBPF workflow]({run_url}).")
     body = "\n".join([MARKER, "## eBPF tracer blob size report", "", intro, "", report, "",
                       f"<sub>{footer}</sub>", ""])
 
