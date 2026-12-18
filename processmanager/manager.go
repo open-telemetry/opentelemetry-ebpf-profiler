@@ -448,6 +448,8 @@ func (pm *ProcessManager) processTrace(e *traceEvent) {
 		TID:           e.TID,
 		KTime:         times.KTime(e.KTime),
 		Comm:          e.Comm,
+		TraceID:       e.TraceID,
+		SpanID:        e.SpanID,
 		ContextValues: e.ContextValues,
 	}
 	if !entry.Hooks.PreHandleTrace(ctx) {
@@ -542,14 +544,6 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
 	if cacheHit != 0 {
 		pm.frameCacheHit.Add(cacheHit)
 	}
-	pm.mu.RLock()
-	// Release resources that were used to symbolize this stack.
-	for _, ai := range pm.pidToProcessInfo[pid].attachedInterpreters() {
-		if err := ai.instance.ReleaseResources(); err != nil {
-			log.Warnf("Failed to release resources for %d: %v", pid, err)
-		}
-	}
-	pm.mu.RUnlock()
 
 	if err := pm.traceReporter.ReportTraceEvent(trace, meta); err != nil {
 		log.Errorf("Failed to report trace event: %v", err)

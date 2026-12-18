@@ -27,6 +27,10 @@ type TraceContext struct {
 	KTime times.KTime
 	// Comm is the command name of the captured thread.
 	Comm libpf.Comm
+	// TraceID and SpanID identify the active span of the thread. Both are zero
+	// if the thread has no span.
+	TraceID libpf.TraceID
+	SpanID  libpf.SpanID
 	// ContextValues are the origin-specific values; the first, if any, is the
 	// primary profile value.
 	ContextValues []uint64

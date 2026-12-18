@@ -66,8 +66,7 @@ type ExecutableInfo struct {
 //
 // The manager is responsible for managing entries in the following BPF maps:
 //
-// - exe_id_to_stackdelta_meta
-// - exe_id_to_%d_stack_deltas
+// - exe_id_to_stack_deltas
 // - unwind_info_array
 // - interpreter_offsets
 //
@@ -176,7 +175,7 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 	}
 
 	// Load the data into BPF maps.
-	mapID, err := state.loadDeltas(fileID, intervalData)
+	numEntries, err := state.loadDeltas(fileID, intervalData)
 	if err != nil {
 		mgr.deferredFileIDs.Add(fileID, libpf.Void{})
 		return ExecutableInfo{}, fmt.Errorf("failed to load deltas: %w", err)
@@ -194,8 +193,8 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 			Data:     interpData,
 			LibcInfo: libcInfo,
 		},
-		mapID: mapID,
-		rc:    1,
+		numEntries: numEntries,
+		rc:         1,
 	}
 	state.executables[fileID] = info
 
@@ -249,7 +248,7 @@ func (mgr *ExecutableInfoManager) CleanupUnused(age time.Duration) error {
 			return fmt.Errorf("FileID %v has rc=%d when zero is expected", fileID, info.rc)
 		}
 
-		if err := state.unloadDeltas(fileID, info.mapID); err != nil {
+		if err := state.unloadDeltas(fileID, info.numEntries); err != nil {
 			return fmt.Errorf("failed remove fileID 0x%x from BPF maps: %w", fileID, err)
 		}
 
@@ -276,14 +275,9 @@ func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 	state := mgr.state.RLock()
 	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
 	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
-	// Each per-executable stack delta inner map is an array of 2^mapID StackDeltaPair
-	// elements. Array maps are fully allocated on creation, so this is the payload size.
 	var innerBytes uint64
 	for _, info := range state.executables {
-		if info.mapID == 0 {
-			continue // no stack delta data was inserted for this executable
-		}
-		innerBytes += uint64(stackDeltaPairSize) << info.mapID
+		innerBytes += uint64(stackDeltaPairSize) * uint64(info.numEntries)
 	}
 	summary[metrics.IDStackDeltaInnerBytes] = metrics.MetricValue(innerBytes)
 	mgr.state.RUnlock(&state)
@@ -304,8 +298,7 @@ type executableInfoManagerState struct {
 	// executables is the primary mapping from file ID to executable information. Entries are
 	// managed with reference counting and are synchronized with various eBPF maps:
 	//
-	// - exe_id_to_stackdelta_meta
-	// - exe_id_to_%d_stack_deltas
+	// - exe_id_to_stack_deltas
 	executables map[host.FileID]*entry
 
 	// unusedExecutables is an additional mapping from file ID to the time when their reference
@@ -369,7 +362,7 @@ func (state *executableInfoManagerState) detectAndLoadInterpData(
 func (state *executableInfoManagerState) loadDeltas(
 	fileID host.FileID,
 	intervals *sdtypes.IntervalData,
-) (uint16, error) {
+) (uint32, error) {
 	numDeltas := intervals.NumDeltas
 	if numDeltas == 0 {
 		// If no deltas are extracted, cache the result but don't reserve memory in BPF maps.
@@ -503,20 +496,20 @@ func (state *executableInfoManagerState) loadDeltas(
 	// the pair region, which the inner map holds after the page descriptors.
 	closePage()
 
-	// The page descriptors precede the pair region in the inner map: offset
-	// the FirstPair values by the descriptor count to index the pairs.
+	// The meta entry and the page descriptors precede the pair region in the
+	// inner map: offset the FirstPair values by their count to index the pairs.
 	for index := range pageDescs {
-		pageDescs[index].FirstPair += uint32(len(pageDescs))
+		pageDescs[index].FirstPair += uint32(1 + len(pageDescs))
 	}
 
 	// Update data to eBPF
-	mapID, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, ebpfDeltas, pageDescs, firstPage)
+	numEntries, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, ebpfDeltas, pageDescs, firstPage)
 	if err != nil {
 		return 0,
 			fmt.Errorf("failed UpdateExeIDToStackDeltas for FileID %x: %v", fileID, err)
 	}
 
-	return mapID, nil
+	return numEntries, nil
 }
 
 // calculateMergeOpcode calculates the merge opcode byte given two consecutive StackDeltas.
@@ -567,23 +560,21 @@ func (state *executableInfoManagerState) getUnwindInfoIndex(
 }
 
 // unloadDeltas removes information that was previously added by loadDeltas from our BPF maps.
-func (state *executableInfoManagerState) unloadDeltas(fileID host.FileID, mapID uint16) error {
-	if mapID == 0 {
+func (state *executableInfoManagerState) unloadDeltas(fileID host.FileID, numEntries uint32) error {
+	if numEntries == 0 {
 		// Nothing to do: no data was inserted in the first place.
 		return nil
 	}
 
-	// DeleteExeIDToStackDeltas removes first the stack delta meta entry that
-	// references the stack delta data, and then the stack delta data itself.
-	return state.ebpf.DeleteExeIDToStackDeltas(fileID, mapID)
+	return state.ebpf.DeleteExeIDToStackDeltas(fileID)
 }
 
 // entry is the type used in the EIM executable map.
 type entry struct {
 	// ExecutableInfo is the public portion of the EIM entry.
 	ExecutableInfo
-	// mapID identifies the associated data of the executable in the BPF maps.
-	mapID uint16
+	// numEntries is the size of the stack delta map, or zero if there is none.
+	numEntries uint32
 	// rc determines in how many processes this executable is currently loaded.
 	rc uint64
 }

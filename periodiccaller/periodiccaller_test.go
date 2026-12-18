@@ -130,11 +130,9 @@ func TestPeriodicCaller(t *testing.T) {
 		"Start": func(ctx context.Context, cb func()) {
 			Start(ctx, interval, cb)
 		},
-		"StartWithManualTrigger": func(ctx context.Context, cb func()) {
-			StartWithManualTrigger(ctx, interval, trigger, func(bool) bool {
-				cb()
-				return true
-			})
+		"StartWithManualTriggerTracked": func(ctx context.Context, cb func()) {
+			StartWithManualTriggerTracked(ctx, new(sync.WaitGroup), interval, trigger,
+				alwaysContinue(cb))
 		},
 	}
 
@@ -217,11 +215,9 @@ func TestPeriodicCallerCancellation(t *testing.T) {
 		"Start": func(ctx context.Context, cb func()) {
 			Start(ctx, interval, cb)
 		},
-		"StartWithManualTrigger": func(ctx context.Context, cb func()) {
-			StartWithManualTrigger(ctx, interval, trigger, func(bool) bool {
-				cb()
-				return true
-			})
+		"StartWithManualTriggerTracked": func(ctx context.Context, cb func()) {
+			StartWithManualTriggerTracked(ctx, new(sync.WaitGroup), interval, trigger,
+				alwaysContinue(cb))
 		},
 	}
 
@@ -262,14 +258,15 @@ func TestPeriodicCallerManualTrigger(t *testing.T) {
 	trigger := make(chan bool)
 	done := make(chan bool)
 
-	StartWithManualTrigger(ctx, interval, trigger, func(manualTrigger bool) bool {
-		require.True(t, manualTrigger)
-		n := counter.Add(1)
-		if n == int32(numTrigger) {
-			done <- true
-		}
-		return true
-	})
+	StartWithManualTriggerTracked(ctx, new(sync.WaitGroup), interval, trigger,
+		func(manualTrigger bool) bool {
+			require.True(t, manualTrigger)
+			n := counter.Add(1)
+			if n == int32(numTrigger) {
+				done <- true
+			}
+			return true
+		})
 
 	for range numTrigger {
 		trigger <- true
@@ -291,7 +288,7 @@ func TestPeriodicCallerSelfStop(t *testing.T) {
 	trigger := make(chan bool)
 	done := make(chan bool, 1)
 
-	StartWithManualTrigger(t.Context(), 1*time.Millisecond, trigger,
+	StartWithManualTriggerTracked(t.Context(), new(sync.WaitGroup), 1*time.Millisecond, trigger,
 		func(manualTrigger bool) bool {
 			n := counter.Add(1)
 			if n == int32(numIters) {

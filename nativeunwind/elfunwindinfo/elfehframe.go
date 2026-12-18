@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -38,9 +39,9 @@ var errEmptyEntry = errors.New("FDE/CIE empty")
 // ehframeHooks interface provides hooks for filtering and debugging eh_frame parsing
 type ehframeHooks interface {
 	// fdeHook is called for each FDE. Returns false if the FDE should be filtered out.
-	fdeHook(cie *cieInfo, fde *fdeInfo) bool
+	fdeHook(cie *cieInfo, fde fdeInfo) bool
 	// deltaHook is called for each stack delta found
-	deltaHook(ip uintptr, regs *vmRegs, info sdtypes.UnwindInfo)
+	deltaHook(ip uintptr, regs vmRegs, info sdtypes.UnwindInfo)
 	// golangHook is called if .gopclntab is found to report its coverage
 	golangHook(start, end uintptr)
 }
@@ -830,8 +831,8 @@ func isSignalTrampoline(efCode *pfelf.File, fde *fdeInfo) bool {
 	if fde.ipLen != uintptr(len(sigretCode)) {
 		return false
 	}
-	fdeCode, err := efCode.VirtualMemory(int64(fde.ipStart), len(sigretCode), 64)
-	if err != nil {
+	fdeCode := make([]byte, len(sigretCode))
+	if _, err := efCode.ReadAt(fdeCode, int64(fde.ipStart)); err != nil {
 		return false
 	}
 	return bytes.Equal(fdeCode, sigretCode)
@@ -914,31 +915,38 @@ func (r *reader) parseFDE(id, n int64, ipStart uintptr, cie *cieInfo, ee *elfExt
 	st := state{cie: cie, cur: cie.initialState}
 
 	// Process the FDE opcodes
-	if !ee.hooks.fdeHook(st.cie, &fde) {
+	if !ee.hooks.fdeHook(st.cie, fde) {
 		return fde, nil
 	}
 
-	bb := sdtypes.BasicBlock{
-		Start: uint64(fde.ipStart),
-		End:   uint64(fde.ipStart + fde.ipLen),
-	}
-
+	// Collect the deltas in a buffer reused across FDEs, and store an exact-size
+	// copy in the block.
+	deltas := ee.deltas[:0]
 	if st.cie.isSignalHandler || isSignalTrampoline(ee.file, &fde) {
 		info := sdtypes.UnwindInfoSignal
-		ee.hooks.deltaHook(st.loc, &st.cur, info)
-		bb.Deltas.Add(0, info)
+		ee.hooks.deltaHook(st.loc, st.cur, info)
+		deltas.Add(0, info)
 	} else {
-		for r.Remaining() > 0 {
+		// Run at least once: an FDE without instructions has the CIE's initial state
+		for {
 			loc := st.loc
 			if err := st.step(r); err != nil {
 				return fde, err
 			}
 			info := st.cur.getUnwindInfo(ee.allowGenericRegs)
-			ee.hooks.deltaHook(fde.ipStart+loc, &st.cur, info)
-			bb.Deltas.Add(uint32(loc), info)
+			ee.hooks.deltaHook(fde.ipStart+loc, st.cur, info)
+			deltas.Add(uint32(loc), info)
+			if r.Remaining() <= 0 {
+				break
+			}
 		}
 	}
-	ee.intervals.Add(bb)
+	ee.deltas = deltas
+	ee.intervals.Add(sdtypes.BasicBlock{
+		Start:  uint64(fde.ipStart),
+		End:    uint64(fde.ipStart + fde.ipLen),
+		Deltas: slices.Clone(deltas),
+	})
 
 	return fde, nil
 }
@@ -1012,15 +1020,13 @@ func readEhframe(ef *pfelf.File) (elfRegion, error) {
 		return elfRegion{}, fmt.Errorf("eh_frame_hdr frame pointer: %v", err)
 	}
 
-	p := ef.ProgByVirtualAddress(uint64(framePtr))
-	if p == nil {
+	fileoffset, length, ok := ef.FileOffsetByVirtualAddress(uint64(framePtr))
+	if !ok {
 		return elfRegion{}, fmt.Errorf("eh_frame_hdr: unmappable frame pointer %x", framePtr)
 	}
-
-	fileoffset := p.Off + uint64(framePtr) - p.Vaddr
 	return elfRegion{
-		offset: int64(fileoffset),
-		length: int64(p.Filesz + p.Off - fileoffset),
+		offset: fileoffset,
+		length: length,
 		vaddr:  uint64(framePtr),
 	}, nil
 }
@@ -1091,5 +1097,6 @@ func (ee *elfExtractor) parseDebugFrame(ef *pfelf.File) error {
 	if !debugFrames.Valid() {
 		return nil
 	}
+	ee.hasDebugFrame = true
 	return ee.walkFDEs(ef, debugFrames, true)
 }
