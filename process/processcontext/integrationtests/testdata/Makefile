@@ -24,7 +24,7 @@ BINARIES := \
 	processctx_exe_glibc_prctl_rejected \
 	libprocessctx_glibc.so libprocessctx_musl.so \
 	processctx_dlopen_glibc processctx_dlopen_musl \
-	nodectx_exe_glibc libnodectx_glibc.so libnodectx_musl.so
+	nodectx_exe_glibc libnodectx_glibc.so
 
 all: $(BINARIES)
 
@@ -61,6 +61,3 @@ nodectx_exe_glibc: processctx.c $(NODECTX_SRC) processctx_lib.h otel_process_ctx
 
 libnodectx_glibc.so: $(NODECTX_SRC) processctx_lib.h otel_process_ctx.h nodectx.h
 	$(GCC) -DNODEJS_CTX -shared -fPIC -mtls-dialect=$(TLS_DIALECT) -o $@ $(NODECTX_SRC)
-
-libnodectx_musl.so: $(NODECTX_SRC) processctx_lib.h otel_process_ctx.h nodectx.h
-	$(MUSL_GCC) -DNODEJS_CTX -shared -fPIC -mtls-dialect=$(TLS_DIALECT) -o $@ $(NODECTX_SRC)
