@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"math"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -275,7 +276,7 @@ func (d *hotspotInstance) getStubName(ripOrBci uint32, addr libpf.Address) libpf
 }
 
 // getMethod reads and returns the interesting data from "class Method" at given address
-func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMethod, error) {
+func (d *hotspotInstance) getMethod(addr libpf.Address) (*hotspotMethod, error) {
 	if value, ok := d.addrToMethod.Get(addr); ok {
 		return value, nil
 	}
@@ -419,12 +420,12 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 
 func (d *hotspotInstance) readConstMethodAddr(addr libpf.Address) (libpf.Address, error) {
 	offset := uint64(d.d.Get().vmStructs.Method.ConstMethod)
-	if uint64(addr) > ^uint64(0)-offset {
+	if offset > math.MaxInt64 || uint64(addr) > math.MaxInt64-offset {
 		return 0, errors.New("hotspot method pointer overflow")
 	}
 	var raw [8]byte
 	n, err := d.rm.ReadAt(raw[:], int64(addr+libpf.Address(offset)))
-	if err != nil {
+	if err != nil && (n != len(raw) || !errors.Is(err, io.EOF)) {
 		return 0, fmt.Errorf("read interpreted ConstMethod identity: %w", err)
 	}
 	if n != len(raw) {
@@ -437,23 +438,29 @@ func (d *hotspotInstance) readConstMethodAddr(addr libpf.Address) (libpf.Address
 	return ptr - d.rm.Bias, nil
 }
 
-func (d *hotspotInstance) getInterpretedMethod(addr libpf.Address, addrCheck uint32) (*hotspotMethod, error) {
+func (d *hotspotInstance) getInterpretedMethod(
+	addr libpf.Address,
+	addrCheck uint32,
+) (*hotspotMethod, error) {
+	if cached, ok := d.addrToMethod.Get(addr); ok {
+		if uint32(uint64(cached.constMethodAddr+d.rm.Bias)>>3) == addrCheck {
+			return cached, nil
+		}
+		d.addrToMethod.Remove(addr)
+	}
 	ptr, err := d.readConstMethodAddr(addr)
 	if err != nil {
 		return nil, err
 	}
 	if uint32(uint64(ptr+d.rm.Bias)>>3) != addrCheck {
-		return nil, errors.New("interpreted method changed since eBPF snapshot")
+		return nil, errors.New("interpreted method evicted since eBPF snapshot")
 	}
-	if cached, ok := d.addrToMethod.Get(addr); ok && cached.constMethodAddr != ptr {
-		d.addrToMethod.Remove(addr)
-	}
-	method, err := d.getMethod(addr, 0)
+	method, err := d.getMethod(addr)
 	if err != nil {
 		return nil, err
 	}
 	// Recheck the live pointer after metadata lookup to reject ConstMethod
-	// replacement that raced with uncached or cached getMethod resolution.
+	// replacement that raced with uncached getMethod resolution.
 	current, err := d.readConstMethodAddr(addr)
 	if err != nil || current != ptr || method.constMethodAddr != ptr {
 		d.addrToMethod.Remove(addr)
@@ -503,7 +510,7 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 		return nil, errors.New("JIT info evicted since eBPF snapshot")
 	}
 
-	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method), 0)
+	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT Method: %v", err)
 	}

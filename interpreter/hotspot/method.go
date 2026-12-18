@@ -151,7 +151,7 @@ func (ji *hotspotJITInfo) symbolize(ripDelta int32, ii *hotspotInstance,
 
 		if methodIdx != 0 {
 			methodPtr := npsr.Ptr(ji.metadata, 8*uint(methodIdx-1))
-			method, err := ii.getMethod(methodPtr, 0)
+			method, err := ii.getMethod(methodPtr)
 			if err != nil {
 				return err
 			}
