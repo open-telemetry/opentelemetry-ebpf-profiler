@@ -27,11 +27,11 @@ var (
 // stats is the summary of how the unwind infos get encoded for eBPF.
 type stats struct {
 	// the unique unwind infos per encoding
-	seenRules  libpf.Set[sdtypes.StackDeltaRule]
-	seenGlobal libpf.Set[sdtypes.UnwindInfo]
+	seenRules    libpf.Set[sdtypes.StackDeltaRule]
+	seenExtended libpf.Set[sdtypes.UnwindInfo]
 
 	// number of stack deltas before merging, and after merging per encoding
-	numDeltas, numMerged, numCommand, numRule, numGlobal uint
+	numDeltas, numMerged, numCommand, numRule, numExtended uint
 }
 
 func getCommand(param int32) string {
@@ -133,8 +133,8 @@ func analyzeFile(filename string, s *stats, dump bool) error {
 	}
 
 	file := stats{
-		seenRules:  make(libpf.Set[sdtypes.StackDeltaRule]),
-		seenGlobal: make(libpf.Set[sdtypes.UnwindInfo]),
+		seenRules:    make(libpf.Set[sdtypes.StackDeltaRule]),
+		seenExtended: make(libpf.Set[sdtypes.UnwindInfo]),
 	}
 	for _, bb := range intervals.Blocks {
 		first := true
@@ -156,8 +156,8 @@ func analyzeFile(filename string, s *stats, dump bool) error {
 			case delta.Info.Flags&support.UnwindFlagCommand != 0:
 				file.numCommand++
 			default:
-				file.seenGlobal[delta.Info] = libpf.Void{}
-				file.numGlobal++
+				file.seenExtended[delta.Info] = libpf.Void{}
+				file.numExtended++
 			}
 			return nil
 		})
@@ -169,13 +169,13 @@ func analyzeFile(filename string, s *stats, dump bool) error {
 	s.numMerged += file.numMerged
 	s.numCommand += file.numCommand
 	s.numRule += file.numRule
-	s.numGlobal += file.numGlobal
+	s.numExtended += file.numExtended
 	// The rules are stored per executable.
 	for info := range file.seenRules {
 		s.seenRules[info] = libpf.Void{}
 	}
-	for info := range file.seenGlobal {
-		s.seenGlobal[info] = libpf.Void{}
+	for info := range file.seenExtended {
+		s.seenExtended[info] = libpf.Void{}
 	}
 	return nil
 }
@@ -190,17 +190,17 @@ func (s *stats) print(name string) {
 	}
 	fmt.Printf("# %v: %v deltas, %v after merging: "+
 		"%v (%.1f%%) rule using %v entries, "+
-		"%v (%.1f%%) global using %v entries, %v commands\n",
+		"%v (%.1f%%) extended using %v entries, %v commands\n",
 		name, s.numDeltas, numLeft,
 		s.numRule, percent(s.numRule), len(s.seenRules),
-		s.numGlobal, percent(s.numGlobal), len(s.seenGlobal),
+		s.numExtended, percent(s.numExtended), len(s.seenExtended),
 		s.numCommand)
 }
 
 func main() {
 	s := stats{
-		seenRules:  make(libpf.Set[sdtypes.StackDeltaRule]),
-		seenGlobal: make(libpf.Set[sdtypes.UnwindInfo]),
+		seenRules:    make(libpf.Set[sdtypes.StackDeltaRule]),
+		seenExtended: make(libpf.Set[sdtypes.UnwindInfo]),
 	}
 
 	flag.Parse()

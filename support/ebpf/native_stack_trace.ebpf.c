@@ -94,15 +94,6 @@ struct exe_id_to_stack_deltas_t {
     });
 } exe_id_to_stack_deltas SEC(".maps");
 
-// An array of unwind info contains the all the different UnwindInfo instances
-// needed system wide. Individual stack delta entries refer to this array.
-struct unwind_info_array_t {
-  __uint(type, BPF_MAP_TYPE_ARRAY);
-  __type(key, u32);
-  __type(value, UnwindInfo);
-  __uint(max_entries, UNWIND_INFO_MAX_ENTRIES);
-} unwind_info_array SEC(".maps");
-
 // The decision whether to unwind native stacks or interpreter stacks is made by checking if a given
 // PC address falls into the "interpreter loop" of an interpreter. This map helps identify such
 // loops: The keys are those executable section IDs that contain interpreter loops, the values

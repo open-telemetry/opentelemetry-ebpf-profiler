@@ -20,43 +20,43 @@
   #define MACHINE_OPCODE_SZ_LOG2 1
 #endif
 
-// unwind_info_from_rule converts the StackDeltaRule to UnwindInfo, resolving the
-// merged stack delta if any.
+// unwind_extend_rule converts the StackDeltaRule to StackDeltaExtRule, resolving
+// the merged stack delta if any.
 static EBPF_INLINE void
-unwind_info_from_rule(const StackDeltaRule *rule, int addrDiff, UnwindInfo *info)
+unwind_extend_rule(const StackDeltaRule *rule, int addrDiff, StackDeltaExtRule *ext)
 {
-  info->flags      = 0;
-  info->baseReg    = (rule->flags & STACK_DELTA_RULE_BASE_FP) ? UNWIND_REG_FP : UNWIND_REG_SP;
-  info->param      = rule->param;
-  info->auxBaseReg = UNWIND_REG_CFA;
-  info->auxParam   = rule->auxParam;
+  ext->flags      = 0;
+  ext->baseReg    = (rule->flags & STACK_DELTA_RULE_BASE_FP) ? UNWIND_REG_FP : UNWIND_REG_SP;
+  ext->param      = rule->param;
+  ext->auxBaseReg = UNWIND_REG_CFA;
+  ext->auxParam   = rule->auxParam;
 #if defined(__x86_64__)
   if (rule->merge && addrDiff >= (rule->merge & ~STACK_DELTA_MERGE_NEGATIVE)) {
-    info->param += (rule->merge & STACK_DELTA_MERGE_NEGATIVE) ? -8 : 8;
+    ext->param += (rule->merge & STACK_DELTA_MERGE_NEGATIVE) ? -8 : 8;
   }
   if (!rule->auxParam) {
     // FP is unchanged
-    info->auxBaseReg = UNWIND_REG_INVALID;
+    ext->auxBaseReg = UNWIND_REG_INVALID;
   }
 #elif defined(__aarch64__)
   if (addrDiff < 4 * (int)rule->merge) {
     // The PC is at the merged function entry instructions.
-    info->baseReg    = UNWIND_REG_SP;
-    info->param      = 0;
-    info->auxBaseReg = UNWIND_REG_LR;
-    info->auxParam   = 0;
+    ext->baseReg    = UNWIND_REG_SP;
+    ext->param      = 0;
+    ext->auxBaseReg = UNWIND_REG_LR;
+    ext->auxParam   = 0;
   } else if (rule->flags & STACK_DELTA_RULE_RA_LR) {
-    info->auxBaseReg = UNWIND_REG_LR;
+    ext->auxBaseReg = UNWIND_REG_LR;
   } else if (rule->flags & STACK_DELTA_RULE_FRAME) {
-    info->flags = UNWIND_FLAG_FRAME;
+    ext->flags = UNWIND_FLAG_FRAME;
   }
 #endif
 }
 
 // Get the stack delta of the given instruction. Unless it is a command, its
-// unwind info is resolved to 'unwind'.
+// unwind info is resolved to 'ext'.
 static EBPF_INLINE ErrorCode
-get_stack_delta(UnwindState *state, u32 *unwindInfo, UnwindInfo *unwind)
+get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
 {
   u64 exe_id = state->text_section_id;
   u64 offset = state->text_section_offset - (u64)state->return_address;
@@ -166,23 +166,24 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, UnwindInfo *unwind)
   if (info & STACK_DELTA_COMMAND_FLAG) {
     return ERR_OK;
   }
-  if (info & STACK_DELTA_INDEX_GLOBAL_FLAG) {
-    u32 globalIdx      = info & ~STACK_DELTA_INDEX_GLOBAL_FLAG;
-    UnwindInfo *global = bpf_map_lookup_elem(&unwind_info_array, &globalIdx);
-    if (!global) {
-      goto err_bad_index;
-    }
-    *unwind = *global;
-    return ERR_OK;
-  }
-  u32 ruleIdx          = ruleBase + info;
+  u32 ruleIdx          = ruleBase + (info & ~STACK_DELTA_INDEX_EXTENDED_FLAG);
   StackDeltaRule *rule = bpf_map_lookup_elem(inner_map, &ruleIdx);
   if (!rule) {
   err_bad_index:
     increment_metric(metricID_UnwindNativeErrBadUnwindInfoIndex);
     return ERR_NATIVE_BAD_UNWIND_INFO_INDEX;
   }
-  unwind_info_from_rule(rule, deltaOffset, unwind);
+  if (info & STACK_DELTA_INDEX_EXTENDED_FLAG) {
+    ruleIdx++;
+    StackDeltaRule *rule2 = bpf_map_lookup_elem(inner_map, &ruleIdx);
+    if (!rule2) {
+      goto err_bad_index;
+    }
+    __builtin_memcpy(ext, rule, sizeof(*rule));
+    __builtin_memcpy((char *)ext + sizeof(*rule), rule2, sizeof(*rule2));
+    return ERR_OK;
+  }
+  unwind_extend_rule(rule, deltaOffset, ext);
   return ERR_OK;
 }
 
@@ -257,7 +258,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
   UnwindState *state = &record->state;
   u32 unwindInfo     = 0;
   u64 cfa            = 0;
-  UnwindInfo info;
+  StackDeltaExtRule info;
 
   // The relevant executable is compiled with frame pointer omission, so
   // stack deltas need to be retrieved from the relevant map.
@@ -373,7 +374,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
 
   UnwindState *state = &record->state;
   u32 unwindInfo     = 0;
-  UnwindInfo info;
+  StackDeltaExtRule info;
 
   // The relevant executable is compiled with frame pointer omission, so
   // stack deltas need to be retrieved from the relevant map.

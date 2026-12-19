@@ -263,7 +263,7 @@ enum {
   // number of times no entry for a process exists in the V8 process info array
   metricID_UnwindV8ErrNoProcInfo,
 
-  // number of times an unwind_info_array index was invalid
+  // number of times a stack delta rule index was invalid
   metricID_UnwindNativeErrBadUnwindInfoIndex,
 
   // number of attempted Dotnet unwinds
@@ -395,10 +395,6 @@ typedef enum TracePrograms {
   PROG_UNWIND_LUAJIT,
   NUM_TRACER_PROGS,
 } TracePrograms;
-
-// Maximum number of unique global unwind infos needed on a system. The maximum
-// we can use since STACK_DELTA_*_FLAG use the top bits.
-#define UNWIND_INFO_MAX_ENTRIES 16384
 
 // TSDInfo contains data needed to extract Thread Specific Data (TSD) values
 typedef struct TSDInfo {
@@ -966,17 +962,6 @@ typedef struct PerCPURecord {
 // https://github.com/torvalds/linux/blob/e9a6fb0bcdd7609be6969112f3fbfcce3b1d4a7c/include/linux/percpu.h#L24C39-L24C47
 _Static_assert(sizeof(struct PerCPURecord) <= (32 << 10), "Per CPU record too large");
 
-// UnwindInfo contains the unwind information needed to unwind one frame
-// from a specific address.
-typedef struct UnwindInfo {
-  u8 flags;      // flags: UNWIND_FLAG_*
-  u8 baseReg;    // base register to calculate CFA from
-  u8 auxBaseReg; // base register to calculate FP (x86-64) or RA[+FP] (aarch64)
-  u8 reserved;   // unused, must be zero
-  s32 param;     // parameter for the CFA expression
-  s32 auxParam;  // parameter for the FP expression
-} UnwindInfo;
-
 // UNWIND_REF_* values are used for 'baseReg' and auxBaseReg'.
 // This must be in sync with the registers struct in struct UnwindState.
 #define UNWIND_REG_INVALID 0
@@ -1018,7 +1003,7 @@ typedef struct UnwindInfo {
 // is an inner map of exe_id_to_stack_deltas. The layout is as follows:
 //   StackDeltaMeta                 locates the page descriptors
 //   StackDeltaPageDesc[numPages]   one for each 64kB page from firstPage on
-//   StackDeltaRule[]               indexed by the unwindInfo of a StackDelta
+//   StackDelta{Ext}Rule[]          indexed by the unwindInfo of a StackDelta
 //   StackDeltaPair[]               two StackDelta each, sorted by address
 
 // StackDeltaMeta is the first entry of the stack delta map. All values fit
@@ -1041,7 +1026,8 @@ typedef struct StackDeltaPageDesc {
 
 _Static_assert(sizeof(StackDeltaPageDesc) == 8, "StackDeltaPageDesc must be 8 bytes");
 
-// StackDeltaRule is the compact unwind info for the common unwind rules where:
+// StackDeltaRule is the compact form of StackDeltaExtRule for the common unwind
+// rules where:
 //  - CFA is "SP + param" or "FP + param"
 //  - x86-64: FP is unchanged (auxParam is zero), or read from "CFA + auxParam"
 //  - aarch64: RA is in the link register, or read from "CFA + auxParam". The
@@ -1070,6 +1056,21 @@ _Static_assert(sizeof(StackDeltaRule) == 8, "StackDeltaRule must be 8 bytes");
 //    is SP, and RA is in the link register.
 #define STACK_DELTA_MERGE_NEGATIVE 0x80
 
+// StackDeltaExtRule contains the unwind information needed to unwind one frame
+// from a specific address. It is used for the unwind rules that StackDeltaRule
+// can't express, and takes two consecutive entries of the stack delta map.
+typedef struct StackDeltaExtRule {
+  u8 flags;      // flags: UNWIND_FLAG_*
+  u8 baseReg;    // base register to calculate CFA from
+  u8 auxBaseReg; // base register to calculate FP (x86-64) or RA[+FP] (aarch64)
+  u8 reserved;   // unused, must be zero
+  s32 param;     // parameter for the CFA expression
+  s32 auxParam;  // parameter for the FP expression
+  u32 reserved2; // unused, must be zero
+} StackDeltaExtRule;
+
+_Static_assert(sizeof(StackDeltaExtRule) == 16, "StackDeltaExtRule must be 16 bytes");
+
 // StackDelta contains address and its unwind information data.
 typedef struct StackDelta {
   u16 addrLow;    // the low 16-bits of the ELF virtual address to which this stack delta applies
@@ -1090,10 +1091,10 @@ _Static_assert(sizeof(StackDeltaPair) == 8, "StackDeltaPair must be 8 bytes");
 // unwindInfo flag indicating that the value is UNWIND_COMMAND_* value and not an index.
 #define STACK_DELTA_COMMAND_FLAG 0x8000UL
 
-// unwindInfo flag indicating that the index is to the global unwind info array, and
-// not to the StackDeltaRule entries of the stack delta map.
+// unwindInfo flag indicating that the index is to a StackDeltaExtRule, and not
+// to a StackDeltaRule.
 // Valid only when STACK_DELTA_COMMAND_FLAG is not set.
-#define STACK_DELTA_INDEX_GLOBAL_FLAG 0x4000UL
+#define STACK_DELTA_INDEX_EXTENDED_FLAG 0x4000UL
 
 // Commands carrying this bit are implemented by the native unwinder only. The combined
 // interpreter+native programs report such a frame to their caller instead of unwinding it

@@ -17,7 +17,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
-	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/process"
 	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
@@ -105,10 +104,6 @@ func (h *testEbpfHandler) DeletePidInterpreterMapping(libpf.PID, lpm.Prefix) err
 }
 
 func (h *testEbpfHandler) RemoveReportedPID(libpf.PID) {}
-
-func (h *testEbpfHandler) UpdateUnwindInfo(uint16, sdtypes.UnwindInfo) error {
-	return nil
-}
 
 func (h *testEbpfHandler) UpdateExeIDToStackDeltas(
 	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc,

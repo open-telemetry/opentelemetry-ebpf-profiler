@@ -21,8 +21,8 @@ func TestEncodeRule(t *testing.T) {
 		arch elf.Machine
 		info UnwindInfo
 		rule StackDeltaRule
-		// global is true if the unwind info cannot be expressed as StackDeltaRule
-		global bool
+		// extended is true if the unwind info cannot be expressed as StackDeltaRule
+		extended bool
 	}{
 		"x86 sp, fp unchanged": {
 			arch: elf.EM_X86_64,
@@ -62,36 +62,36 @@ func TestEncodeRule(t *testing.T) {
 			rule: StackDeltaRule{Param: -8},
 		},
 		"x86 fp read from cfa+0 is not expressible": {
-			arch:   elf.EM_X86_64,
-			info:   UnwindInfo{BaseReg: sp, Param: 8, AuxBaseReg: cfa},
-			global: true,
+			arch:     elf.EM_X86_64,
+			info:     UnwindInfo{BaseReg: sp, Param: 8, AuxBaseReg: cfa},
+			extended: true,
 		},
 		"x86 sp, fp relative to fp": {
-			arch:   elf.EM_X86_64,
-			info:   UnwindInfo{BaseReg: sp, Param: 8, AuxBaseReg: fp},
-			global: true,
+			arch:     elf.EM_X86_64,
+			info:     UnwindInfo{BaseReg: sp, Param: 8, AuxBaseReg: fp},
+			extended: true,
 		},
 		"x86 deref": {
 			arch: elf.EM_X86_64,
 			info: UnwindInfo{Flags: support.UnwindFlagDerefCfa, BaseReg: sp, Param: 0x18,
 				AuxBaseReg: cfa, AuxParam: -24},
-			global: true,
+			extended: true,
 		},
 		"x86 leaf only register": {
 			arch: elf.EM_X86_64,
 			info: UnwindInfo{Flags: support.UnwindFlagLeafOnly,
 				BaseReg: support.UnwindRegX86RAX, Param: 8},
-			global: true,
+			extended: true,
 		},
 		"x86 ra in register": {
-			arch:   elf.EM_X86_64,
-			info:   UnwindInfo{BaseReg: sp | support.UnwindRegX86RDI<<4, Param: 8},
-			global: true,
+			arch:     elf.EM_X86_64,
+			info:     UnwindInfo{BaseReg: sp | support.UnwindRegX86RDI<<4, Param: 8},
+			extended: true,
 		},
 		"x86 fp offset out of range": {
-			arch:   elf.EM_X86_64,
-			info:   UnwindInfo{BaseReg: sp, Param: 0x10000, AuxBaseReg: cfa, AuxParam: -0x10000},
-			global: true,
+			arch:     elf.EM_X86_64,
+			info:     UnwindInfo{BaseReg: sp, Param: 0x10000, AuxBaseReg: cfa, AuxParam: -0x10000},
+			extended: true,
 		},
 		"arm64 entry": {
 			arch: elf.EM_AARCH64,
@@ -156,18 +156,18 @@ func TestEncodeRule(t *testing.T) {
 			arch: elf.EM_AARCH64,
 			info: UnwindInfo{BaseReg: sp, Param: 0x20000, AuxBaseReg: cfa,
 				AuxParam: -0x10000},
-			global: true,
+			extended: true,
 		},
 		"arm64 no ra rule": {
-			arch:   elf.EM_AARCH64,
-			info:   UnwindInfo{BaseReg: sp, Param: 0x10},
-			global: true,
+			arch:     elf.EM_AARCH64,
+			info:     UnwindInfo{BaseReg: sp, Param: 0x10},
+			extended: true,
 		},
 		"arm64 leaf only": {
 			arch: elf.EM_AARCH64,
 			info: UnwindInfo{Flags: support.UnwindFlagLeafOnly, BaseReg: sp, Param: 0x10,
 				AuxBaseReg: lr},
-			global: true,
+			extended: true,
 		},
 	}
 
@@ -175,7 +175,7 @@ func TestEncodeRule(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			encoder := NewEncoder(test.arch)
 			rule, ok := encoder.Rule(test.info)
-			require.Equal(t, !test.global, ok)
+			require.Equal(t, !test.extended, ok)
 			if !ok {
 				return
 			}

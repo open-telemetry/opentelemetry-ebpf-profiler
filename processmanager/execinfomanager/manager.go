@@ -67,7 +67,6 @@ type ExecutableInfo struct {
 // The manager is responsible for managing entries in the following BPF maps:
 //
 // - exe_id_to_stack_deltas
-// - unwind_info_array
 // - interpreter_offsets
 //
 // All of these maps can be read by anyone, but are written to exclusively by this manager.
@@ -104,7 +103,6 @@ func NewExecutableInfoManager(
 			interpreterLoaders: loaders,
 			executables:        map[host.FileID]*entry{},
 			unusedExecutables:  map[host.FileID]time.Time{},
-			unwindInfoIndex:    map[sdtypes.UnwindInfo]uint16{},
 			ebpf:               ebpf,
 		}),
 		deferredFileIDs: deferredFileIDs,
@@ -274,7 +272,6 @@ func (mgr *ExecutableInfoManager) NumInterpreterLoaders() int {
 func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 	state := mgr.state.RLock()
 	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
-	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
 	var innerBytes uint64
 	for _, info := range state.executables {
 		innerBytes += uint64(stackDeltaPairSize) * uint64(info.numEntries)
@@ -304,11 +301,6 @@ type executableInfoManagerState struct {
 	// unusedExecutables is an additional mapping from file ID to the time when their reference
 	// counter reached zero.
 	unusedExecutables map[host.FileID]time.Time
-
-	// unwindInfoIndex maps each unique UnwindInfo to its array index within the corresponding
-	// BPF map. This serves for de-duplication purposes. Elements are never removed. Entries are
-	// synchronized with the unwind_info_array eBPF map.
-	unwindInfoIndex map[sdtypes.UnwindInfo]uint16
 }
 
 // detectAndLoadInterpData attempts to detect the given executable as an interpreter. If detection
@@ -379,7 +371,10 @@ func (state *executableInfoManagerState) loadDeltas(
 	var firstPage, lastPage, lastAddr uint64
 	var lastMerged bool
 	encoder := sdtypes.NativeEncoder()
-	ruleIndex := map[sdtypes.StackDeltaRule]uint16{}
+	rules := ruleTable{
+		ruleIndex: map[sdtypes.StackDeltaRule]uint16{},
+		extIndex:  map[sdtypes.UnwindInfo]uint16{},
+	}
 	ebpfDeltas := make([]pmebpf.StackDelta, 0, numDeltas)
 	pageDescs := make([]pmebpf.StackDeltaPageDesc, 0,
 		int(intervals.Blocks[len(intervals.Blocks)-1].End>>support.StackDeltaPageBits-
@@ -416,7 +411,7 @@ func (state *executableInfoManagerState) loadDeltas(
 		} else if page != lastPage {
 			closePage()
 			rule, isRule := encoder.Rule(fallbackInfo)
-			fallbackIndex, err := state.encodeUnwindInfo(ruleIndex, fallbackInfo, rule, isRule)
+			fallbackIndex, err := rules.encodeUnwindInfo(fallbackInfo, rule, isRule)
 			if err != nil {
 				return err
 			}
@@ -452,10 +447,10 @@ func (state *executableInfoManagerState) loadDeltas(
 				addr--
 			}
 			if addr < lastAddr {
-				// Skip before encoding: unwind info array slots are never freed.
+				// Skip before encoding to not add unused rules.
 				return nil
 			}
-			unwindInfo, err := state.encodeUnwindInfo(ruleIndex, delta.Info, delta.Rule,
+			unwindInfo, err := rules.encodeUnwindInfo(delta.Info, delta.Rule,
 				delta.IsRule)
 			if err != nil {
 				return err
@@ -482,16 +477,12 @@ func (state *executableInfoManagerState) loadDeltas(
 	// Make the FirstPair values absolute: see the stack delta map layout in
 	// support/ebpf/types.h.
 	for index := range pageDescs {
-		pageDescs[index].FirstPair += uint32(1 + len(pageDescs) + len(ruleIndex))
-	}
-	rules := make([]sdtypes.StackDeltaRule, len(ruleIndex))
-	for rule, index := range ruleIndex {
-		rules[index] = rule
+		pageDescs[index].FirstPair += uint32(1 + len(pageDescs) + len(rules.entries))
 	}
 
 	// Update data to eBPF
 	numEntries, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, ebpfDeltas, pageDescs,
-		rules, firstPage)
+		rules.entries, firstPage)
 	if err != nil {
 		return 0,
 			fmt.Errorf("failed UpdateExeIDToStackDeltas for FileID %x: %v", fileID, err)
@@ -500,38 +491,38 @@ func (state *executableInfoManagerState) loadDeltas(
 	return numEntries, nil
 }
 
-// encodeUnwindInfo maps the given UnwindInfo to the unwind info value of a stack delta: a
-// command, or an index to ruleIndex or to the unwind info array (created if needed).
-// See STACK_DELTA_COMMAND_FLAG for further explanation of the encoding.
-func (state *executableInfoManagerState) encodeUnwindInfo(
-	ruleIndex map[sdtypes.StackDeltaRule]uint16,
-	info sdtypes.UnwindInfo, rule sdtypes.StackDeltaRule, isRule bool,
+// ruleTable collects the StackDeltaRule entries of a stack delta map.
+type ruleTable struct {
+	entries   []sdtypes.StackDeltaRule
+	ruleIndex map[sdtypes.StackDeltaRule]uint16
+	extIndex  map[sdtypes.UnwindInfo]uint16
+}
+
+// encodeUnwindInfo maps the given UnwindInfo to the unwind info value of a stack delta,
+// adding its rule to the table if needed. See STACK_DELTA_COMMAND_FLAG for the encoding.
+func (t *ruleTable) encodeUnwindInfo(info sdtypes.UnwindInfo, rule sdtypes.StackDeltaRule,
+	isRule bool,
 ) (uint16, error) {
 	if info.Flags&support.UnwindFlagCommand != 0 {
 		return uint16(info.Param) | support.DeltaCommandFlag, nil
 	}
+	var index uint16
+	var ok bool
 	if isRule {
-		index, ok := ruleIndex[rule]
-		if !ok {
-			if len(ruleIndex) >= support.DeltaIndexGlobalFlag {
-				return 0, fmt.Errorf("too many stack delta rules (%d)", len(ruleIndex))
-			}
-			index = uint16(len(ruleIndex))
-			ruleIndex[rule] = index
+		if index, ok = t.ruleIndex[rule]; !ok {
+			index = uint16(len(t.entries))
+			t.ruleIndex[rule] = index
+			t.entries = append(t.entries, rule)
 		}
-		return index, nil
+	} else if index, ok = t.extIndex[info]; !ok {
+		index = uint16(len(t.entries)) | support.DeltaIndexExtendedFlag
+		t.extIndex[info] = index
+		t.entries = sdtypes.AppendExtRule(t.entries, info)
 	}
-
-	// The other unwind infos are rare: they go to the global unwind info array.
-	index, ok := state.unwindInfoIndex[info]
-	if !ok {
-		index = uint16(len(state.unwindInfoIndex))
-		if err := state.ebpf.UpdateUnwindInfo(index, info); err != nil {
-			return 0, fmt.Errorf("failed to insert unwind info #%d: %v", index, err)
-		}
-		state.unwindInfoIndex[info] = index
+	if len(t.entries) > support.DeltaIndexExtendedFlag {
+		return 0, fmt.Errorf("too many stack delta rules (%d)", len(t.entries))
 	}
-	return index | support.DeltaIndexGlobalFlag, nil
+	return index, nil
 }
 
 // unloadDeltas removes information that was previously added by loadDeltas from our BPF maps.

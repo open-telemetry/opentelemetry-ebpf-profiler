@@ -26,7 +26,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
-	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/rlimit"
 	"go.opentelemetry.io/ebpf-profiler/support"
@@ -60,7 +59,6 @@ type ebpfMapsImpl struct {
 	// Stackdelta and process related eBPF maps
 	ExeIDToStackDeltas   *cebpf.Map `name:"exe_id_to_stack_deltas"`
 	PidPageToMappingInfo *cebpf.Map `name:"pid_page_to_mapping_info"`
-	UnwindInfoArray      *cebpf.Map `name:"unwind_info_array"`
 	ReportedPIDs         *cebpf.Map `name:"reported_pids"`
 
 	// Template used to create the inner maps of ExeIDToStackDeltas
@@ -408,23 +406,12 @@ func (impl *ebpfMapsImpl) RemoveReportedPID(pid libpf.PID) {
 	_ = impl.ReportedPIDs.Delete(unsafe.Pointer(&key))
 }
 
-// UpdateUnwindInfo writes UnwindInfo into the unwind info array at the given index
-func (impl *ebpfMapsImpl) UpdateUnwindInfo(index uint16, value sdtypes.UnwindInfo) error {
-	if uint32(index) >= impl.UnwindInfoArray.MaxEntries() {
-		return fmt.Errorf("unwind info array full (%d/%d items)",
-			index, impl.UnwindInfoArray.MaxEntries())
-	}
-	key := uint32(index)
-	return impl.trackMapError(metrics.IDUnwindInfoArrayUpdate,
-		impl.UnwindInfoArray.Update(unsafe.Pointer(&key), unsafe.Pointer(&value),
-			cebpf.UpdateAny))
-}
-
 // Compile-time assertions mirroring the ones in support/ebpf/types.h.
 var (
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaMeta{})-8]
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaPageDesc{})-8]
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaRule{})-8]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaExtRule{})-16]
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaPair{})-8]
 )
 
@@ -501,11 +488,11 @@ func (impl *ebpfMapsImpl) UpdateExeIDToStackDeltas(fileID host.FileID,
 		}
 	}()
 
-	// Pad a final odd delta to a pair.
 	meta := support.StackDeltaMeta{
 		FirstPage: uint32(firstPage),
 		NumPages:  uint32(len(pageDescs)),
 	}
+	// Pad a final odd delta to a pair.
 	var tail []byte
 	if len(deltas)%2 == 1 {
 		last := deltas[len(deltas)-1]

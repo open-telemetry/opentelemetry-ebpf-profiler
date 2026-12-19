@@ -7,12 +7,16 @@ import (
 	"debug/elf"
 	"math"
 	"runtime"
+	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
-// StackDeltaRule is the compact form of the UnwindInfo for the common unwind rules.
-type StackDeltaRule = support.StackDeltaRule
+// StackDeltaRule and StackDeltaExtRule are aliased to the eBPF header versions.
+type (
+	StackDeltaRule    = support.StackDeltaRule
+	StackDeltaExtRule = support.StackDeltaExtRule
+)
 
 // Encoder converts UnwindInfo to StackDeltaRule for a machine architecture.
 type Encoder struct {
@@ -86,6 +90,20 @@ func (e Encoder) Rule(info UnwindInfo) (StackDeltaRule, bool) {
 		}
 	}
 	return StackDeltaRule{}, false
+}
+
+// AppendExtRule appends the UnwindInfo as StackDeltaExtRule to the entries.
+func AppendExtRule(entries []StackDeltaRule, info UnwindInfo) []StackDeltaRule {
+	index := len(entries)
+	entries = append(entries, StackDeltaRule{}, StackDeltaRule{})
+	*(*StackDeltaExtRule)(unsafe.Pointer(&entries[index])) = StackDeltaExtRule{
+		Flags:      info.Flags,
+		BaseReg:    info.BaseReg,
+		AuxBaseReg: info.AuxBaseReg,
+		Param:      info.Param,
+		AuxParam:   info.AuxParam,
+	}
+	return entries
 }
 
 // merge returns the StackDeltaRule that covers two consecutive stack deltas

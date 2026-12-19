@@ -11,7 +11,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
-	"go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
@@ -23,9 +22,6 @@ type EbpfHandler interface {
 
 	// RemoveReportedPID removes a PID from the reported_pids eBPF map.
 	RemoveReportedPID(pid libpf.PID)
-
-	// UpdateUnwindInfo writes UnwindInfo to given unwind info array index
-	UpdateUnwindInfo(index uint16, info stackdeltatypes.UnwindInfo) error
 
 	// UpdateExeIDToStackDeltas defines a function that updates the eBPF maps for
 	// host.FileID with the given stack deltas, their page descriptors and rules.

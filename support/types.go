@@ -50,8 +50,8 @@ const (
 )
 
 const (
-	DeltaCommandFlag     = 0x8000
-	DeltaIndexGlobalFlag = 0x4000
+	DeltaCommandFlag       = 0x8000
+	DeltaIndexExtendedFlag = 0x4000
 )
 
 const (
@@ -62,8 +62,6 @@ const (
 	SysAnalysisReadMem  = 0x1
 	SysAnalysisReadTask = 0x2
 )
-
-const UnwindInfoMaxEntries = 0x4000
 
 const (
 	MetricIDBeginCumulative = 0x75
@@ -235,13 +233,14 @@ type Trace struct {
 	Origin            uint16
 	Pad_cgo_0         [4]byte
 }
-type UnwindInfo struct {
+type StackDeltaExtRule struct {
 	Flags      uint8
 	BaseReg    uint8
 	AuxBaseReg uint8
 	Reserved   uint8
 	Param      int32
 	AuxParam   int32
+	Reserved2  uint32
 }
 
 type BEAMProcInfo struct {

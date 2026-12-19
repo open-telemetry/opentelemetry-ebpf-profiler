@@ -15,6 +15,5 @@ type StackDelta = support.StackDelta
 // per-executable stack delta map. Aliased to the eBPF header version.
 type StackDeltaPageDesc = support.StackDeltaPageDesc
 
-// StackDeltaRule is the compact unwind info of the common unwind rules.
-// Aliased to the eBPF header version.
+// StackDeltaRule is aliased to the eBPF header version.
 type StackDeltaRule = support.StackDeltaRule

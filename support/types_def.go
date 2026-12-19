@@ -58,8 +58,8 @@ const (
 )
 
 const (
-	DeltaCommandFlag     = C.STACK_DELTA_COMMAND_FLAG
-	DeltaIndexGlobalFlag = C.STACK_DELTA_INDEX_GLOBAL_FLAG
+	DeltaCommandFlag       = C.STACK_DELTA_COMMAND_FLAG
+	DeltaIndexExtendedFlag = C.STACK_DELTA_INDEX_EXTENDED_FLAG
 )
 
 const (
@@ -70,8 +70,6 @@ const (
 	SysAnalysisReadMem  = C.SYS_ANALYSIS_READ_MEM
 	SysAnalysisReadTask = C.SYS_ANALYSIS_READ_TASK
 )
-
-const UnwindInfoMaxEntries = C.UNWIND_INFO_MAX_ENTRIES
 
 const (
 	MetricIDBeginCumulative = C.metricID_BeginCumulative
@@ -149,7 +147,7 @@ type SystemAnalysis C.SystemAnalysis
 type TSDInfo C.TSDInfo
 type TLSVarInfo C.TLSVarInfo
 type Trace C.Trace
-type UnwindInfo C.UnwindInfo
+type StackDeltaExtRule C.StackDeltaExtRule
 
 type BEAMProcInfo C.BEAMProcInfo
 type GoRuntimeOffsets C.GoRuntimeOffsets
