@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // A command-line tool to parse stack deltas from given ELF files. This tool
-// can generate statistics on number of stack deltas and different stack delta
-// values are seen, or a full listing of stack deltas from a file given with
-// -target option.
+// can generate statistics on number of stack deltas and how their unwind infos
+// are encoded for the eBPF native unwinder, or a full listing of stack deltas
+// from a file given with -target option.
 package main
 
 import (
@@ -22,15 +22,16 @@ import (
 
 var (
 	target = flag.String("target", "", "The target executable to operate on.")
-
-	mergeDistance = flag.Uint("mergeDistance", 2,
-		"Maximum distance of stack deltas that can be merged")
 )
 
+// stats is the summary of how the unwind infos get encoded for eBPF.
 type stats struct {
-	seenDeltas libpf.Set[sdtypes.UnwindInfo]
+	// the unique unwind infos per encoding
+	seenRules    libpf.Set[sdtypes.StackDeltaRule]
+	seenExtended libpf.Set[sdtypes.UnwindInfo]
 
-	numDeltas, numMerged uint
+	// number of stack deltas before merging, and after merging per encoding
+	numDeltas, numMerged, numCommand, numRule, numExtended uint
 }
 
 func getCommand(param int32) string {
@@ -106,19 +107,6 @@ func dumpDelta(addr uint64, info sdtypes.UnwindInfo, first, merged bool) {
 	fmt.Printf("%016x %-16s%-16s%s\n", addr, cfa, aux, comment)
 }
 
-func canMerge(delta, nextDelta sdtypes.StackDelta) bool {
-	if nextDelta.Offset-delta.Offset > uint32(*mergeDistance) {
-		return false
-	}
-	if nextDelta.Info.BaseReg != delta.Info.BaseReg ||
-		nextDelta.Info.AuxBaseReg != delta.Info.AuxBaseReg ||
-		nextDelta.Info.AuxParam != delta.Info.AuxParam {
-		return false
-	}
-	deltaDiff := nextDelta.Info.Param - delta.Info.Param
-	return deltaDiff >= -8 && deltaDiff <= 8
-}
-
 func analyzeFile(filename string, s *stats, dump bool) error {
 	absPath, err := filepath.Abs(filename)
 	if err != nil {
@@ -126,7 +114,16 @@ func analyzeFile(filename string, s *stats, dump bool) error {
 			filename, err)
 	}
 
-	intervals, err := elfunwindinfo.Extract(os.DirFS("/"), pfelf.FSPath(absPath))
+	elfRef := pfelf.NewReference(absPath, os.DirFS("/"))
+	defer elfRef.Close()
+	elfFile, err := elfRef.GetELF()
+	if err != nil {
+		return fmt.Errorf("failed to open ELF: %v", err)
+	}
+	// Encode for the architecture of the ELF file, not of this tool.
+	encoder := sdtypes.NewEncoder(elfFile.Machine)
+
+	intervals, err := elfunwindinfo.ExtractELF(elfRef)
 	if err != nil {
 		return fmt.Errorf("failed to extract stack deltas: %v", err)
 	}
@@ -135,46 +132,75 @@ func analyzeFile(filename string, s *stats, dump bool) error {
 		fmt.Printf("%-16v %-16v%-16v %v\n", "# addr", "cfa", "fp", "flags")
 	}
 
-	var merged bool
-	var numMerged uint
+	file := stats{
+		seenRules:    make(libpf.Set[sdtypes.StackDeltaRule]),
+		seenExtended: make(libpf.Set[sdtypes.UnwindInfo]),
+	}
 	for _, bb := range intervals.Blocks {
-		for index, delta := range bb.Deltas {
+		first := true
+		_ = encoder.ForEachDelta(bb, func(delta *sdtypes.MergedDelta) error {
 			if dump {
-				dumpDelta(bb.Start+uint64(delta.Offset), delta.Info, index == 0, merged)
-			}
-			if merged {
-				merged = false
-				continue
-			}
-			info := delta.Info
-			if index+1 < len(bb.Deltas) && canMerge(delta, bb.Deltas[index+1]) {
-				nextDelta := bb.Deltas[index+1]
-				merged = true
-				numMerged++
-				info.MergeOpcode = uint8(nextDelta.Offset - delta.Offset)
-				if nextDelta.Info.Param-delta.Info.Param < 0 {
-					info.MergeOpcode |= support.MergeOpcodeNegative
+				dumpDelta(delta.Addr, delta.Info, first, false)
+				if delta.Rule.Merge != 0 {
+					dumpDelta(delta.EndAddr, delta.EndInfo, false, true)
 				}
 			}
-			s.seenDeltas[info] = libpf.Void{}
-		}
+			first = false
+			switch {
+			case delta.IsRule:
+				if delta.Rule.Merge != 0 {
+					file.numMerged++
+				}
+				file.seenRules[delta.Rule] = libpf.Void{}
+				file.numRule++
+			case delta.Info.Flags&support.UnwindFlagCommand != 0:
+				file.numCommand++
+			default:
+				file.seenExtended[delta.Info] = libpf.Void{}
+				file.numExtended++
+			}
+			return nil
+		})
 	}
-	numDeltas := uint(intervals.NumDeltas)
-	s.numDeltas += numDeltas
-	s.numMerged += numMerged
+	file.numDeltas = uint(intervals.NumDeltas)
+	file.print(filename)
 
-	fmt.Printf("# %v: %v deltas, %d (%.1f%%) merged\n",
-		filename,
-		numDeltas,
-		numDeltas-numMerged,
-		100*float32(numDeltas-numMerged)/float32(numDeltas))
-
+	s.numDeltas += file.numDeltas
+	s.numMerged += file.numMerged
+	s.numCommand += file.numCommand
+	s.numRule += file.numRule
+	s.numExtended += file.numExtended
+	// The rules are stored per executable.
+	for info := range file.seenRules {
+		s.seenRules[info] = libpf.Void{}
+	}
+	for info := range file.seenExtended {
+		s.seenExtended[info] = libpf.Void{}
+	}
 	return nil
+}
+
+func (s *stats) print(name string) {
+	numLeft := s.numDeltas - s.numMerged
+	percent := func(n uint) float32 {
+		if numLeft == 0 {
+			return 0
+		}
+		return 100 * float32(n) / float32(numLeft)
+	}
+	fmt.Printf("# %v: %v deltas, %v after merging: "+
+		"%v (%.1f%%) rule using %v entries, "+
+		"%v (%.1f%%) extended using %v entries, %v commands\n",
+		name, s.numDeltas, numLeft,
+		s.numRule, percent(s.numRule), len(s.seenRules),
+		s.numExtended, percent(s.numExtended), len(s.seenExtended),
+		s.numCommand)
 }
 
 func main() {
 	s := stats{
-		seenDeltas: make(libpf.Set[sdtypes.UnwindInfo]),
+		seenRules:    make(libpf.Set[sdtypes.StackDeltaRule]),
+		seenExtended: make(libpf.Set[sdtypes.UnwindInfo]),
 	}
 
 	flag.Parse()
@@ -189,9 +215,6 @@ func main() {
 			fmt.Printf("# %s: %s\n", f, err)
 		}
 	}
-	fmt.Printf("# %v deltas, %v (%.1f%%) merged, %v unique\n",
-		s.numDeltas,
-		s.numDeltas-s.numMerged,
-		100*float32(s.numDeltas-s.numMerged)/float32(s.numDeltas),
-		len(s.seenDeltas))
+	// The total has the unique rules over all files, not the sum of the per-file ones.
+	s.print("total")
 }

@@ -260,9 +260,6 @@ const (
 	// Number of failures to unwind because return address was not found with heuristic
 	IDUnwindHotspotErrInvalidRA = 130
 
-	// Current size of the unwind info array
-	IDUnwindInfoArraySize = 133
-
 	// Number of attempted V8 unwinds
 	IDUnwindV8Attempts = 136
 
@@ -419,9 +416,6 @@ const (
 	// Number of times frame unwinding failed because of LR == 0
 	IDUnwindNativeLr0 = 194
 
-	// Number of times updating an element in unwindInfoArray failed
-	IDUnwindInfoArrayUpdate = 195
-
 	// Number of times updating an element in exeIDToStackDeltas failed
 	IDExeIDToStackDeltasUpdate = 196
 
@@ -533,7 +527,7 @@ const (
 	// Number of times we didn't find an entry for this process in the V8 process info array
 	IDUnwindV8ErrNoProcInfo = 249
 
-	// Number of times an unwind_info_array index was invalid
+	// Number of times a stack delta rule index was invalid
 	IDUnwindNativeErrBadUnwindInfoIndex = 250
 
 	// Number of times batch updating elements in exeIDToStackDeltas failed

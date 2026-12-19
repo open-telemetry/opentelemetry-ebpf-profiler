@@ -50,9 +50,8 @@ const (
 )
 
 const (
-	DeltaCommandFlag = 0x8000
-
-	MergeOpcodeNegative = 0x80
+	DeltaCommandFlag       = 0x8000
+	DeltaIndexExtendedFlag = 0x4000
 )
 
 const (
@@ -63,8 +62,6 @@ const (
 	SysAnalysisReadMem  = 0x1
 	SysAnalysisReadTask = 0x2
 )
-
-const UnwindInfoMaxEntries = 0x8000
 
 const (
 	MetricIDBeginCumulative = 0x75
@@ -189,6 +186,12 @@ type StackDeltaPageDesc struct {
 	NumPairs     uint16
 	FallbackInfo uint16
 }
+type StackDeltaRule struct {
+	Param    int32
+	AuxParam int16
+	Flags    uint8
+	Merge    uint8
+}
 type SystemAnalysis struct {
 	Type    uint32
 	Tid     uint32
@@ -230,13 +233,14 @@ type Trace struct {
 	Origin            uint16
 	Pad_cgo_0         [4]byte
 }
-type UnwindInfo struct {
-	Flags       uint8
-	BaseReg     uint8
-	AuxBaseReg  uint8
-	MergeOpcode uint8
-	Param       int32
-	AuxParam    int32
+type StackDeltaExtRule struct {
+	Flags      uint8
+	BaseReg    uint8
+	AuxBaseReg uint8
+	Reserved   uint8
+	Param      int32
+	AuxParam   int32
+	Reserved2  uint32
 }
 
 type BEAMProcInfo struct {
@@ -420,6 +424,12 @@ const (
 	UnwindFlagFrame    uint8 = 0x2
 	UnwindFlagLeafOnly uint8 = 0x4
 	UnwindFlagDerefCfa uint8 = 0x8
+
+	DeltaRuleBaseFP uint8 = 0x1
+	DeltaRuleFrame  uint8 = 0x2
+	DeltaRuleRALR   uint8 = 0x4
+
+	DeltaMergeNegative uint8 = 0x80
 
 	UnwindCommandInvalid      int32 = 0x0
 	UnwindCommandStop         int32 = 0x1

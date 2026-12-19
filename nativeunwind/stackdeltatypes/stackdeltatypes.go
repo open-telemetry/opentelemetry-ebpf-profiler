@@ -17,8 +17,15 @@ import (
 // in order not merge basic blocks and synthesize INVALID opcode
 const MinimumGap = 15
 
-// UnwindInfo contains the data needed to unwind PC, SP and FP
-type UnwindInfo = support.UnwindInfo
+// UnwindInfo contains the data needed to unwind PC, SP and FP. See StackDeltaExtRule
+// in support/ebpf/types.h for the fields.
+type UnwindInfo struct {
+	Flags      uint8
+	BaseReg    uint8
+	AuxBaseReg uint8
+	Param      int32
+	AuxParam   int32
+}
 
 // UnwindInfoInvalid is the stack delta info indicating invalid or unsupported PC.
 var UnwindInfoInvalid = UnwindInfo{Flags: support.UnwindFlagCommand,

@@ -15,7 +15,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
-	sdtypes "go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/util"
@@ -156,56 +155,23 @@ func (emc *ebpfMapsCoredump) DeletePidInterpreterMapping(pid libpf.PID,
 }
 
 // Stack delta management
-func (emc *ebpfMapsCoredump) UpdateUnwindInfo(index uint16, info sdtypes.UnwindInfo) error {
-	if index >= support.UnwindInfoMaxEntries {
-		return fmt.Errorf("unwind info array full (%d/%d items)",
-			index, support.UnwindInfoMaxEntries)
-	}
-
-	cmd := (*support.UnwindInfo)(unsafe.Add(emc.ctx.unwindInfoArray,
-		uintptr(index)*C.sizeof_UnwindInfo))
-	*cmd = info
-	return nil
-}
-
-// Stack delta management
 func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 	deltaArrays []pmebpf.StackDelta, pageDescs []pmebpf.StackDeltaPageDesc,
-	firstPage uint64,
+	rules []pmebpf.StackDeltaRule, firstPage uint64,
 ) (uint32, error) {
-	ctx := emc.ctx
-	entSize := int(C.sizeof_StackDeltaPair)
-	// The meta entry and the page descriptors precede the stack delta pairs.
-	base := 1 + len(pageDescs)
-	numEntries := base + (len(deltaArrays)+1)/2
-	deltas := C.malloc(C.size_t(numEntries * entSize))
-	*(*C.StackDeltaMeta)(deltas) = C.StackDeltaMeta{
-		firstPage: C.u32(firstPage),
-		numPages:  C.u32(len(pageDescs)),
+	// See the stack delta map layout in support/ebpf/types.h.
+	meta := support.StackDeltaMeta{
+		FirstPage: uint32(firstPage),
+		NumPages:  uint32(len(pageDescs)),
 	}
-	for index, desc := range pageDescs {
-		entry := (*C.StackDeltaPageDesc)(unsafe.Add(deltas, uintptr((1+index)*entSize)))
-		*entry = C.StackDeltaPageDesc{
-			firstPair:    C.u32(desc.FirstPair),
-			numPairs:     C.u16(desc.NumPairs),
-			fallbackInfo: C.u16(desc.FallbackInfo),
-		}
+	numEntries := 1 + len(pageDescs) + len(rules) + (len(deltaArrays)+1)/2
+	deltas := C.calloc(C.size_t(numEntries), C.sizeof_StackDeltaPair)
+	buf := unsafe.Slice((*byte)(deltas), numEntries*C.sizeof_StackDeltaPair)
+	for _, part := range [][]byte{pfunsafe.FromPointer(&meta), pfunsafe.FromSlice(pageDescs),
+		pfunsafe.FromSlice(rules), pfunsafe.FromSlice(deltaArrays)} {
+		buf = buf[copy(buf, part):]
 	}
-	for index, delta := range deltaArrays {
-		pair := (*C.StackDeltaPair)(unsafe.Add(deltas, uintptr((base+index/2)*entSize)))
-		if index%2 == 0 {
-			pair.first = C.StackDelta{
-				addrLow:    C.u16(delta.AddrLow),
-				unwindInfo: C.u16(delta.UnwindInfo),
-			}
-		} else {
-			pair.second = C.StackDelta{
-				addrLow:    C.u16(delta.AddrLow),
-				unwindInfo: C.u16(delta.UnwindInfo),
-			}
-		}
-	}
-	ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = stackDeltaMap{
+	emc.ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = stackDeltaMap{
 		data:       deltas,
 		numEntries: uint32(numEntries),
 	}

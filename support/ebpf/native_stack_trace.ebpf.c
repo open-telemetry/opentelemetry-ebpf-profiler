@@ -75,8 +75,9 @@ BPF_RODATA_VAR(PIDNamespaceLayout, pid_namespace_layout, {})
 // origin_id_sampling is set during load time.
 BPF_RODATA_VAR(u16, origin_id_sampling, 0)
 
-// Maps fileID to the stack delta data of the executable. The inner map is a
-// template: BPF_F_INNER_MAP allows each inner map to have its own size.
+// Maps fileID to the stack delta map of the executable, see the stack delta
+// map layout in types.h. The inner map is a template: BPF_F_INNER_MAP allows
+// each inner map to have its own size.
 struct exe_id_to_stack_deltas_t {
   __uint(type, BPF_MAP_TYPE_HASH_OF_MAPS);
   __type(key, u64);
@@ -92,15 +93,6 @@ struct exe_id_to_stack_deltas_t {
       __uint(value_size, sizeof(StackDeltaPair));
     });
 } exe_id_to_stack_deltas SEC(".maps");
-
-// An array of unwind info contains the all the different UnwindInfo instances
-// needed system wide. Individual stack delta entries refer to this array.
-struct unwind_info_array_t {
-  __uint(type, BPF_MAP_TYPE_ARRAY);
-  __type(key, u32);
-  __type(value, UnwindInfo);
-  __uint(max_entries, UNWIND_INFO_MAX_ENTRIES);
-} unwind_info_array SEC(".maps");
 
 // The decision whether to unwind native stacks or interpreter stacks is made by checking if a given
 // PC address falls into the "interpreter loop" of an interpreter. This map helps identify such
