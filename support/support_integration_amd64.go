@@ -6,10 +6,14 @@
 package support // import "go.opentelemetry.io/ebpf-profiler/support"
 
 import (
-	_ "embed"
+	"embed"
 )
 
-// Tracer blob with the integration test programs; built by `make ebpf-integration-test`.
+// The blob is built by `make ebpf-integration-test` and not committed. The
+// pattern also matches a committed placeholder file so that it resolves without it.
 //
-//go:embed ebpf/tracer_integration.ebpf.amd64
-var tracerData []byte
+//go:embed ebpf/tracer_integration.*.amd64
+var integrationBlobs embed.FS
+
+// Tracer blob with the integration test programs; empty if it is not built.
+var tracerData, _ = integrationBlobs.ReadFile("ebpf/tracer_integration.ebpf.amd64")

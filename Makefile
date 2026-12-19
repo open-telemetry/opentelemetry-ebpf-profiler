@@ -80,7 +80,7 @@ ebpf: generate
 	$(MAKE) $(EBPF_FLAGS) -C support/ebpf
 
 # Tracer blob with the integration test programs.
-ebpf-integration-test: generate
+ebpf-integration-test: ebpf generate
 	$(MAKE) $(EBPF_FLAGS) -C support/ebpf integration-test
 
 # Blob size report against a base commit; see support/ebpf/Makefile.
