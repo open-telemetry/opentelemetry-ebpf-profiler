@@ -59,30 +59,8 @@ func (b *baseReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceE
 	}
 
 	key := meta.ResourceKey()
-	traceHash := trace.Hash()
-
-	eventsTree := b.traceEvents.WLock()
-	defer b.traceEvents.WUnlock(&eventsTree)
-
-	if _, exists := (*eventsTree)[key]; !exists {
-		(*eventsTree)[key] = samples.ResourceToProfiles{
-			EnvVars: meta.EnvVars,
-			Events:  make(map[*samples.TypeMetadata]samples.SampleToEvents),
-		}
-	}
-
-	rtp := (*eventsTree)[key]
-	// Compared by hash to skip the map write-back when nothing changed.
-	if meta.ResourceAttrs.Equivalent() != rtp.ResourceAttrs.Equivalent() {
-		rtp.ResourceAttrs = meta.ResourceAttrs
-		(*eventsTree)[key] = rtp
-	}
-	if _, exists := rtp.Events[meta.ProfileType]; !exists {
-		rtp.Events[meta.ProfileType] = make(samples.SampleToEvents)
-	}
-
 	sampleKey := samples.SampleKey{
-		Hash:      traceHash,
+		Hash:      trace.Hash(),
 		Comm:      meta.Comm,
 		TID:       int64(meta.TID),
 		CPU:       int64(meta.CPU),
@@ -90,19 +68,44 @@ func (b *baseReporter) ReportTraceEvent(trace *libpf.Trace, meta *samples.TraceE
 		TraceID:   meta.TraceID,
 		ExtraMeta: extraMeta,
 	}
-	if events, exists := rtp.Events[meta.ProfileType][sampleKey]; exists {
-		values, err := appendEventValues(events.Values, meta)
-		if err != nil {
-			return err
+
+	eventsTree := b.traceEvents.WLock()
+	defer b.traceEvents.WUnlock(&eventsTree)
+
+	// Transform the values before the tree changes. A rejected event must not
+	// create a resource or replace its attributes.
+	events := (*eventsTree)[key].Events[meta.ProfileType][sampleKey]
+	var dst []int64
+	if events != nil {
+		dst = events.Values
+	}
+	values, err := appendEventValues(dst, meta)
+	if err != nil {
+		return err
+	}
+
+	rtp, exists := (*eventsTree)[key]
+	if !exists {
+		rtp = samples.ResourceToProfiles{
+			EnvVars: meta.EnvVars,
+			Events:  make(map[*samples.TypeMetadata]samples.SampleToEvents),
 		}
+		(*eventsTree)[key] = rtp
+	}
+	// Compared by hash to skip the map write-back when nothing changed.
+	if meta.ResourceAttrs.Equivalent() != rtp.ResourceAttrs.Equivalent() {
+		rtp.ResourceAttrs = meta.ResourceAttrs
+		(*eventsTree)[key] = rtp
+	}
+
+	if events != nil {
 		events.Timestamps = append(events.Timestamps, uint64(meta.Timestamp))
 		events.Values = values
 		return nil
 	}
 
-	values, err := appendEventValues(nil, meta)
-	if err != nil {
-		return err
+	if _, exists := rtp.Events[meta.ProfileType]; !exists {
+		rtp.Events[meta.ProfileType] = make(samples.SampleToEvents)
 	}
 	rtp.Events[meta.ProfileType][sampleKey] = &samples.TraceEvents{
 		Frames:     trace.Frames,
