@@ -457,6 +457,47 @@ static inline EBPF_INLINE bool report_pid(void *ctx, u64 pid_tgid, int ratelimit
   return true;
 }
 
+#ifndef TESTING_COREDUMP
+// report_uncovered_file notifies userspace directly via report_events when a sampled PC
+// hits STACK_DELTA_UNCOVERED for exe_id (host.FileID).
+// The per-file latch lives in bit 31 of StackDeltaMeta.numPages inside the executable's
+// exe_id_to_stack_deltas inner map (zero extra BPF maps). The bit is set only after
+// bpf_perf_event_output succeeds; if the perf buffer is full, it stays unset so a later
+// sample can retry. Concurrent first hits across CPUs write the same bit into an otherwise
+// immutable field, and Go-side ReportUncoveredFile deduplicates under its mutex.
+static inline EBPF_INLINE bool report_uncovered_file(struct pt_regs *ctx, u64 exe_id)
+{
+  void *inner_map = bpf_map_lookup_elem(&exe_id_to_stack_deltas, &exe_id);
+  if (!inner_map) {
+    return false;
+  }
+
+  u32 metaIdx          = 0;
+  StackDeltaMeta *meta = bpf_map_lookup_elem(inner_map, &metaIdx);
+  if (!meta) {
+    return false;
+  }
+
+  if (meta->numPages & STACK_DELTA_META_UNCOVERED_REPORTED) {
+    return false;
+  }
+
+  UncoveredFileEvent event = {
+    .header = {.event_type = EVENT_TYPE_UNCOVERED_FILE},
+    .pad    = 0,
+    .exeID  = exe_id,
+  };
+  int ret = bpf_perf_event_output(ctx, &report_events, BPF_F_CURRENT_CPU, &event, sizeof(event));
+  if (ret < 0) {
+    DEBUG_PRINT("report_uncovered_file failed to send event for %lx: %d", exe_id, ret);
+    return false;
+  }
+
+  meta->numPages |= STACK_DELTA_META_UNCOVERED_REPORTED;
+  return true;
+}
+#endif // !TESTING_COREDUMP
+
 // Return the per-cpu record for the running chain. As each per-cpu
 // array only has 1 entry, we hard-code 0 as the key. The return value can
 // never be NULL; checks only exist to pass the verifier.

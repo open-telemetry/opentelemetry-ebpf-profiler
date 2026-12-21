@@ -710,6 +710,9 @@ const (
 	// Number of thread context attaches replacing the export of another ELF file in the same process, whether or not of the same name
 	IDThreadContextExportConflict = 321
 
+	// Number of uncovered stack deltas (PC outside extracted unwind ranges) in the native unwinder
+	IDUnwindNativeErrStackDeltaUncovered = 322
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 322
+	IDMax = 323
 )

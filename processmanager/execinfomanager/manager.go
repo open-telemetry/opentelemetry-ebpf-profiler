@@ -4,9 +4,14 @@
 package execinfomanager // import "go.opentelemetry.io/ebpf-profiler/processmanager/execinfomanager"
 
 import (
+	"cmp"
+	"debug/elf"
 	"errors"
 	"fmt"
+	"math"
+	"math/bits"
 	"os"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -160,6 +165,11 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 		}
 	}
 
+	var execRanges []execRange
+	if ef, errx := elfRef.GetELF(); errx == nil {
+		execRanges = extractExecLoadRanges(ef)
+	}
+
 	// Re-take the lock and check whether another thread beat us to
 	// inserting the data while we were waiting for the write lock.
 	state = mgr.state.WLock()
@@ -173,7 +183,7 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 	}
 
 	// Load the data into BPF maps.
-	numEntries, err := state.loadDeltas(fileID, intervalData)
+	numEntries, err := state.loadDeltas(fileID, intervalData, execRanges)
 	if err != nil {
 		mgr.deferredFileIDs.Add(fileID, libpf.Void{})
 		return ExecutableInfo{}, fmt.Errorf("failed to load deltas: %w", err)
@@ -191,12 +201,36 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 			Data:     interpData,
 			LibcInfo: libcInfo,
 		},
+		fileName:   elfRef.FileName(),
 		numEntries: numEntries,
 		rc:         1,
 	}
 	state.executables[fileID] = info
 
 	return info.ExecutableInfo, nil
+}
+
+// ReportUncoveredFile logs a diagnostic warning at most once per loaded FileID when eBPF
+// encounters a sampled PC in an uncovered unwind gap (STACK_DELTA_UNCOVERED).
+// FileID is the canonical identity; the recorded fileName is descriptive metadata captured
+// on first load and may not be unique if the same binary is mapped from multiple paths.
+// Returns true if a diagnostic was newly reported, false if already reported or unknown.
+func (mgr *ExecutableInfoManager) ReportUncoveredFile(fileID host.FileID) bool {
+	state := mgr.state.WLock()
+	defer mgr.state.WUnlock(&state)
+
+	info, ok := state.executables[fileID]
+	if !ok {
+		log.Debugf("Uncovered unwind gap reported for unknown/unloaded FileID 0x%016x", uint64(fileID))
+		return false
+	}
+	if info.uncoveredReported {
+		return false
+	}
+	info.uncoveredReported = true
+	log.Warnf("Executable %q (FileID 0x%016x) has sampled PCs in uncovered unwind gaps; native stack traces may be truncated",
+		info.fileName, uint64(fileID))
+	return true
 }
 
 // DecRef decrements the reference counter of the executable being tracked.
@@ -348,18 +382,85 @@ func (state *executableInfoManagerState) detectAndLoadInterpData(
 	}
 }
 
+// execRange represents an executable PT_LOAD segment virtual address interval [start, end).
+type execRange struct {
+	start uint64
+	end   uint64
+}
+
+func extractExecLoadRanges(ef *pfelf.File) []execRange {
+	if ef == nil {
+		return nil
+	}
+	var ranges []execRange
+	for i := range ef.Progs {
+		p := &ef.Progs[i]
+		if p.Type != elf.PT_LOAD || p.Flags&elf.PF_X == 0 || p.Filesz == 0 {
+			continue
+		}
+		end, overflow := bits.Add64(p.Vaddr, p.Filesz, 0)
+		if overflow != 0 || end <= p.Vaddr {
+			continue
+		}
+		ranges = append(ranges, execRange{
+			start: p.Vaddr,
+			end:   end,
+		})
+	}
+	return normalizeExecRanges(ranges)
+}
+
+// normalizeExecRanges drops empty/inverted intervals, sorts by start address,
+// and coalesces overlapping or adjacent executable ranges so multi-segment gap
+// splitting operates on strictly disjoint intervals.
+func normalizeExecRanges(ranges []execRange) []execRange {
+	if len(ranges) == 0 {
+		return nil
+	}
+	out := make([]execRange, 0, len(ranges))
+	for _, r := range ranges {
+		if r.end > r.start {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.SortFunc(out, func(a, b execRange) int {
+		if c := cmp.Compare(a.start, b.start); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.end, b.end)
+	})
+	merged := out[:1]
+	for _, r := range out[1:] {
+		last := &merged[len(merged)-1]
+		if r.start <= last.end {
+			if r.end > last.end {
+				last.end = r.end
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return merged
+}
+
 // loadDeltas converts the sdtypes.StackDelta to StackDelta and passes that to
 // the ebpf interface to be loaded to kernel maps, building a page descriptor
 // for every 64kB page covering the deltas.
 func (state *executableInfoManagerState) loadDeltas(
 	fileID host.FileID,
 	intervals *sdtypes.IntervalData,
+	execRanges []execRange,
 ) (uint32, error) {
 	numDeltas := intervals.NumDeltas
 	if numDeltas == 0 {
 		// If no deltas are extracted, cache the result but don't reserve memory in BPF maps.
 		return 0, nil
 	}
+
+	execRanges = normalizeExecRanges(execRanges)
 
 	// Encode the unwind-info. The page descriptors are built in the same loop:
 	// each descriptor covers one 64kB page and points to the range of the
@@ -458,12 +559,57 @@ func (state *executableInfoManagerState) loadDeltas(
 		if err != nil {
 			return 0, err
 		}
-		// Check if blocks are far apart or last block
-		if blockIndex+1 == len(intervals.Blocks) ||
-			block.End+sdtypes.MinimumGap < intervals.Blocks[blockIndex+1].Start {
+		// Check if blocks are far apart or last block.
+		// Split [block.End, nextStart) across every executable PT_LOAD | PF_X segment
+		// it intersects: executable intersections wider than MinimumGap are marked
+		// UNCOVERED, while non-executable holes, short alignment stubs (<= MinimumGap),
+		// and trailing addresses past the last executable segment remain INVALID.
+		hasNext := blockIndex+1 < len(intervals.Blocks)
+		nextStart := uint64(math.MaxUint64)
+		if hasNext {
+			nextStart = intervals.Blocks[blockIndex+1].Start
+		}
+		if !hasNext || (block.End < nextStart && nextStart-block.End > sdtypes.MinimumGap) {
 			invalid := uint16(support.DeltaCommandFlag | support.UnwindCommandInvalid)
-			if err := addDelta(block.End, invalid, sdtypes.UnwindInfoInvalid, false); err != nil {
-				return 0, err
+			uncovered := uint16(support.DeltaCommandFlag | support.UnwindCommandUncovered)
+			cur := block.End
+
+			for _, seg := range execRanges {
+				if seg.end <= cur {
+					continue
+				}
+				if seg.start >= nextStart {
+					break
+				}
+				if cur < seg.start {
+					gapEnd := min(seg.start, nextStart)
+					if err := addDelta(cur, invalid, sdtypes.UnwindInfoInvalid, false); err != nil {
+						return 0, err
+					}
+					cur = gapEnd
+				}
+				if cur >= nextStart {
+					break
+				}
+				segEnd := min(seg.end, nextStart)
+				if cur < segEnd {
+					command := invalid
+					info := sdtypes.UnwindInfoInvalid
+					if segEnd-cur > sdtypes.MinimumGap {
+						command = uncovered
+						info = sdtypes.UnwindInfoUncovered
+					}
+					if err := addDelta(cur, command, info, false); err != nil {
+						return 0, err
+					}
+					cur = segEnd
+				}
+			}
+
+			if cur < nextStart {
+				if err := addDelta(cur, invalid, sdtypes.UnwindInfoInvalid, false); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
@@ -537,6 +683,11 @@ func (state *executableInfoManagerState) unloadDeltas(fileID host.FileID, numEnt
 type entry struct {
 	// ExecutableInfo is the public portion of the EIM entry.
 	ExecutableInfo
+	// fileName is a descriptive path captured on first AddOrIncRef for diagnostics.
+	fileName string
+	// uncoveredReported tracks whether an uncovered-gap diagnostic has already been
+	// logged for this loaded FileID (protected by mgr.state mutex).
+	uncoveredReported bool
 	// numEntries is the size of the stack delta map, or zero if there is none.
 	numEntries uint32
 	// rc determines in how many processes this executable is currently loaded.

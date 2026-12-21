@@ -323,6 +323,11 @@
     "description": "Native: The instruction pointer is in a non-executable VMA"
   },
   {
+    "id": 4021,
+    "name": "native_stack_delta_uncovered",
+    "description": "Native: The instruction pointer falls in an uncovered gap with no extracted unwind info"
+  },
+  {
     "id": 5000,
     "name": "v8_bad_fp",
     "description": "V8: Encountered a bad frame pointer during V8 unwinding"
