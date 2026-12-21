@@ -1309,6 +1309,74 @@ func TestDerivedTypeCopiesPerSampleValues(t *testing.T) {
 	assert.Equal(t, []int64{10, 1, 1}, derivedCount.Samples().At(0).Values().AsRaw())
 }
 
+// TestGenerateSnapshots verifies that snapshots export as instant profiles at
+// the collection end with their values, and that a buffered event moves only
+// the event profiles.
+func TestGenerateSnapshots(t *testing.T) {
+	d, err := New(nil)
+	require.NoError(t, err)
+
+	inuse := &samples.TypeMetadata{
+		SampleTypes: []samples.SampleType{
+			{Type: "inuse_space", Unit: "bytes"},
+			{Type: "inuse_objects", Unit: "count"},
+		},
+		ReportValues:      true,
+		OmitThreadContext: true,
+	}
+	mapping := libpf.NewFrameMapping(libpf.FrameMappingData{
+		File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
+			FileID:   libpf.NewFileID(15, 16),
+			FileName: libpf.Intern("/bin/heap-app"),
+		}),
+	})
+	frames := singleFrameTrace(libpf.NativeFrame, mapping, 0x1234, "", libpf.NullString, 0)
+	buffered := testCollectionStart.Add(-time.Second)
+	tree := samples.TraceEventsTree{
+		{ExecutablePath: libpf.Intern("/bin/heap-app")}: samples.ResourceToProfiles{
+			Events: map[*samples.TypeMetadata]samples.SampleToEvents{
+				profileTypeOffCPU: {{}: &samples.TraceEvents{
+					Frames:     frames,
+					Timestamps: []uint64{uint64(buffered.UnixNano())},
+					Values:     []int64{10},
+				}},
+			},
+			Snapshots: map[*samples.TypeMetadata]samples.SampleToEvents{
+				inuse: {{}: &samples.TraceEvents{Frames: frames, Values: []int64{4096, 7}}},
+				// The row count of a type without ReportValues.
+				profileTypeSampling: {{}: &samples.TraceEvents{Frames: frames, Values: []int64{2}}},
+			},
+		},
+	}
+
+	profiles, err := testGenerate(d, tree, "agent", "v1")
+	require.NoError(t, err)
+	checkConformance(t, profiles)
+
+	profs := profiles.ResourceProfiles().At(0).ScopeProfiles().At(0).Profiles()
+	require.Equal(t, 4, profs.Len())
+	strings := profiles.Dictionary().StringTable()
+	want := map[string][]int64{
+		"off_cpu": {10}, "inuse_space": {4096}, "inuse_objects": {7}, "samples": {2},
+	}
+	for i := range profs.Len() {
+		prof := profs.At(i)
+		sampleType := strings.At(int(prof.SampleType().TypeStrindex()))
+		require.Equal(t, 1, prof.Samples().Len())
+		sample := prof.Samples().At(0)
+		assert.Equal(t, want[sampleType], sample.Values().AsRaw(), sampleType)
+		if sampleType == "off_cpu" {
+			assert.Equal(t, pcommon.NewTimestampFromTime(buffered), prof.Time())
+			assert.Equal(t, uint64(testCollectionEnd.Sub(buffered)), prof.DurationNano())
+			assert.Equal(t, 1, sample.TimestampsUnixNano().Len())
+			continue
+		}
+		assert.Equal(t, pcommon.NewTimestampFromTime(testCollectionEnd), prof.Time(), sampleType)
+		assert.Zero(t, prof.DurationNano(), sampleType)
+		assert.Zero(t, sample.TimestampsUnixNano().Len(), sampleType)
+	}
+}
+
 // TestGeneratePeriod verifies that each profile carries its own sample type's
 // Period, including the profiles emitted from a multi-sample-type event, and
 // that sample types without a Period emit none.
