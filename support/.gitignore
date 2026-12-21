@@ -1,3 +1,4 @@
 *.test
 initramfs*.cpio
 initramfs*.manifest
+ebpf/tracer_integration.ebpf.*
