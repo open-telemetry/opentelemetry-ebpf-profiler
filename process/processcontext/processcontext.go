@@ -138,6 +138,8 @@ func read(addr libpf.Address, pid libpf.PID, rm remotememory.RemoteMemory,
 // rechecks the timestamp. A zero or changed timestamp signals a concurrent
 // update, which read retries. Payload errors are deferred until this check
 // passes so torn reads are retried rather than reported as invalid context.
+// Signature and version are checked before the timestamp so a stale address
+// is rejected rather than read as unchanged.
 func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMemory,
 	lastPublishedAtNs uint64,
 ) (Info, error) {
@@ -146,6 +148,13 @@ func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMe
 		return Info{}, fmt.Errorf("%w: %w",
 			errInvalidContext, err)
 	}
+
+	hdr, err := readHeader(rm, mappingAddr)
+	if err != nil {
+		return Info{}, fmt.Errorf("%w: %w",
+			errInvalidContext, err)
+	}
+
 	if monotonicPublishedAtNs == 0 {
 		return Info{}, errConcurrentUpdate
 	}
@@ -154,15 +163,16 @@ func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMe
 		return Info{}, errNoUpdate
 	}
 
-	hdr, err := readHeader(rm, mappingAddr)
-	if err != nil {
-		return Info{}, fmt.Errorf("%w: %w",
-			errInvalidContext, err)
+	var ctx *processcontextpb.ProcessContext
+	var ctxErr error
+	if hdr.PayloadSize == 0 || hdr.PayloadSize > maxPayloadSize {
+		ctxErr = fmt.Errorf("invalid payload size: %d bytes (max %d)",
+			hdr.PayloadSize, maxPayloadSize)
+	} else {
+		ctx, ctxErr = readPayload(rm, hdr)
 	}
-
-	ctx, ctxErr := readPayload(rm, hdr)
-	// Deferred: the read may have failed only because of a concurrent update
-	// between the header and the payload, which the timestamp recheck detects.
+	// Deferred: the header or payload may be torn by a concurrent update,
+	// which the timestamp recheck detects.
 
 	monotonicPublishedAtNs2, err := readTimestamp(rm, mappingAddr)
 	if err != nil {
@@ -264,7 +274,7 @@ func readTimestamp(rm remotememory.RemoteMemory, headerAddr libpf.Address) (uint
 	return ts, nil
 }
 
-// readHeader reads and validates the 32-byte ProcessContext header.
+// readHeader reads the 32-byte ProcessContext header and checks its signature and version.
 func readHeader(rm remotememory.RemoteMemory, headerAddr libpf.Address) (header, error) {
 	var hdr header
 	if err := rm.Read(headerAddr, pfunsafe.FromPointer(&hdr)); err != nil {
@@ -278,11 +288,6 @@ func readHeader(rm remotememory.RemoteMemory, headerAddr libpf.Address) (header,
 	if hdr.Version != supportedVersion {
 		return header{}, fmt.Errorf("invalid version: got %d, want %d",
 			hdr.Version, supportedVersion)
-	}
-
-	if hdr.PayloadSize == 0 || hdr.PayloadSize > maxPayloadSize {
-		return header{}, fmt.Errorf("invalid payload size: %d bytes (max %d)",
-			hdr.PayloadSize, maxPayloadSize)
 	}
 
 	return hdr, nil

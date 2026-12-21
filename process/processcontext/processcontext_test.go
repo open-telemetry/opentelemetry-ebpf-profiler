@@ -245,6 +245,24 @@ func TestProcessContext_Read(t *testing.T) {
 			errorSubstring: "signature",
 		},
 		{
+			name: "zero-filled memory",
+			setupMock: func(mock *mockReader) {
+				mock.writeAt(uint64(mappingAddr), make([]byte, unsafe.Sizeof(header{})))
+			},
+			expectedErr:    errInvalidContext,
+			errorSubstring: "signature",
+		},
+		{
+			name: "invalid signature with old timestamp",
+			setupMock: func(mock *mockReader) {
+				header := createHeader("INVALID!", supportedVersion, 100, 0x2000, 123456787)
+				mock.writeAt(uint64(mappingAddr), header)
+			},
+			lastPublishedAtNs: 123456788,
+			expectedErr:       errInvalidContext,
+			errorSubstring:    "signature",
+		},
+		{
 			name: "invalid version",
 			setupMock: func(mock *mockReader) {
 				headerAddr := uint64(mappingAddr)
