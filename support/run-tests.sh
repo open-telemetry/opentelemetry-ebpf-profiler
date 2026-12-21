@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run prebuilt integration tests on one or more kernels.
 # Requires qemu-system-$QEMU_ARCH; needs bluebox or Go when --initramfs is not
-# used. Missing kernel images are downloaded from Cilium using Docker.
+# used. Missing kernel images are downloaded from Cilium with crane or Go.
 # --initramfs <path> reuses a prebuilt initramfs (with sibling .manifest) as
 # the first argument instead of generating one.
 
@@ -62,19 +62,22 @@ download_kernel() (
   then
     echo "Kernel image $kernel_dir/vmlinuz is missing or empty; falling back to ghcr.io/cilium/ci-kernels:$kernel_version" >&2
   fi
-  command -v docker >/dev/null || fail "Docker is required to download kernel $kernel_version (see support/README.md)"
+  if command -v crane >/dev/null; then
+    crane=(crane)
+  elif command -v go >/dev/null; then
+    # GOARCH= keeps crane itself running on the host despite a cross GOARCH.
+    crane=(env GOARCH= go run github.com/google/go-containerregistry/cmd/crane@v0.22.1)
+  else
+    fail "crane or go is required to download kernel $kernel_version (see support/README.md)"
+  fi
   # The caller checks this function's status, so failures must return explicitly.
   mkdir -p "$kernel_dir" || return
-  # Serialize downloads: concurrent `docker buildx build` runs race to boot a
-  # stopped docker-container builder.
-  exec {lock_fd}>"$kern_dir/.download.lock" || return
-  flock "$lock_fd" || return
   download_dir="$(mktemp -d "$kernel_dir/.download.XXXXXX")" || return
   trap 'rm -rf "$download_dir"' EXIT
 
   echo "Downloading Linux $kernel_version for $kernel_arch"
-  echo "FROM ghcr.io/cilium/ci-kernels:$kernel_version" |
-    docker buildx build --platform "linux/$kernel_arch" --quiet --pull --output "$download_dir" - || return
+  "${crane[@]}" export --platform "linux/$kernel_arch" "ghcr.io/cilium/ci-kernels:$kernel_version" - |
+    tar -x -C "$download_dir" boot/vmlinuz || return
   mv "$download_dir/boot/vmlinuz" "$kernel_dir/vmlinuz"
 )
 
