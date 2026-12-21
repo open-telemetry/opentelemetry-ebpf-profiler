@@ -404,6 +404,9 @@ func (impl *ebpfMapsImpl) SupportsLPMTrieBatchOperations() bool {
 // RemoveReportedPID removes a PID from the reported_pids eBPF map. The kernel component will
 // place a PID in this map before it reports it to Go for further processing.
 func (impl *ebpfMapsImpl) RemoveReportedPID(pid libpf.PID) {
+	// The context refresh key only matters on PID reuse. do_process_free deletes it on
+	// exit. In PID namespace translation mode, where that hook is skipped, a stale token
+	// only defers a refresh within its backoff window.
 	key := uint32(pid)
 	_ = impl.ReportedPIDs.Delete(unsafe.Pointer(&key))
 }

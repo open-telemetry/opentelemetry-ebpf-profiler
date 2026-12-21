@@ -22,6 +22,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
 	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	processcontextpb "go.opentelemetry.io/proto/slim/otlp/processcontext/v1development"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -137,6 +138,8 @@ func read(addr libpf.Address, pid libpf.PID, rm remotememory.RemoteMemory,
 // rechecks the timestamp. A zero or changed timestamp signals a concurrent
 // update, which read retries. Payload errors are deferred until this check
 // passes so torn reads are retried rather than reported as invalid context.
+// Signature and version are checked before the timestamp so a stale address
+// is rejected rather than read as unchanged.
 func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMemory,
 	lastPublishedAtNs uint64,
 ) (Info, error) {
@@ -145,6 +148,13 @@ func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMe
 		return Info{}, fmt.Errorf("%w: %w",
 			errInvalidContext, err)
 	}
+
+	hdr, err := readHeader(rm, mappingAddr)
+	if err != nil {
+		return Info{}, fmt.Errorf("%w: %w",
+			errInvalidContext, err)
+	}
+
 	if monotonicPublishedAtNs == 0 {
 		return Info{}, errConcurrentUpdate
 	}
@@ -153,15 +163,16 @@ func readOnce(mappingAddr libpf.Address, pid libpf.PID, rm remotememory.RemoteMe
 		return Info{}, errNoUpdate
 	}
 
-	hdr, err := readHeader(rm, mappingAddr)
-	if err != nil {
-		return Info{}, fmt.Errorf("%w: %w",
-			errInvalidContext, err)
+	var ctx *processcontextpb.ProcessContext
+	var ctxErr error
+	if hdr.PayloadSize == 0 || hdr.PayloadSize > maxPayloadSize {
+		ctxErr = fmt.Errorf("invalid payload size: %d bytes (max %d)",
+			hdr.PayloadSize, maxPayloadSize)
+	} else {
+		ctx, ctxErr = readPayload(rm, hdr)
 	}
-
-	ctx, ctxErr := readPayload(rm, hdr)
-	// Deferred: the read may have failed only because of a concurrent update
-	// between the header and the payload, which the timestamp recheck detects.
+	// Deferred: the header or payload may be torn by a concurrent update,
+	// which the timestamp recheck detects.
 
 	monotonicPublishedAtNs2, err := readTimestamp(rm, mappingAddr)
 	if err != nil {
@@ -214,23 +225,11 @@ func Resolve(
 			return old
 		}
 	} else {
-		// Workaround for a CodeQL warning about uint64 -> uintptr (libpf.Address) overflow.
-		addr := libpf.Address(mappingAddr & uint64(^libpf.Address(0)))
-
-		info, err := read(addr, pid, rm, old.publishedAtNs, 0)
-		switch {
-		case err == nil:
+		info, err := Refresh(mappingAddr, pid, rm, old)
+		if err == nil {
 			return info
-		case errors.Is(err, errNoUpdate):
-			return old
-		case errors.Is(err, errConcurrentUpdate):
-			// Retries are exhausted, so prefer the previous context over dropping it.
-			if old.valid {
-				return old
-			}
-		default:
-			log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
 		}
+		log.Debugf("Failed to read ProcessContext for PID %d: %v", pid, err)
 	}
 
 	// No context to read from at this point, so env vars are all there is.
@@ -239,6 +238,25 @@ func Resolve(
 		log.Debugf("Partial resource attributes: %v", err)
 	}
 	return Info{ResourceAttrs: env, valid: true}
+}
+
+// Refresh reads the context at mappingAddr, returning old when nothing newer is readable.
+func Refresh(mappingAddr uint64, pid libpf.PID, rm remotememory.RemoteMemory, old Info) (Info, error) {
+	// Workaround for a CodeQL warning about uint64 -> uintptr (libpf.Address) overflow.
+	addr := libpf.Address(mappingAddr & uint64(^libpf.Address(0)))
+
+	info, err := read(addr, pid, rm, old.publishedAtNs, 0)
+	switch {
+	case err == nil:
+		return info, nil
+	case errors.Is(err, errNoUpdate):
+		return old, nil
+	case old.valid && (errors.Is(err, errConcurrentUpdate) || errors.Is(err, unix.ESRCH)):
+		// Retries are exhausted or the process exited, so prefer the previous
+		// context over dropping it.
+		return old, nil
+	}
+	return Info{}, err
 }
 
 func IsContextMapping(isExecutable bool, mappingPath string) bool {
@@ -256,7 +274,7 @@ func readTimestamp(rm remotememory.RemoteMemory, headerAddr libpf.Address) (uint
 	return ts, nil
 }
 
-// readHeader reads and validates the 32-byte ProcessContext header.
+// readHeader reads the 32-byte ProcessContext header and checks its signature and version.
 func readHeader(rm remotememory.RemoteMemory, headerAddr libpf.Address) (header, error) {
 	var hdr header
 	if err := rm.Read(headerAddr, pfunsafe.FromPointer(&hdr)); err != nil {
@@ -270,11 +288,6 @@ func readHeader(rm remotememory.RemoteMemory, headerAddr libpf.Address) (header,
 	if hdr.Version != supportedVersion {
 		return header{}, fmt.Errorf("invalid version: got %d, want %d",
 			hdr.Version, supportedVersion)
-	}
-
-	if hdr.PayloadSize == 0 || hdr.PayloadSize > maxPayloadSize {
-		return header{}, fmt.Errorf("invalid payload size: %d bytes (max %d)",
-			hdr.PayloadSize, maxPayloadSize)
 	}
 
 	return hdr, nil
