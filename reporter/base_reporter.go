@@ -6,6 +6,7 @@ package reporter // import "go.opentelemetry.io/ebpf-profiler/reporter"
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -135,14 +136,14 @@ func (b *baseReporter) SetSnapshotSource(source samples.SnapshotSource) {
 //
 // Snapshot rows describe the state of a process at one instant rather than
 // individual events, so they carry no thread, CPU or per-event timestamp. Their
-// SampleKey holds only the trace hash, and ts (the collection interval end) is
-// used as the single timestamp.
-func (b *baseReporter) mergeSnapshots(tree samples.TraceEventsTree, ts time.Time) {
+// SampleKey holds the trace hash, the trace and span IDs and the sample
+// attributes. Rows that differ in one of these do not merge. Rows with the same
+// key add up because a sample without timestamps has one value per sample type.
+func (b *baseReporter) mergeSnapshots(tree samples.TraceEventsTree) {
 	if b.snapshotSource == nil {
 		return
 	}
 
-	timestamp := uint64(ts.UnixNano())
 	for _, sp := range b.snapshotSource.ProduceSnapshots() {
 		if sp.ProfileType == nil {
 			log.Warnf("Skipping snapshot profile with no profile type")
@@ -150,33 +151,48 @@ func (b *baseReporter) mergeSnapshots(tree samples.TraceEventsTree, ts time.Time
 		}
 		for _, row := range sp.Samples {
 			events := b.snapshotEventsFor(tree, sp.ProfileType, row)
-			sampleKey := samples.SampleKey{Hash: row.TraceHash}
-			meta := &samples.TraceEventMeta{
-				ProfileType:   sp.ProfileType,
-				ContextValues: row.ContextValues,
+			sampleKey := samples.SampleKey{
+				Hash:    row.TraceHash,
+				TraceID: row.TraceID,
+				SpanID:  row.SpanID,
 			}
-			if existing, ok := events[sampleKey]; ok {
-				values, err := appendEventValues(existing.Values, meta)
-				if err != nil {
-					log.Warnf("Skipping snapshot sample: %v", err)
-					continue
-				}
-				existing.Timestamps = append(existing.Timestamps, timestamp)
-				existing.Values = values
-				continue
+			// Equivalent() of an empty set is not zero. Rows without attributes
+			// keep the zero key.
+			if row.SampleAttrs.Len() > 0 {
+				sampleKey.SampleAttrs = row.SampleAttrs.Equivalent()
 			}
-			values, err := appendEventValues(nil, meta)
+			values, err := snapshotValues(sp.ProfileType, row)
 			if err != nil {
 				log.Warnf("Skipping snapshot sample: %v", err)
 				continue
 			}
+			if existing, ok := events[sampleKey]; ok {
+				for i, v := range values {
+					existing.Values[i] += v
+				}
+				continue
+			}
 			events[sampleKey] = &samples.TraceEvents{
-				Frames:     row.Frames,
-				Timestamps: []uint64{timestamp},
-				Values:     values,
+				SampleAttrs: row.SampleAttrs,
+				Frames:      row.Frames,
+				Values:      values,
 			}
 		}
 	}
+}
+
+// snapshotValues returns the values of row. Without ReportValues a row counts as
+// one, as a timestamp does in an event profile.
+func snapshotValues(profileType *samples.TypeMetadata,
+	row samples.SnapshotSample,
+) ([]int64, error) {
+	if !profileType.ReportValues {
+		return slices.Repeat([]int64{1}, len(profileType.SampleTypes)), nil
+	}
+	return appendEventValues(nil, &samples.TraceEventMeta{
+		ProfileType:   profileType,
+		ContextValues: row.ContextValues,
+	})
 }
 
 // snapshotEventsFor returns the SampleToEvents map for row's resource and
@@ -191,12 +207,14 @@ func (b *baseReporter) snapshotEventsFor(tree samples.TraceEventsTree,
 		rtp = samples.ResourceToProfiles{
 			EnvVars:       row.EnvVars,
 			ResourceAttrs: row.ResourceAttrs,
-			Events:        make(map[*samples.TypeMetadata]samples.SampleToEvents),
 		}
 	}
-	if _, ok := rtp.Events[profileType]; !ok {
-		rtp.Events[profileType] = make(samples.SampleToEvents)
+	if rtp.Snapshots == nil {
+		rtp.Snapshots = make(map[*samples.TypeMetadata]samples.SampleToEvents)
+	}
+	if _, ok := rtp.Snapshots[profileType]; !ok {
+		rtp.Snapshots[profileType] = make(samples.SampleToEvents)
 	}
 	tree[row.ResourceKey] = rtp
-	return rtp.Events[profileType]
+	return rtp.Snapshots[profileType]
 }

@@ -61,15 +61,3 @@ func (b *BytesView) PinAt(offs int64, minLen int) ([]byte, PinHandle, error) {
 
 // Unpin is a no-op.
 func (b *BytesView) Unpin(h PinHandle) {}
-
-var _ StableViewer = &BytesView{}
-
-// StableViewAt returns a zero-copy view of length bytes starting at offs,
-// or nil if the range is out of bounds.
-func (b *BytesView) StableViewAt(offs int64, length int) []byte {
-	if offs < 0 || length <= 0 || offs >= int64(len(b.data)) ||
-		len(b.data)-int(offs) < length {
-		return nil
-	}
-	return b.data[offs : offs+int64(length)]
-}

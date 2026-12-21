@@ -222,3 +222,47 @@ func TestPostHandleTraceGetsResource(t *testing.T) {
 	require.Equal(t, envVars, hooks.got.EnvVars)
 	require.Equal(t, attrs.Equivalent(), hooks.got.ResourceAttrs.Equivalent())
 }
+
+type spanHooks struct {
+	pre, post TraceContext
+}
+
+func (h *spanHooks) PreHandleTrace(ctx *TraceContext) bool {
+	h.pre = *ctx
+	return true
+}
+
+func (h *spanHooks) PostHandleTrace(ctx *TraceContext, _ *libpf.Trace) { h.post = *ctx }
+
+// TestTraceHooksGetSpan makes sure that both hooks get the trace and span IDs
+// of the trace record.
+func TestTraceHooksGetSpan(t *testing.T) {
+	capture := &traceCapture{}
+	pm, _ := newTestWorkerPM(t, capture)
+	hooks := &spanHooks{}
+	originID, err := pm.origins.Register(&OriginEntry{
+		Meta: &samples.TypeMetadata{
+			SampleTypes:  []samples.SampleType{{Type: "samples", Unit: "count"}},
+			AppendValues: samples.AppendFirstContextValue,
+		},
+		Hooks: hooks,
+	})
+	require.NoError(t, err)
+
+	traceID := libpf.TraceID{0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0x8,
+		0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf, 0x10}
+	spanID := libpf.SpanID{0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18}
+	record := testRecord(t, originID, 123)
+	var header support.Trace
+	copy(pfunsafe.FromPointer(&header), record)
+	header.Trace_id = traceID
+	header.Span_id = spanID
+	copy(record, pfunsafe.FromPointer(&header))
+
+	require.NoError(t, pm.HandleTraceSync(record))
+
+	require.Equal(t, traceID, hooks.pre.TraceID)
+	require.Equal(t, spanID, hooks.pre.SpanID)
+	require.Equal(t, traceID, hooks.post.TraceID)
+	require.Equal(t, spanID, hooks.post.SpanID)
+}

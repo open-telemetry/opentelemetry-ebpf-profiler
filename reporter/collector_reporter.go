@@ -58,7 +58,7 @@ func (r *CollectorReporter) Start(ctx context.Context) error {
 	ctx, cancelReporting := context.WithCancel(ctx)
 
 	r.runLoop.Start(ctx, r.cfg.ReportInterval, r.cfg.ReportJitter, func() {
-		if err := r.reportProfile(ctx); err != nil {
+		if err := r.reportProfile(ctx, false); err != nil {
 			log.Errorf("Request failed: %v", err)
 		}
 	}, func() {
@@ -77,8 +77,16 @@ func (r *CollectorReporter) Start(ctx context.Context) error {
 	return nil
 }
 
+// Flush exports buffered events without probe snapshots.
+func (r *CollectorReporter) Flush(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.reportProfile(ctx, true)
+}
+
 // reportProfile creates and sends out a profile.
-func (r *CollectorReporter) reportProfile(ctx context.Context) error {
+func (r *CollectorReporter) reportProfile(ctx context.Context, skipSnapshots bool) error {
 	traceEventsPtr := r.traceEvents.WLock()
 	reportedEvents := (*traceEventsPtr)
 	newEvents := make(samples.TraceEventsTree)
@@ -89,8 +97,11 @@ func (r *CollectorReporter) reportProfile(ctx context.Context) error {
 	r.traceEvents.WUnlock(&traceEventsPtr)
 
 	// Snapshot samples from probes join the event tree before generation so
-	// they travel the same export path as event-driven samples.
-	r.mergeSnapshots(reportedEvents, collectionEndTime)
+	// they travel the same export path as event-driven samples. Skip
+	// snapshots after the probes are unloaded.
+	if !skipSnapshots {
+		r.mergeSnapshots(reportedEvents)
+	}
 
 	profiles, err := r.pdata.Generate(reportedEvents, r.name, r.version,
 		collectionStartTime, collectionEndTime)

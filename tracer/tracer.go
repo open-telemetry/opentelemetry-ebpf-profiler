@@ -54,6 +54,9 @@ const (
 	// ProbabilisticThresholdMax defines the upper bound of the probabilistic profiling
 	// threshold.
 	ProbabilisticThresholdMax = 100
+
+	// DefaultSamplesPerSecond is the default rate of the frequency based sampling.
+	DefaultSamplesPerSecond = 20
 )
 
 // PIDNamespaceTranslationMode controls which PID namespaces are translated.
@@ -169,9 +172,9 @@ type Tracer struct {
 	// associated eBPF maps.
 	processManager *pm.ProcessManager
 
-	// traceReaderWG tracks the trace event reader goroutines; Close waits
-	// for them before stopping the process manager.
-	traceReaderWG sync.WaitGroup
+	// monitorsWG tracks the monitor goroutines. Close waits for them before stopping
+	// the process manager, so each must exit on a context from runCtx.
+	monitorsWG sync.WaitGroup
 
 	// triggerPIDProcessing is used as manual trigger channel to request immediate
 	// processing of pending PIDs. This is requested on notifications from eBPF code
@@ -400,6 +403,14 @@ func NewTracer(ctx context.Context, cfg *Config) (*Tracer, error) {
 	return tracer, nil
 }
 
+// runCtx returns a context canceled by either ctx or Close, so goroutines started with
+// a caller context do not outlive Close.
+func (t *Tracer) runCtx(ctx context.Context) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	context.AfterFunc(t.lifecycleCtx, cancel)
+	return ctx
+}
+
 // Close provides functionality for Tracer to perform cleanup tasks.
 // NOTE: Close may be called multiple times in succession.
 func (t *Tracer) Close() {
@@ -430,8 +441,8 @@ func (t *Tracer) Close() {
 	}
 	t.hooks.WUnlock(&h)
 
-	// Stop the trace event readers: they may still be submitting traces.
-	t.traceReaderWG.Wait()
+	// The monitors may still be calling into the process manager.
+	t.monitorsWG.Wait()
 	t.processManager.Close()
 	t.kernelSymbolizer.Close()
 	t.signalDone()
@@ -486,9 +497,8 @@ func initializeMapsAndPrograms(kmod *kallsyms.Module, cfg *Config, origins *pm.O
 		}
 	}()
 
-	// Use the specification of the first exe_id_to_Y_stack_deltas inner map
-	// as template for further updates.
-	innerMapTemplate := coll.Maps["exe_id_to_8_stack_deltas"].InnerMap.Copy()
+	// Template for the per-executable inner maps of exe_id_to_stack_deltas.
+	innerMapTemplate := coll.Maps["exe_id_to_stack_deltas"].InnerMap.Copy()
 
 	// Since we load maps individually with cebpf.NewMap, we must manually propagate
 	// variable values back into the map spec contents before creating the maps.
@@ -544,7 +554,8 @@ func initializeMapsAndPrograms(kmod *kallsyms.Module, cfg *Config, origins *pm.O
 	// the probe unwinders only depend on already loaded maps. Collect the load jobs
 	// of both so that all of them are verified by the kernel concurrently.
 	var perfJobs, probeJobs []progEntry
-	perfJobs, err = perfUnwinderJobs(coll, ebpfMaps["perf_progs"], tailCallProgs)
+	perfJobs, err = perfUnwinderJobs(coll, ebpfMaps["perf_progs"], tailCallProgs,
+		cfg.SamplesPerSecond > 0)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to prepare perf eBPF programs: %v", err)
 	}
@@ -743,8 +754,6 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 
 	adaption["pid_page_to_mapping_info"] = 1 << uint32(pidPageMappingInfoSize+cfg.MapScaleFactor)
 
-	adaption["exe_id_to_stackdelta_meta"] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
-
 	// Allow for 1s of 'burst' trace data (sizing by Trace length worst-case).
 	// As CPU hot-plugging during runtime is currently not supported use the number of online CPUs
 	// rather than runtime.NumCPU(), which only reflects the CPUs this process may be scheduled on
@@ -753,13 +762,17 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 	if err != nil {
 		return fmt.Errorf("failed to determine online CPUs: %v", err)
 	}
-	ringbufSize := uint64(cfg.SamplesPerSecond * len(onlineCPUs) * support.Sizeof_TraceWithData)
+	ringbufRate := cfg.SamplesPerSecond
+	if ringbufRate == 0 {
+		// shortcut: probes share this ring buffer but their rate is unknown when it is
+		// created, as with samples_per_second > 0; size it for the default rate until
+		// probes can declare one.
+		ringbufRate = DefaultSamplesPerSecond
+	}
+	ringbufSize := uint64(ringbufRate * len(onlineCPUs) * support.Sizeof_TraceWithData)
 	adaption["trace_events"] = uint32(min(util.NextPowerOfTwo(ringbufSize), 1<<31))
 
-	for i := support.StackDeltaBucketSmallest; i <= support.StackDeltaBucketLargest; i++ {
-		mapName := fmt.Sprintf("exe_id_to_%d_stack_deltas", i)
-		adaption[mapName] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
-	}
+	adaption["exe_id_to_stack_deltas"] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
 
 	noPrealloc := probeNoPrealloc()
 
@@ -795,8 +808,7 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 			log.Debugf("Size of eBPF map %s: %v", mapName, newSize)
 			mapSpec.MaxEntries = newSize
 		}
-		if noPrealloc && strings.HasPrefix(mapName, "exe_id_to_") &&
-			strings.HasSuffix(mapName, "_stack_deltas") {
+		if noPrealloc && mapName == "exe_id_to_stack_deltas" {
 			mapSpec.Flags |= features.BPF_F_NO_PREALLOC
 		}
 		ebpfMap, err := cebpf.NewMap(mapSpec)
@@ -865,8 +877,9 @@ func progSpecForJob(coll *cebpf.CollectionSpec, job ProgLoaderHelper,
 
 // perfUnwinderJobs collects the load jobs for all perf eBPF programs and their tail
 // call targets. It only prepares the jobs, it does not load anything into the kernel.
+// The sampling entry program is only needed if frequency based sampling is enabled.
 func perfUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
-	tailCallProgs []ProgLoaderHelper,
+	tailCallProgs []ProgLoaderHelper, samplingEnabled bool,
 ) ([]progEntry, error) {
 	progs := make([]ProgLoaderHelper, len(tailCallProgs)+3)
 	copy(progs, tailCallProgs)
@@ -886,7 +899,7 @@ func perfUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 		ProgLoaderHelper{
 			Name:             "native_tracer_entry",
 			NoTailCallTarget: true,
-			Enable:           true,
+			Enable:           samplingEnabled,
 		})
 
 	jobs := make([]progEntry, 0, len(progs))
@@ -1289,6 +1302,7 @@ func (t *Tracer) eBPFMetricsCollector(
 // StartMapMonitors starts goroutines for collecting metrics and monitoring eBPF
 // maps for tracepoints, new traces, trace count updates and unknown PCs.
 func (t *Tracer) StartMapMonitors(ctx context.Context) error {
+	ctx = t.runCtx(ctx)
 	onlineCPUs, err := onlineCPUsOnce()
 	if err != nil {
 		return fmt.Errorf("failed to get online cpus: %w", err)
@@ -1307,7 +1321,7 @@ func (t *Tracer) StartMapMonitors(ctx context.Context) error {
 	}
 
 	pidEvents := make([]pidEvent, 0)
-	periodiccaller.StartWithManualTrigger(ctx, t.intervals.MonitorInterval(),
+	periodiccaller.StartWithManualTriggerTracked(ctx, &t.monitorsWG, t.intervals.MonitorInterval(),
 		t.triggerPIDProcessing, func(_ bool) bool {
 			t.enableEvent(support.EventTypeGenericPID)
 			err := t.monitorPIDEventsMap(&pidEvents)
@@ -1340,7 +1354,7 @@ func (t *Tracer) StartMapMonitors(ctx context.Context) error {
 	previousMetricValue := make([]metrics.MetricValue, len(translateIDs))
 
 	if metrics.Enabled() {
-		periodiccaller.Start(ctx, t.intervals.MonitorInterval(), func() {
+		periodiccaller.StartTracked(ctx, &t.monitorsWG, t.intervals.MonitorInterval(), func() {
 			metrics.AddSlice(eventMetricCollector())
 			metrics.AddSlice(traceEventMetricCollector())
 			metrics.AddSlice(t.eBPFMetricsCollector(translateIDs, previousMetricValue))
@@ -1366,6 +1380,10 @@ func terminatePerfEvents(events []*perf.Event) {
 // entry point is always the native tracer. The native tracer will determine when to invoke the
 // interpreter tracers based on address range information.
 func (t *Tracer) AttachTracer(targetCPUs []int) error {
+	if t.samplesPerSecond == 0 {
+		return errors.New("frequency based sampling is disabled (samples_per_second is 0)")
+	}
+
 	tracerProg, ok := t.ebpfProgs["native_tracer_entry"]
 	if !ok {
 		return errors.New("entry program is not available")
@@ -1476,15 +1494,16 @@ func (t *Tracer) probabilisticProfile(interval time.Duration, threshold uint) {
 
 // StartProbabilisticProfiling periodically runs probabilistic profiling.
 func (t *Tracer) StartProbabilisticProfiling(ctx context.Context) {
+	ctx = t.runCtx(ctx)
 	metrics.Add(metrics.IDProbProfilingInterval,
 		metrics.MetricValue(t.probabilisticInterval.Seconds()))
 
 	// Run a single iteration of probabilistic profiling to avoid needing
-	// to wait for the first interval to pass with periodiccaller.Start()
+	// to wait for the first interval to pass with periodiccaller.StartTracked()
 	// before getting called.
 	t.probabilisticProfile(t.probabilisticInterval, t.probabilisticThreshold)
 
-	periodiccaller.Start(ctx, t.probabilisticInterval, func() {
+	periodiccaller.StartTracked(ctx, &t.monitorsWG, t.probabilisticInterval, func() {
 		t.probabilisticProfile(t.probabilisticInterval, t.probabilisticThreshold)
 	})
 }

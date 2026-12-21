@@ -117,7 +117,7 @@ func (r *profilesReceiver) Start(ctx context.Context, host component.Host) error
 }
 
 // Shutdown the receiver.
-func (r *profilesReceiver) Shutdown(_ context.Context) error {
+func (r *profilesReceiver) Shutdown(ctx context.Context) error {
 	var shutdownErr error
 	for _, probe := range r.probes {
 		shutdownErr = errors.Join(shutdownErr, probe.Unload())
@@ -125,6 +125,10 @@ func (r *profilesReceiver) Shutdown(_ context.Context) error {
 	r.probes = nil
 
 	r.stopProfiler()
+
+	if r.reporter != nil {
+		shutdownErr = errors.Join(shutdownErr, r.reporter.Flush(ctx))
+	}
 
 	if r.opts.onShutdown != nil {
 		shutdownErr = errors.Join(shutdownErr, r.opts.onShutdown())
@@ -172,17 +176,22 @@ func (r *profilesReceiver) startProfiler(ctx context.Context, host component.Hos
 	metrics.Add(metrics.IDProcPIDStartupMs, metrics.MetricValue(time.Since(now).Milliseconds()))
 	log.Debug("Completed initial PID listing")
 
-	// Attach our tracer to the perf event
-	if err := trc.AttachTracer(r.cfg.PinnedCPUIDs); err != nil {
-		return fmt.Errorf("failed to attach to perf event: %w", err)
-	}
-	log.Info("Attached tracer program")
+	if r.cfg.SamplesPerSecond > 0 {
+		// Attach our tracer to the perf event
+		if err := trc.AttachTracer(r.cfg.PinnedCPUIDs); err != nil {
+			return fmt.Errorf("failed to attach to perf event: %w", err)
+		}
+		log.Info("Attached tracer program")
 
-	if r.cfg.ProbabilisticThreshold < tracer.ProbabilisticThresholdMax {
-		trc.StartProbabilisticProfiling(ctx)
-		log.Info("Enabled probabilistic profiling")
-	} else if err := trc.EnableProfiling(); err != nil {
-		return fmt.Errorf("failed to enable perf events: %w", err)
+		if r.cfg.ProbabilisticThreshold < tracer.ProbabilisticThresholdMax {
+			trc.StartProbabilisticProfiling(ctx)
+			log.Info("Enabled probabilistic profiling")
+		} else if err := trc.EnableProfiling(); err != nil {
+			return fmt.Errorf("failed to enable perf events: %w", err)
+		}
+	} else {
+		log.Info("Tracer program not attached as samples_per_second is 0, " +
+			"stack collection must be triggered externally")
 	}
 
 	if err := trc.AttachSchedMonitor(); err != nil {

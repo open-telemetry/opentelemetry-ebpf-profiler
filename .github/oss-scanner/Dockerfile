@@ -1,4 +1,4 @@
-FROM golang:1.27-trixie@sha256:ca6998586c00a2d9337f4ba25f3548ca39a5973b3f15e3d8353ed46fbb330fa2
+FROM golang:1.27-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
 
 # clang-17 rebuilds the eBPF blobs (support/ebpf/tracer.ebpf.*) so that changes to the C code can be built and checked.
 # The coredump tests build the C code with cgo and the test fixtures need a native gcc and binutils.

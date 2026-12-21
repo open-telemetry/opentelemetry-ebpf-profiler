@@ -251,6 +251,159 @@ func TestReader_InitFromView(t *testing.T) {
 	})
 }
 
+func TestReader_SeekWithinBufferedData(t *testing.T) {
+	data := make([]byte, 256)
+	for i := range data {
+		data[i] = byte(i)
+	}
+	cached, err := readatbuf.New(bytes.NewReader(data), 64, 4)
+	require.NoError(t, err)
+
+	t.Run("OwnedBuffer", func(t *testing.T) {
+		r := Reader{}
+		r.Init(cached, 0, int64(len(data)))
+		defer r.Release()
+
+		buf := make([]byte, 8)
+		_, err := r.Read(buf)
+		require.NoError(t, err)
+		require.False(t, r.zeroCopy)
+		require.Equal(t, data[:8], buf)
+
+		// Seek backwards within the buffered data.
+		_, err = r.Seek(3, io.SeekStart)
+		require.NoError(t, err)
+		buf = make([]byte, 5)
+		_, err = r.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, data[3:8], buf)
+	})
+
+	t.Run("AfterDirectRead", func(t *testing.T) {
+		large := make([]byte, 1024*1024)
+		for i := range large {
+			large[i] = byte(i ^ i>>8 ^ i>>16)
+		}
+		r := Reader{}
+		r.Init(libpf.NewBytesView(large), 0, int64(len(large)))
+		defer r.Release()
+
+		_, err := r.ReadByte()
+		require.NoError(t, err)
+		_, err = r.Discard(r.nlim - r.pos)
+		require.NoError(t, err)
+
+		buf := make([]byte, 200*1024)
+		start := r.Tell()
+		n, err := r.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, len(buf), n)
+		require.Equal(t, large[start:start+int64(n)], buf)
+
+		pos := r.Tell() - 100
+		require.Equal(t, start+int64(n)-100, pos)
+		_, err = r.Seek(pos, io.SeekStart)
+		require.NoError(t, err)
+		require.Equal(t, pos, r.Tell())
+		b, err := r.ReadN(100)
+		require.NoError(t, err)
+		require.Equal(t, large[pos:pos+100], b)
+	})
+
+	t.Run("SectionLimitsBufferedData", func(t *testing.T) {
+		r := Reader{}
+		r.Init(cached, 0, int64(len(data)))
+		defer r.Release()
+
+		buf := make([]byte, 8)
+		_, err := r.Read(buf)
+		require.NoError(t, err)
+
+		// A section shorter than the buffered data: nlim < nbuf.
+		require.NoError(t, r.StartSection(16))
+		require.Less(t, r.nlim, r.nbuf)
+
+		// Seeking within the section is served from the buffer.
+		_, err = r.Seek(8, io.SeekStart)
+		require.NoError(t, err)
+		b, err := r.ReadByte()
+		require.NoError(t, err)
+		require.Equal(t, data[8], b)
+
+		// Seeking to the section end is valid; reads return EOF.
+		_, err = r.Seek(24, io.SeekStart)
+		require.NoError(t, err)
+		s, err := r.ReadString(0)
+		require.ErrorIs(t, err, io.EOF)
+		require.Empty(t, s)
+
+		// Seeking into the section overhang must not leave the read
+		// position beyond nlim: ReadSlice and SearchSlice slice the
+		// buffer as [pos:nlim] and would panic.
+		_, err = r.Seek(100, io.SeekStart)
+		require.NoError(t, err)
+		s, err = r.ReadString(0)
+		require.ErrorIs(t, err, io.EOF)
+		require.Empty(t, s)
+
+		// EndSection recovers the outer section.
+		r.EndSection()
+		out := make([]byte, 0, len(data))
+		buf = make([]byte, 7)
+		for {
+			n, err := r.Read(buf)
+			out = append(out, buf[:n]...)
+			if err == io.EOF {
+				break
+			}
+			require.NoError(t, err)
+		}
+		require.Equal(t, data[100:256], out)
+	})
+}
+
+func TestReader_LargeReadInSection(t *testing.T) {
+	data := make([]byte, 1024*1024)
+	for i := range data {
+		data[i] = byte(i ^ i>>8 ^ i>>16)
+	}
+	const sectionLen = 100 * 1024
+
+	t.Run("EOFAtSectionEnd", func(t *testing.T) {
+		r := Reader{}
+		r.Init(libpf.NewBytesView(data), 0, int64(len(data)))
+		defer r.Release()
+		require.NoError(t, r.StartSection(sectionLen))
+
+		out, err := io.ReadAll(io.Reader(&r))
+		require.NoError(t, err)
+		require.Equal(t, data[:sectionLen], out)
+
+		buf := make([]byte, maxBufferSize)
+		n, err := r.Read(buf)
+		require.Zero(t, n)
+		require.ErrorIs(t, err, io.EOF)
+
+		r.EndSection()
+		n, err = r.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, data[sectionLen:sectionLen+n], buf[:n])
+	})
+
+	t.Run("SeekPastSectionEnd", func(t *testing.T) {
+		r := Reader{}
+		r.Init(libpf.NewBytesView(data), 0, int64(len(data)))
+		defer r.Release()
+		require.NoError(t, r.StartSection(1000))
+
+		_, err := r.Seek(5000, io.SeekStart)
+		require.NoError(t, err)
+		n, err := r.Read(make([]byte, 2*maxBufferSize))
+		require.Zero(t, n)
+		require.ErrorIs(t, err, io.EOF)
+	})
+}
+
 func TestReader_InitSlideView(t *testing.T) {
 	data := make([]byte, 4096)
 	for i := range data {

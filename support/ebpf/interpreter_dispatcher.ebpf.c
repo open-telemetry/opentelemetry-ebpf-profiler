@@ -5,6 +5,7 @@
 #include "bpfdefs.h"
 #include "go_runtime.h"
 #include "kernel.h"
+#include "nodejs_thread_context.h"
 #include "tracemgmt.h"
 #include "tsd.h"
 #include "types.h"
@@ -181,7 +182,8 @@ static EBPF_INLINE void maybe_add_otel_span_trace_id(Trace *trace)
 }
 
 // maybe_add_thread_context_info copies the interrupted thread's trace context
-// and attribute payload, published through otel_thread_ctx_v1, into trace.
+// and attribute payload, published through otel_thread_ctx_v1 or
+// otel_thread_ctx_nodejs_v1, into trace.
 static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
 {
   ThreadContextProcInfo *proc = bpf_map_lookup_elem(&thread_context_procs, &trace->pid);
@@ -202,8 +204,22 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
     return;
   }
 
-  void *thread_context_buf_ptr;
-  TLSReadResult rc = tls_read_var(&proc->tls, (void *)tsd_base, &thread_context_buf_ptr);
+  void *thread_context_buf_ptr = NULL;
+  NodeThreadCtx node_ctx;
+  TLSReadResult rc;
+  switch (proc->schema) {
+  case THREAD_CTX_SCHEMA_TLSDESC:
+    rc = tls_read_var(
+      &proc->tls, (void *)tsd_base, &thread_context_buf_ptr, sizeof(thread_context_buf_ptr));
+    break;
+  case THREAD_CTX_SCHEMA_NODEJS:
+    rc = tls_read_var(&proc->tls, (void *)tsd_base, &node_ctx, sizeof(node_ctx));
+    if (rc == TLS_READ_OK) {
+      thread_context_buf_ptr = node_tc_record(&node_ctx);
+    }
+    break;
+  default: return;
+  }
   if (rc != TLS_READ_OK) {
     // TLS_READ_ABSENT is no failure: glibc allocates a thread's block for a
     // dlopen'd module on its first access.
@@ -211,20 +227,25 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
       // On top of the metricID_UnwindErrBadDTVRead tls_read_var counts on the
       // DTV arm, to attribute the failure to its consumer.
       increment_metric(metricID_UnwindThreadContextErrReadTlsPtr);
-      DEBUG_PRINT("Failed to read the thread context pointer");
+      DEBUG_PRINT("Failed to read the thread context thread-local");
     }
     return;
   }
 
   // Null until the thread publishes, which must not count as a read error.
   if (!thread_context_buf_ptr) {
-    DEBUG_PRINT("Thread context unpublished: null TLS pointer");
+    DEBUG_PRINT("Thread context unpublished: no record");
+    return;
+  }
+  // OTEP #4947 requires the record to be 2-byte aligned.
+  if ((u64)thread_context_buf_ptr & 1) {
+    DEBUG_PRINT("Thread context buffer misaligned, skipping");
     return;
   }
 
   // Per OTEP #4947 only the owning thread writes the buffer, and that is the
   // thread we interrupted, so no write races these reads. valid flags a write
-  // interrupted midway.
+  // interrupted midway, or a Node.js record whose span ended.
   ThreadContextBuf thread_context_buf;
   if (bpf_probe_read_user(
         &thread_context_buf, sizeof(thread_context_buf), thread_context_buf_ptr)) {
@@ -233,8 +254,10 @@ static EBPF_INLINE void maybe_add_thread_context_info(Trace *trace)
     return;
   }
 
-  if (!thread_context_buf.valid) {
-    DEBUG_PRINT("Thread context buffer mid-update, skipping");
+  // OTEP #4947 reserves every value but 1. Rejecting them also guards the
+  // Node.js walk against reporting IDs from memory it mis-stepped into.
+  if (thread_context_buf.valid != 1) {
+    DEBUG_PRINT("Thread context buffer invalid, skipping");
     return;
   }
 
@@ -327,12 +350,13 @@ static EBPF_INLINE bool go_labels_get_from_slice(PerCPURecord *record, void *lab
     return false;
   }
 
-  // Convert the data from the scratch array to event label data payload
+  // Convert the data from the scratch array to event label data payload.
+  // Break on len, not num, or clang drops the constant bound older verifiers need.
   bool ret = false;
-  for (u64 i = 0; i < 2 * MAX_GO_LABELS; i += 2) {
-    if (i >= num)
+  for (u64 i = 0; i < MAX_GO_LABELS; i++) {
+    if (i >= labels_slice.len)
       break;
-    if (!golabel_push(&record->trace, &record->goLabels[i], &record->goLabels[i + 1]))
+    if (!golabel_push(&record->trace, &record->goLabels[2 * i], &record->goLabels[2 * i + 1]))
       goto done;
   }
   ret = true;

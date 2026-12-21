@@ -3,10 +3,11 @@
 
 package processmanager // import "go.opentelemetry.io/ebpf-profiler/processmanager"
 
-// This file is the only place that should access pidToProcessInfo.
-// The map is used to synchronize state between eBPF maps and process
-// manager. The access needs to stay here so the interaction between
-// these two components can be audited to be consistent.
+// This file is the only place that should modify pidToProcessInfo and the
+// per-process state. The map is used to synchronize state between eBPF maps
+// and process manager. The modifications need to stay here so the interaction
+// between these two components can be audited to be consistent. Other files
+// only read the attached interpreters with pm.mu held.
 
 // The public functions in this file are restricted to be used from the
 // HA/tracer and tools/coredump modules only.
@@ -100,21 +101,12 @@ func (pm *ProcessManager) assignLibcInfo(pid libpf.PID, libcInfo *libc.LibcInfo)
 	info.libcInfo = &newLibcInfo
 
 	// Update the tsdInfo to interpreters that are already attached
-	for _, instance := range pm.interpreters[pid] {
-		if err := instance.UpdateLibcInfo(pm.ebpf, pid, newLibcInfo); err != nil {
+	for _, ai := range info.attachedInterpreters() {
+		if err := ai.instance.UpdateLibcInfo(pm.ebpf, pid, newLibcInfo); err != nil {
 			log.Errorf("Failed to update PID %v LibcInfo: %v",
 				pid, err)
 		}
 	}
-}
-
-// getLibcInfo retrieves the LibcInfo of given PID
-// Caller must hold pm.mu read lock.
-func (pm *ProcessManager) getLibcInfo(pid libpf.PID) *libc.LibcInfo {
-	if info, ok := pm.pidToProcessInfo[pid]; ok {
-		return info.libcInfo
-	}
-	return nil
 }
 
 // getOrCreateProcessInfo returns the processInfo for a PID.
@@ -159,19 +151,6 @@ func (pm *ProcessManager) getOrCreateProcessInfo(pid libpf.PID,
 	return info
 }
 
-// assignInterpreter will update the interpreters maps with given interpreter.Instance.
-// Caller is responsible to hold pm.mu write lock to avoid race conditions.
-func (pm *ProcessManager) assignInterpreter(pid libpf.PID, key util.OnDiskFileIdentifier,
-	instance interpreter.Instance,
-) {
-	if _, ok := pm.interpreters[pid]; !ok {
-		// This is the very first interpreter entry for this process.
-		// So we need to initialize the structure first.
-		pm.interpreters[pid] = make(map[util.OnDiskFileIdentifier]interpreter.Instance)
-	}
-	pm.interpreters[pid][key] = instance
-}
-
 // updatePIDAnonymousMappingInterest rewrites the dummy pid_page_to_mapping_info entry
 // to indicate whether anonymous executable mappings are relevant for the PID.
 func (pm *ProcessManager) updatePIDAnonymousMappingInterest(pid libpf.PID, enabled bool) error {
@@ -197,14 +176,19 @@ func (pm *ProcessManager) updatePIDAnonymousMappingInterest(pid libpf.PID, enabl
 // The caller is responsible to hold the ProcessManager lock to avoid race conditions.
 // Returns the updated anonymous executable mapping interest state for the PID.
 func (pm *ProcessManager) handleNewInterpreter(pr process.Process, bias libpf.Address,
-	oid util.OnDiskFileIdentifier, data interpreter.Data, anonymousMappingsWanted bool) (bool, error) {
+	odfi util.OnDiskFileIdentifier, data interpreter.Data, anonymousMappingsWanted bool) (bool, error) {
 	// The same interpreter can be found multiple times under various different
 	// circumstances. Check if this is already handled.
 	pid := pr.PID()
-	if _, ok := pm.interpreters[pid]; ok {
-		if _, ok := pm.interpreters[pid][oid]; ok {
-			return anonymousMappingsWanted, nil
-		}
+	info, ok := pm.pidToProcessInfo[pid]
+	if !ok {
+		// The process was removed concurrently.
+		return anonymousMappingsWanted, nil
+	}
+	if slices.ContainsFunc(info.attachedInterpreters(), func(ai attachedInterpreter) bool {
+		return ai.odfi == odfi
+	}) {
+		return anonymousMappingsWanted, nil
 	}
 	// Slow path: Interpreter detection or attachment needed
 	instance, err := data.Attach(pm.ebpf, pid, bias, pr.GetRemoteMemory())
@@ -214,9 +198,14 @@ func (pm *ProcessManager) handleNewInterpreter(pr process.Process, bias libpf.Ad
 	}
 
 	log.Debugf("Attached to %v interpreter in PID %v", data, pid)
-	pm.assignInterpreter(pid, oid, instance)
+	// Copy-on-write: SynchronizeProcess reads the slice without the lock.
+	old := info.attachedInterpreters()
+	interpreters := make([]attachedInterpreter, len(old)+1)
+	copy(interpreters, old)
+	interpreters[len(old)] = attachedInterpreter{odfi: odfi, instance: instance}
+	info.setAttachedInterpreters(interpreters)
 
-	if libcInfo := pm.getLibcInfo(pid); libcInfo != nil {
+	if libcInfo := info.libcInfo; libcInfo != nil {
 		err = instance.UpdateLibcInfo(pm.ebpf, pid, *libcInfo)
 		if err != nil {
 			log.Errorf("Failed to update PID %v LibcInfo: %v", pid, err)
@@ -368,29 +357,34 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 		return false
 	}
 
-	if _, ok := pm.interpreters[pid]; !ok {
+	info, ok := pm.pidToProcessInfo[pid]
+	if !ok {
 		return false
 	}
 
-	anonymousMappingsWanted := false
-	for key, instance := range pm.interpreters[pid] {
-		if _, ok := interpretersValid[key]; ok {
-			anonymousMappingsWanted = anonymousMappingsWanted || instance.UsesAnonymousMappings()
+	interpreters := info.attachedInterpreters()
+	numRemoved := 0
+	for _, ai := range interpreters {
+		if _, ok := interpretersValid[ai.odfi]; ok {
 			continue
 		}
-		if err := instance.Detach(pm.ebpf, pid); err != nil {
-			log.Errorf("Failed to unload interpreter for PID %d: %v",
-				pid, err)
+		numRemoved++
+		if err := ai.instance.Detach(pm.ebpf, pid); err != nil {
+			log.Errorf("Failed to unload %T interpreter for PID %d at 0x%x: %v",
+				ai.instance, pid, ai.odfi, err)
 		}
-		delete(pm.interpreters[pid], key)
 	}
-
-	if len(pm.interpreters[pid]) == 0 {
-		// There are no longer any mapped interpreters in the process, therefore we can
-		// remove the entry.
-		delete(pm.interpreters, pid)
+	if numRemoved > 0 {
+		// Copy-on-write, see handleNewInterpreter.
+		interpreters = make([]attachedInterpreter, 0, len(interpreters)-numRemoved)
+		for _, ai := range info.attachedInterpreters() {
+			if _, ok := interpretersValid[ai.odfi]; ok {
+				interpreters = append(interpreters, ai)
+			}
+		}
+		info.setAttachedInterpreters(interpreters)
 	}
-	return anonymousMappingsWanted
+	return usesAnonymousMappings(interpreters)
 }
 
 var errInvalidVirtualAddress = errors.New("invalid ELF virtual address")
@@ -687,17 +681,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	if updateProcessMeta {
 		oldProcessContext = processcontext.Info{}
 	}
-	var numInterpreters int
-	collectAnonymousMappings := false
-	if intrp, ok := pm.interpreters[pid]; ok {
-		numInterpreters = len(intrp)
-		for _, instance := range intrp {
-			if instance.UsesAnonymousMappings() {
-				collectAnonymousMappings = true
-				break
-			}
-		}
-	}
+	interpreters := info.attachedInterpreters()
+	numInterpreters := len(interpreters)
+	collectAnonymousMappings := usesAnonymousMappings(interpreters)
 	previousAnonymousMappingsWanted := collectAnonymousMappings
 	pm.mu.Unlock()
 
@@ -752,8 +738,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 
 		if mappingNeeded {
 			var fm libpf.FrameMapping
+			identity := mappingIdentity(&m)
 			if oldm, ok := mpRemove[m.Vaddr]; ok {
-				if oldm.Length == m.Length && oldm.Device == m.Device && oldm.Inode == m.Inode {
+				if oldm.identity == identity {
 					delete(mpRemove, m.Vaddr)
 					fm = oldm.FrameMapping
 				}
@@ -779,11 +766,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 				interpretersValid[key] = libpf.Void{}
 
 				mappings = append(mappings, Mapping{
-					Vaddr:        libpf.Address(m.Vaddr),
-					Length:       m.Length,
-					Device:       m.Device,
-					Inode:        m.Inode,
 					FrameMapping: fm,
+					Vaddr:        libpf.Address(m.Vaddr),
+					identity:     identity,
 				})
 				if newMapping {
 					mpAdd = append(mpAdd, &mappings[len(mappings)-1])
@@ -797,13 +782,29 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	elapsed := time.Since(start)
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
+	if errors.Is(err, process.ErrCallbackStopped) {
+		// Defensive: the current callback does not stop early, but the
+		// IterateMappings contract allows it. Treat as non-fatal and
+		// continue with whatever mappings were collected so far.
+		err = nil
+	}
+
+	// The error paths below keep the interpreters attached in the callback.
+	if collectAnonymousMappings != previousAnonymousMappingsWanted {
+		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
+			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
+		} else {
+			previousAnonymousMappingsWanted = collectAnonymousMappings
+		}
+	}
+
 	if err != nil {
+		// newFrameMapping took a reference on the executable of each new mapping.
+		// The branches below discard this read, so nothing else would drop them.
+		for _, m := range mpAdd {
+			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+		}
 		switch {
-		case errors.Is(err, process.ErrCallbackStopped):
-			// Defensive: the current callback does not stop early, but the
-			// IterateMappings contract allows it. Treat as non-fatal and
-			// continue with whatever mappings were collected so far.
-			err = nil
 		case os.IsPermission(err):
 			// Ignore the synchronization completely in case of permission
 			// error. This implies the process is still alive, but we cannot
@@ -887,12 +888,12 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		}
 		info.processContext = newProcessContextInfo
 	}
-	interpreters := pm.interpreters[pid]
+	interpreters = info.attachedInterpreters()
 	pm.mu.Unlock()
 
 	// Synchronize all interpreters with updated mappings
-	for _, instance := range interpreters {
-		err := instance.SynchronizeMappings(pm.ebpf, pm.exeReporter, pr, interpreterMappings.mappings())
+	for _, ai := range interpreters {
+		err := ai.instance.SynchronizeMappings(pm.ebpf, pm.exeReporter, pr, interpreterMappings.mappings())
 		if err != nil {
 			if alive, _ := isPIDLive(pid); alive {
 				log.Debugf("Failed to handle new anonymous mapping for PID %d: %v", pid, err)
@@ -1048,16 +1049,14 @@ func (pm *ProcessManager) processedUntil(watermark times.KTime) {
 		}
 
 		log.Debugf("PID %v deleted", pid)
-		delete(pm.pidToProcessInfo, pid)
-
-		for _, instance := range pm.interpreters[pid] {
-			if err2 := instance.Detach(pm.ebpf, pid); err2 != nil {
+		for _, ai := range pm.pidToProcessInfo[pid].attachedInterpreters() {
+			if err2 := ai.instance.Detach(pm.ebpf, pid); err2 != nil {
 				err = errors.Join(err,
 					fmt.Errorf("failed to handle interpreted process exit for PID %d: %v",
 						pid, err2))
 			}
 		}
-		delete(pm.interpreters, pid)
+		delete(pm.pidToProcessInfo, pid)
 		delete(pm.exitEvents, pid)
 		log.Debugf("PID %v exit latency %v ms", pid, (nowKTime-pidExitKTime)/1e6)
 	}

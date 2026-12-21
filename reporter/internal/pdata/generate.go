@@ -83,7 +83,7 @@ func (p *Pdata) Generate(tree samples.TraceEventsTree,
 	attrMgr := samples.NewAttrTableManager(stringSet, dic.AttributeTable())
 
 	for resource, toEvents := range tree {
-		if len(toEvents.Events) == 0 {
+		if len(toEvents.Events) == 0 && len(toEvents.Snapshots) == 0 {
 			continue
 		}
 
@@ -98,49 +98,22 @@ func (p *Pdata) Generate(tree samples.TraceEventsTree,
 		sp.SetSchemaUrl(semconv.SchemaURL)
 
 		for profileType, events := range toEvents.Events {
-			if len(events) == 0 || len(profileType.SampleTypes) == 0 {
-				// Do not append empty profiles.
-				continue
-			}
-
-			// Every emitted profile shares the same event and sample structure.
-			// With more than one sample type, materialize one key order so cloned
-			// samples stay aligned while each profile selects its column from the
-			// flat event-major Values array. A single profile can iterate directly.
-			valueWidth := len(profileType.SampleTypes)
-			var keys []samples.SampleKey
-			order := maps.Keys(events)
-			if valueWidth > 1 {
-				keys = slices.Collect(order)
-				order = slices.Values(keys)
-			}
-
-			prof := sp.Profiles().AppendEmpty()
-			if err := p.setProfile(dic, attrMgr,
+			if err := p.appendProfiles(dic, attrMgr,
 				stringSet, funcSet, mappingSet, stackSet, locationSet, linkSet,
-				profileType, profileType.SampleTypes[0], 0, valueWidth,
-				events, order, prof, collectionStartTime, collectionEndTime); err != nil {
+				sp, profileType, profileType.ReportValues, events,
+				collectionStartTime, collectionEndTime); err != nil {
 				return profiles, err
 			}
-
-			// CopyTo deep-copies the sample into the additional profile because pdata
-			// samples cannot be shared between profiles. This reuses the resolved stack,
-			// links, timestamps, and attributes without repeating frame processing; the
-			// copied value slice's capacity is reused below for the selected value column.
-			for i := 1; i < valueWidth; i++ {
-				sampleType := profileType.SampleTypes[i]
-				dp := sp.Profiles().AppendEmpty()
-				p.initProfileMeta(stringSet, dp,
-					sampleType,
-					collectionStartTime, collectionEndTime)
-				src := prof.Samples()
-				for j, k := range keys {
-					s := dp.Samples().AppendEmpty()
-					src.At(j).CopyTo(s)
-					if profileType.ReportValues {
-						setSampleValues(s, events[k].Values, i, valueWidth)
-					}
-				}
+		}
+		// Snapshots describe the state at the collection end. A zero duration
+		// marks their profiles as instant. Their samples have no timestamps, so
+		// they always carry values.
+		for profileType, events := range toEvents.Snapshots {
+			if err := p.appendProfiles(dic, attrMgr,
+				stringSet, funcSet, mappingSet, stackSet, locationSet, linkSet,
+				sp, profileType, true, events,
+				collectionEndTime, collectionEndTime); err != nil {
+				return profiles, err
 			}
 		}
 	}
@@ -164,6 +137,70 @@ func (p *Pdata) Generate(tree samples.TraceEventsTree,
 	}
 
 	return profiles, nil
+}
+
+// appendProfiles adds one profile per sample type of profileType to
+// scopeProfiles.
+func (p *Pdata) appendProfiles(
+	dic pprofile.ProfilesDictionary,
+	attrMgr *samples.AttrTableManager,
+	stringSet orderedset.OrderedSet[string],
+	funcSet orderedset.OrderedSet[funcInfo],
+	mappingSet orderedset.OrderedSet[libpf.FrameMapping],
+	stackSet orderedset.OrderedSet[stackInfo],
+	locationSet orderedset.OrderedSet[locationInfo],
+	linkSet orderedset.OrderedSet[linkInfo],
+	scopeProfiles pprofile.ScopeProfiles,
+	profileType *samples.TypeMetadata,
+	reportValues bool,
+	events samples.SampleToEvents,
+	profileStart, profileEnd time.Time,
+) error {
+	if len(events) == 0 || len(profileType.SampleTypes) == 0 {
+		// Do not append empty profiles.
+		return nil
+	}
+
+	// Every emitted profile shares the same event and sample structure.
+	// With more than one sample type, materialize one key order so cloned
+	// samples stay aligned while each profile selects its column from the
+	// flat event-major Values array. A single profile can iterate directly.
+	valueWidth := len(profileType.SampleTypes)
+	var keys []samples.SampleKey
+	order := maps.Keys(events)
+	if valueWidth > 1 {
+		keys = slices.Collect(order)
+		order = slices.Values(keys)
+	}
+
+	prof := scopeProfiles.Profiles().AppendEmpty()
+	if err := p.setProfile(dic, attrMgr,
+		stringSet, funcSet, mappingSet, stackSet, locationSet, linkSet,
+		profileType, reportValues, profileType.SampleTypes[0], 0, valueWidth,
+		events, order, prof, profileStart, profileEnd); err != nil {
+		return err
+	}
+
+	// CopyTo deep-copies the sample into the additional profile because pdata
+	// samples cannot be shared between profiles. This reuses the resolved stack,
+	// links, timestamps, and attributes without repeating frame processing. The
+	// copied value slice's capacity is reused below for the selected value column.
+	for i := 1; i < valueWidth; i++ {
+		sampleType := profileType.SampleTypes[i]
+		dp := scopeProfiles.Profiles().AppendEmpty()
+		p.initProfileMeta(stringSet, dp,
+			sampleType,
+			profileStart, profileEnd)
+		src := prof.Samples()
+		for j, k := range keys {
+			s := dp.Samples().AppendEmpty()
+			src.At(j).CopyTo(s)
+			if reportValues {
+				setSampleValues(s, events[k].Values, i, valueWidth)
+			}
+		}
+	}
+	return nil
 }
 
 // initProfileMeta sets a profile's metadata: the period and sample type from
@@ -199,6 +236,7 @@ func (p *Pdata) setProfile(
 	locationSet orderedset.OrderedSet[locationInfo],
 	linkSet orderedset.OrderedSet[linkInfo],
 	profileType *samples.TypeMetadata,
+	reportValues bool,
 	sampleType samples.SampleType,
 	valueIndex, valueWidth int,
 	events samples.SampleToEvents,
@@ -221,7 +259,7 @@ func (p *Pdata) setProfile(
 
 		sample.TimestampsUnixNano().FromRaw(traceInfo.Timestamps)
 
-		if profileType.ReportValues {
+		if reportValues {
 			setSampleValues(sample, traceInfo.Values, valueIndex, valueWidth)
 		}
 
@@ -319,8 +357,9 @@ func (p *Pdata) setProfile(
 		}
 		sample.SetStackIndex(stackIdx)
 
-		// Labels plus the three thread context attributes.
-		sample.AttributeIndices().EnsureCapacity(len(traceInfo.Labels) + 3)
+		// Labels, sample attributes and the three thread context attributes.
+		sample.AttributeIndices().EnsureCapacity(len(traceInfo.Labels) +
+			traceInfo.SampleAttrs.Len() + 3)
 
 		for key, value := range traceInfo.Labels {
 			attrKey, ok := labelKeys[key]
@@ -331,6 +370,10 @@ func (p *Pdata) setProfile(
 				labelKeys[key] = attrKey
 			}
 			attrMgr.AppendOptionalString(sample.AttributeIndices(), attrKey, value.String())
+		}
+
+		for iter := traceInfo.SampleAttrs.Iter(); iter.Next(); {
+			attrMgr.AppendAttribute(sample.AttributeIndices(), iter.Attribute())
 		}
 
 		if !profileType.OmitThreadContext {

@@ -22,6 +22,8 @@ REPRODUCIBLE_PREFIX := .
 TARGET_ARCH ?= $(NATIVE_ARCH)
 
 TRACER_NAME ?= tracer.ebpf.$(TARGET_ARCH)
+# Superset of the tracer with the integration test programs; not committed.
+TEST_TRACER_NAME ?= tracer_integration.ebpf.$(TARGET_ARCH)
 
 ifeq ($(TARGET_ARCH),arm64)
 TARGET_FLAGS = -target aarch64-linux-gnu
@@ -46,13 +48,18 @@ FLAGS=$(TARGET_FLAGS) -g \
 	-Xclang -fdebug-prefix-map=$(CURDIR)=$(REPRODUCIBLE_PREFIX) \
 	-Xclang -fmacro-prefix-map=$(CURDIR)=$(REPRODUCIBLE_PREFIX)
 
-SRCS := $(wildcard *.ebpf.c)
+# *_test.ebpf.c go only into the integration test blob.
+TEST_SRCS := $(wildcard *_test.ebpf.c)
+SRCS := $(filter-out $(TEST_SRCS),$(wildcard *.ebpf.c))
 OBJS := $(SRCS:.c=.$(TARGET_ARCH).o)
-DEPS := $(OBJS:.o=.d)
+TEST_OBJS := $(TEST_SRCS:.c=.$(TARGET_ARCH).o)
+DEPS := $(OBJS:.o=.d) $(TEST_OBJS:.o=.d)
 
 .DEFAULT_GOAL := all
 
 all: $(TRACER_NAME)
+
+integration-test: $(TEST_TRACER_NAME)
 
 amd64:
 	$(MAKE) TARGET_ARCH=amd64
@@ -67,7 +74,9 @@ errors.h: ../../tools/errors-codegen/errors.json
 %.ebpf.$(TARGET_ARCH).o: %.ebpf.c errors.h
 	$(BPF_CLANG) $(FLAGS) -MMD -MP -o $@
 
-$(TRACER_NAME): $(OBJS)
+$(TEST_TRACER_NAME): $(TEST_OBJS)
+
+$(TRACER_NAME) $(TEST_TRACER_NAME): $(OBJS)
 	$(BPF_LINK) $^ -o - | $(LLC) -march=bpf -mcpu=v2 -filetype=obj -o $@
 	# With the compile flag -g not only the btf section is added to the
 	# binary but also additional debug sections. As these debug sections
@@ -97,6 +106,6 @@ format:
 	$(CLANG_FORMAT) -i -style=file *.[ch] ../../tools/coredump/*.[ch]
 
 clean:
-	rm -f *.o *.d *.baseline
+	rm -f *.o *.d *.baseline tracer_integration.ebpf.*
 
 -include $(DEPS)

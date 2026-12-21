@@ -164,9 +164,6 @@ enum {
   // number of times that a lookup of a inner map for stack deltas failed
   metricID_UnwindNativeErrLookupStackDeltaInnerMap,
 
-  // number of times that a lookup of the outer map for stack deltas failed
-  metricID_UnwindNativeErrLookupStackDeltaOuterMap,
-
   // number of times the bpf helper failed to get the current comm of the task
   metricID_ErrBPFCurrentComm,
 
@@ -365,6 +362,12 @@ enum {
   // number of probe events dropped because the per-CPU record was already in
   // use by an in-flight unwind of another probe on the same CPU
   metricID_NestedEventDrop,
+
+  // number of failures to read V8 heap objects on the Node.js thread context walk
+  metricID_UnwindThreadContextNodeErrRead,
+
+  // number of Node.js thread context walks stopped at an inconsistent V8 object
+  metricID_UnwindThreadContextNodeErrInvalid,
 
   //
   // Metric IDs above are for counters (cumulative values)
@@ -621,12 +624,29 @@ typedef struct __attribute__((packed)) SpanTraceInfo {
 typedef struct __attribute__((packed)) ThreadContextBuf {
   TraceID trace_id;
   SpanID span_id;
-  // 0 while the writer is mid-update.
+  // 1 when the record is complete. Any other value is invalid.
   u8 valid;
   u8 _reserved;
   // Payload length in bytes.
   u16 attrs_data_size;
 } ThreadContextBuf;
+
+// NodeThreadCtx is the discovery struct a Node.js process publishes through the
+// otel_thread_ctx_nodejs_v1 thread-local, per
+// design-docs/01861-nodejs-thread-context.
+typedef struct NodeThreadCtx {
+  // Address of the isolate's CPED slot. Zero gates all other fields.
+  u64 cped_slot;
+  // v8::Global of the published AsyncLocalStorage, the frame map key.
+  u64 als_handle;
+  // JS identity hash of that AsyncLocalStorage, selecting the bucket.
+  s32 als_identity_hash;
+  // Offset of the record pointer within the wrapper JSObject.
+  u8 record_slot_offset;
+  u8 _reserved[3];
+  // Tagged address of the isolate's undefined.
+  u64 undefined_addr;
+} NodeThreadCtx;
 
 typedef struct GolangLabel {
   u8 key[16];
@@ -1050,18 +1070,18 @@ _Static_assert(
   sizeof(struct StackDeltaPageDesc) == sizeof(struct StackDeltaPair),
   "StackDeltaPageDesc and StackDeltaPair sizes must equal");
 
-// StackDeltaMeta locates the stack delta data of an executable in the nested
-// stack delta maps: the inner map holds the page descriptors first, and the
-// stack delta pairs after them. All values fit 32 bits: the page numbers are
-// 64kB offsets of the user space text, and the mapID is bounded by
-// STACK_DELTA_BUCKET_LARGEST.
+// StackDeltaMeta is the first entry of the stack delta map of an executable.
+// The map holds the page descriptors after it, and then the stack delta
+// pairs. All values fit 32 bits: the page numbers are 64kB offsets of the
+// user space text.
 typedef struct StackDeltaMeta {
   u32 firstPage; // page number of the first StackDeltaPageDesc entry
   u32 numPages;  // number of StackDeltaPageDesc entries
-  u32 mapID;     // outer map bucket that holds the inner map with the data
 } StackDeltaMeta;
 
-_Static_assert(sizeof(struct StackDeltaMeta) == 12, "StackDeltaMeta must pack to 12 bytes");
+_Static_assert(
+  sizeof(struct StackDeltaMeta) == sizeof(struct StackDeltaPair),
+  "StackDeltaMeta and StackDeltaPair sizes must equal");
 
 // unwindInfo flag indicating that the value is UNWIND_COMMAND_* value and not an index to
 // the unwind info array.
@@ -1212,19 +1232,23 @@ typedef struct PIDPageMappingInfo {
 // FUNC_TYPE_UNKNOWN indicates an unknown interpreted function.
 #define FUNC_TYPE_UNKNOWN 0xfffffffffffffffe
 
-// Smallest stack delta bucket that holds up to 2^8 entries
-#define STACK_DELTA_BUCKET_SMALLEST 8
-// Largest stack delta bucket that holds up to 2^23 entries
-#define STACK_DELTA_BUCKET_LARGEST  23
-
 // Avoid including all of arch/arm64/include/uapi/asm/ptrace.h by copying the
 // actually used values.
 #define PSR_MODE32_BIT 0x00000010
 #define PSR_MODE_MASK  0x0000000f
 #define PSR_MODE_EL0t  0x00000000
 
+// THREAD_CTX_SCHEMA_TLSDESC defines the OTEP #4947 thread-local, a pointer to
+// the thread context record.
+#define THREAD_CTX_SCHEMA_TLSDESC 0
+// THREAD_CTX_SCHEMA_NODEJS defines the otel_thread_ctx_nodejs_v1 thread-local,
+// the discovery struct the record is reached from through the V8 heap.
+#define THREAD_CTX_SCHEMA_NODEJS  1
+
 // ThreadContextProcInfo is a container for the data needed to locate the
 // thread context TLS variable of a process.
 typedef struct ThreadContextProcInfo {
   TLSVarInfo tls;
+  // One of THREAD_CTX_SCHEMA_*, selecting what the thread-local holds.
+  u8 schema;
 } ThreadContextProcInfo;

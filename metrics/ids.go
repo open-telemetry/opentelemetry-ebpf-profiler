@@ -122,9 +122,6 @@ const (
 	// Number of times that a lookup of a inner map for stack deltas failed
 	IDUnwindNativeErrLookupStackDeltaInnerMap = 70
 
-	// Number of times that a lookup of the outer map for stack deltas failed
-	IDUnwindNativeErrLookupStackDeltaOuterMap = 71
-
 	// Number of times the bpf helper failed to get the current comm of the task
 	IDErrBPFCurrentComm = 75
 
@@ -701,18 +698,24 @@ const (
 	// Number of times updating an element in usdt_specs failed
 	IDUSDTSpecsUpdate = 313
 
-	// Number of times updating an element in exeIDToStackDeltaMeta failed
-	IDExeIDToStackDeltaMetaUpdate = 314
-
-	// Number of times deleting an element from exeIDToStackDeltaMeta failed
-	IDExeIDToStackDeltaMetaDelete = 315
-
-	// Memory of the per-executable stack delta inner arrays (2^bucket elements x sizeof(StackDeltaPair), summed over loaded executables). Array maps are fully allocated on creation; kernel object overhead is not included
+	// Memory of the per-executable stack delta inner arrays (numEntries x sizeof(StackDeltaPair), summed over loaded executables). Kernel object overhead is not included
 	IDStackDeltaInnerBytes = 316
 
 	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU
 	IDNestedEventDrop = 317
 
+	// Number of failures to read V8 heap objects on the Node.js thread context walk
+	IDUnwindThreadContextNodeErrRead = 318
+
+	// Number of Node.js thread context walks stopped at an inconsistent V8 object. A low rate is expected from races with V8 updating or moving the objects. A sustained rate indicates a V8 layout mismatch
+	IDUnwindThreadContextNodeErrInvalid = 319
+
+	// Number of ELF files rejected for defining more than one thread context export
+	IDThreadContextExportAmbiguous = 320
+
+	// Number of thread context attaches replacing the export of another ELF file in the same process, whether or not of the same name
+	IDThreadContextExportConflict = 321
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 318
+	IDMax = 322
 )

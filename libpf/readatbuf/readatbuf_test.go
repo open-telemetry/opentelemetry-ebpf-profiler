@@ -289,3 +289,53 @@ func TestPinSlotNotRecycledTwice(t *testing.T) {
 	r.Unpin(hA)
 	r.Unpin(hB)
 }
+
+func TestEnsureCachePages(t *testing.T) {
+	file := testsupport.GenerateTestInputFile(255, 2048)
+	r, err := readatbuf.New(bytes.NewReader(file), 64, 2)
+	require.NoError(t, err)
+
+	readPage := func(page int64) {
+		t.Helper()
+		buf := make([]byte, 16)
+		_, err := r.ReadAt(buf, page*64)
+		require.NoError(t, err)
+		require.Equal(t, file[page*64:][:16], buf)
+	}
+
+	// Fill the cache, and keep a pinned view to the oldest page.
+	view, h, err := r.PinAt(0, 1)
+	require.NoError(t, err)
+	readPage(1)
+	require.Equal(t, uint64(2), r.Statistics().Misses)
+
+	// Growing keeps the cached pages: reading them again does not miss.
+	require.NoError(t, r.EnsureCachePages(8))
+	readPage(0)
+	readPage(1)
+	require.Equal(t, uint64(2), r.Statistics().Misses)
+	require.Zero(t, r.Statistics().Evictions)
+	require.Equal(t, file[:64], view)
+
+	// The grown cache holds more pages without evicting.
+	for page := int64(2); page < 8; page++ {
+		readPage(page)
+	}
+	require.Equal(t, uint64(8), r.Statistics().Misses)
+	require.Zero(t, r.Statistics().Evictions)
+
+	// A smaller or equal size is ignored: the cache is never shrunk.
+	require.NoError(t, r.EnsureCachePages(2))
+	require.NoError(t, r.EnsureCachePages(0))
+	require.NoError(t, r.EnsureCachePages(8))
+	for page := range int64(8) {
+		readPage(page)
+	}
+	require.Equal(t, uint64(8), r.Statistics().Misses)
+	require.Zero(t, r.Statistics().Evictions)
+
+	// The pinned view is intact, and the reader stays transparent.
+	require.Equal(t, file[:64], view)
+	r.Unpin(h)
+	testsupport.ValidateReadAtWrapperTransparency(t, 1000, file, r)
+}

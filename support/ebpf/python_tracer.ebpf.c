@@ -192,7 +192,7 @@ static EBPF_INLINE ErrorCode get_PyThreadState(
   const PyProcInfo *pyinfo, void *tsd_base, void *autoTLSkeyAddr, void **thread_state)
 {
   if (tls_var_valid(&pyinfo->tls_tstate)) {
-    switch (tls_read_var(&pyinfo->tls_tstate, tsd_base, thread_state)) {
+    switch (tls_read_var(&pyinfo->tls_tstate, tsd_base, thread_state, sizeof(*thread_state))) {
     case TLS_READ_OK: return ERR_OK;
     case TLS_READ_ABSENT:
       // The thread never entered libpython, so it has no thread state.

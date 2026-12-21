@@ -1,4 +1,4 @@
-.PHONY: all all-common bloatcheck clean ebpf generate generate-collector test test-deps \
+.PHONY: all all-common bloatcheck clean ebpf ebpf-integration-test generate generate-collector test test-deps \
 	test-junit test-luajit-offsets test-coredump tidy go-mod-download protobuf docker-image agent license-check license-save \
 	integration-test-binaries integration-tests \
 	codespell lint format format-ebpf format-go pprof-execs \
@@ -49,7 +49,14 @@ GO_TOOLS := -modfile=$(CURDIR)/internal/tools/go.mod
 GO_MODULES := . internal/tools interpreter/go/integrationtests/pprof \
 	tools/coredump tools/luajitoffsets
 
+ifeq ($(MAKELEVEL)$(filter -j%,$(MFLAGS)),0)
+ifneq ($(filter integration-tests,$(MAKECMDGOALS)),)
+# One kernel VM per 4 GiB of available memory, capped at nproc.
+MAKEFLAGS += -j$(or $(shell awk -v n=$(shell nproc) '/^MemAvailable:/ { j = int($$2 / 4194304); if (j > n) j = n; print (j < 1 ? 1 : j) }' /proc/meminfo),1)
+else
 MAKEFLAGS += -j$(shell nproc)
+endif
+endif
 
 JUNIT_OUT_DIR ?= /tmp/testresults
 
@@ -71,6 +78,10 @@ generate:
 
 ebpf: generate
 	$(MAKE) $(EBPF_FLAGS) -C support/ebpf
+
+# Tracer blob with the integration test programs.
+ebpf-integration-test: ebpf generate
+	$(MAKE) $(EBPF_FLAGS) -C support/ebpf integration-test
 
 # Blob size report against a base commit; see support/ebpf/Makefile.
 bloatcheck:
@@ -166,16 +177,25 @@ test-deps: $(GOLABELS_TESTDATA_TARGETS)
 		($(MAKE) -C "$(testdata_dir)") || exit ; \
 	)
 
-TEST_INTEGRATION_BINARY_DIRS := tracer processmanager/ebpf kallsyms support interpreter/go/integrationtests
+TEST_INTEGRATION_BINARY_DIRS := tracer processmanager/ebpf kallsyms support interpreter/go/integrationtests \
+	process/processcontext
 
 CI_KERNELS = $(shell sed -nE 's/^ *- \{ target_arch: $(TARGET_ARCH), kernel: ([^ ,}]+) \}.*/\1/p' \
 		.github/workflows/unit-test-on-pull-request.yml)
 
 # Run on one kernel, or every CI kernel for TARGET_ARCH.
 KERNEL_VERSIONS ?= $(CI_KERNELS)
+ifneq ($(filter integration-tests,$(MAKECMDGOALS)),)
+ifeq ($(strip $(KERNEL_VERSIONS)),)
+$(error KERNEL_VERSIONS is empty)
+endif
+endif
 
 integration-tests: integration-test-binaries
-	QEMU_ARCH=$(ARCH_PREFIX) ./support/run-tests.sh --initramfs support/initramfs-$(TARGET_ARCH).cpio $(KERNEL_VERSIONS)
+	$(MAKE) --no-print-directory -O -k $(addprefix kernel-test-,$(KERNEL_VERSIONS))
+
+kernel-test-%:
+	QEMU_ARCH=$(ARCH_PREFIX) ./support/run-tests.sh --initramfs support/initramfs-$(TARGET_ARCH).cpio $*
 
 processctx-execs:
 	$(MAKE) -C process/processcontext/integrationtests/testdata
@@ -215,10 +235,10 @@ pprof_stable_cgo:
 pprof_stable_cgo_pie:
 	CGO_ENABLED=1 go test -C ./interpreter/go/integrationtests/pprof -c -ldflags '-extldflags "-static"' -trimpath -buildmode=pie -tags $(GO_TAGS),withcgo,integration -o ./../$@
 
-integration-test-binaries: generate ebpf pprof-execs
+integration-test-binaries: ebpf-integration-test pprof-execs
 	$(foreach test_name, $(TEST_INTEGRATION_BINARY_DIRS), \
 		(go test -ldflags='-extldflags=-static' -trimpath -c \
-			-tags $(GO_TAGS),static_build,integration \
+			-tags $(GO_TAGS),static_build,integration,integration_ebpf \
 			-o ./support/$(subst /,_,$(test_name)).test \
 			./$(test_name)) || exit ; \
 	)
