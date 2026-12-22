@@ -307,35 +307,73 @@ func (pm *ProcessManager) getELFInfo(pr process.Process, mapping *process.RawMap
 	return info
 }
 
-func (pm *ProcessManager) processNewMapping(pid libpf.PID, m *Mapping) uint64 {
+func (m *Mapping) prefixes(pid libpf.PID) []lpm.Prefix {
 	mf := m.FrameMapping.Value()
-
-	// Update the eBPF maps with information about this mapping.
 	prefixes, err := lpm.CalculatePrefixList(uint64(m.Vaddr), uint64(m.Vaddr+mf.End-mf.Start))
 	if err != nil {
 		log.Errorf("Failed to create LPM entries for PID %d: %v", pid, err)
-		return 0
 	}
+	return prefixes
+}
 
-	added := uint64(0)
-	bias := uint64(m.Vaddr - mf.Start)
+func (pm *ProcessManager) processNewMapping(pid libpf.PID, info *processInfo, m *Mapping) (uint64, error) {
+	mf := m.FrameMapping.Value()
 	fileID := uint64(host.FileIDFromLibpf(mf.File.Value().FileID))
-	for _, prefix := range prefixes {
-		if err = pm.ebpf.UpdatePidPageMappingInfo(pid, prefix, fileID, bias); err != nil {
-			log.Errorf("Failed to update pid_page_to_mapping_info (pid: %d, page: 0x%x/%d): %v",
-				pid, prefix.Key, prefix.Length, err)
+	bias := uint64(m.Vaddr - mf.Start)
+	prefixes := m.prefixes(pid)
+	start, retry := info.partialMappings[m.Vaddr]
+	for i, prefix := range prefixes[start:] {
+		if err := pm.ebpf.UpdatePidPageMappingInfo(pid, prefix, fileID, bias); err != nil {
+			if !retry {
+				log.Errorf("Failed to update pid_page_to_mapping_info (pid: %d, page: 0x%x/%d): %v",
+					pid, prefix.Key, prefix.Length, err)
+			}
+			if info.partialMappings == nil {
+				info.partialMappings = make(map[libpf.Address]int)
+			}
+			info.partialMappings[m.Vaddr] = start + i
+			return uint64(i), err
+		}
+	}
+	if retry {
+		delete(info.partialMappings, m.Vaddr)
+	}
+	return uint64(len(prefixes) - start), nil
+}
+
+func (pm *ProcessManager) repairMappings(pid libpf.PID, info *processInfo) uint64 {
+	var added uint64
+	for i := range info.mappings {
+		if len(info.partialMappings) == 0 {
 			break
 		}
-		added++
+		m := &info.mappings[i]
+		if _, ok := info.partialMappings[m.Vaddr]; !ok {
+			continue
+		}
+		n, err := pm.processNewMapping(pid, info, m)
+		added += n
+		// Memory pressure or a full map means we can't make progress. Stop and
+		// defer remaining repairs to the next scan.
+		if errors.Is(err, unix.ENOMEM) || errors.Is(err, unix.ENOSPC) {
+			break
+		}
+	}
+	if len(info.partialMappings) == 0 {
+		info.partialMappings = nil
 	}
 	return added
 }
 
-func (pm *ProcessManager) processRemovedMapping(pid libpf.PID, m *Mapping) uint64 {
-	mf := m.FrameMapping.Value()
-	prefixes, err := lpm.CalculatePrefixList(uint64(m.Vaddr), uint64(m.Vaddr+mf.End-mf.Start))
-	if err != nil {
-		log.Errorf("Failed to create LPM entries for PID %d: %v", pid, err)
+func (pm *ProcessManager) processRemovedMapping(pid libpf.PID, info *processInfo, m *Mapping) uint64 {
+	defer pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+
+	prefixes := m.prefixes(pid)
+	if installed, ok := info.partialMappings[m.Vaddr]; ok {
+		delete(info.partialMappings, m.Vaddr)
+		prefixes = prefixes[:installed]
+	}
+	if len(prefixes) == 0 {
 		return 0
 	}
 
@@ -343,9 +381,6 @@ func (pm *ProcessManager) processRemovedMapping(pid libpf.PID, m *Mapping) uint6
 	if err != nil {
 		log.Errorf("Failed to delete mappings for PID %d: %v", pid, err)
 	}
-
-	fileID := host.FileIDFromLibpf(mf.File.Value().FileID)
-	pm.eim.DecRef(fileID)
 	return deleted
 }
 
@@ -521,8 +556,9 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 	}
 
 	for idx := range info.mappings {
-		deleted += pm.processRemovedMapping(pid, &info.mappings[idx])
+		deleted += pm.processRemovedMapping(pid, info, &info.mappings[idx])
 	}
+	info.partialMappings = nil
 	pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, deleted)
 	pm.processRemovedInterpreters(pid, libpf.Set[util.OnDiskFileIdentifier]{})
 
@@ -793,7 +829,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	// Detach removed interpreters and remove old mappings
 	numChanges := uint64(0)
 	for _, m := range mpRemove {
-		numChanges += pm.processRemovedMapping(pid, m)
+		numChanges += pm.processRemovedMapping(pid, info, m)
 	}
 	pm.mu.Lock()
 	pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, numChanges)
@@ -805,10 +841,14 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	}
 	pm.mu.Unlock()
 
-	// Add new mappings
+	// Repair any partial mappings and then add new mappings
 	numChanges = 0
+	if info.partialMappings != nil {
+		numChanges = pm.repairMappings(pid, info)
+	}
 	for _, m := range mpAdd {
-		numChanges += pm.processNewMapping(pid, m)
+		added, _ := pm.processNewMapping(pid, info, m)
+		numChanges += added
 	}
 
 	pm.mu.Lock()
