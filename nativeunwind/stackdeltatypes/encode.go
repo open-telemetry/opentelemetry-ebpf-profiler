@@ -106,6 +106,9 @@ func AppendExtRule(entries []StackDeltaRule, info UnwindInfo) []StackDeltaRule {
 	return entries
 }
 
+// ruleLR is the StackDeltaRule of UnwindInfoLR: the aarch64 function entry rule.
+var ruleLR, _ = NewEncoder(elf.EM_AARCH64).Rule(UnwindInfoLR)
+
 // merge returns the StackDeltaRule that covers two consecutive stack deltas
 // addrDiff bytes apart, if they can be merged to one.
 func (e Encoder) merge(first, second StackDeltaRule, addrDiff uint64) (StackDeltaRule, bool) {
@@ -125,8 +128,7 @@ func (e Encoder) merge(first, second StackDeltaRule, addrDiff uint64) (StackDelt
 		}
 	case elf.EM_AARCH64:
 		// The function entry rule followed by the frame setup.
-		entry, _ := e.Rule(UnwindInfoLR)
-		if first == entry && second != entry && (addrDiff == 4 || addrDiff == 8) {
+		if first == ruleLR && second != ruleLR && (addrDiff == 4 || addrDiff == 8) {
 			second.Merge = uint8(addrDiff / 4)
 			return second, true
 		}
@@ -149,7 +151,7 @@ type MergedDelta struct {
 }
 
 // ForEachDelta calls fn for the stack deltas of the basic block after merging.
-func (e Encoder) ForEachDelta(bb *BasicBlock, fn func(delta *MergedDelta) error) error {
+func (e Encoder) ForEachDelta(bb *BasicBlock, fn func(delta MergedDelta) error) error {
 	var nextRule StackDeltaRule
 	var nextIsRule bool
 	if len(bb.Deltas) > 0 {
@@ -180,7 +182,7 @@ func (e Encoder) ForEachDelta(bb *BasicBlock, fn func(delta *MergedDelta) error)
 				}
 			}
 		}
-		if err := fn(&delta); err != nil {
+		if err := fn(delta); err != nil {
 			return err
 		}
 	}

@@ -138,7 +138,7 @@ func analyzeFile(filename string, s *stats, dump bool) error {
 	}
 	for _, bb := range intervals.Blocks {
 		first := true
-		_ = encoder.ForEachDelta(bb, func(delta *sdtypes.MergedDelta) error {
+		_ = encoder.ForEachDelta(bb, func(delta sdtypes.MergedDelta) error {
 			if dump {
 				dumpDelta(delta.Addr, delta.Info, first, false)
 				if delta.Rule.Merge != 0 {

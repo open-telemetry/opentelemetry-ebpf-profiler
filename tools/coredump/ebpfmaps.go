@@ -167,8 +167,13 @@ func (emc *ebpfMapsCoredump) UpdateExeIDToStackDeltas(fileID host.FileID,
 	numEntries := 1 + len(pageDescs) + len(rules) + (len(deltaArrays)+1)/2
 	deltas := C.calloc(C.size_t(numEntries), C.sizeof_StackDeltaPair)
 	buf := unsafe.Slice((*byte)(deltas), numEntries*C.sizeof_StackDeltaPair)
-	for _, part := range [][]byte{pfunsafe.FromPointer(&meta), pfunsafe.FromSlice(pageDescs),
-		pfunsafe.FromSlice(rules), pfunsafe.FromSlice(deltaArrays)} {
+	parts := [][]byte{pfunsafe.FromPointer(&meta), pfunsafe.FromSlice(pageDescs),
+		pfunsafe.FromSlice(rules), pfunsafe.FromSlice(deltaArrays)}
+	if len(deltaArrays)%2 == 1 {
+		// Pad a final odd delta to a pair.
+		parts = append(parts, pfunsafe.FromSlice(deltaArrays[len(deltaArrays)-1:]))
+	}
+	for _, part := range parts {
 		buf = buf[copy(buf, part):]
 	}
 	emc.ctx.exeIDToStackDeltaMaps[C.u64(fileID)] = stackDeltaMap{

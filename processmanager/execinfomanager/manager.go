@@ -369,7 +369,6 @@ func (state *executableInfoManagerState) loadDeltas(
 	// page boundaries, so one info covers the whole fallback range.
 	var fallbackInfo sdtypes.UnwindInfo
 	var firstPage, lastPage, lastAddr uint64
-	var lastMerged bool
 	encoder := sdtypes.NativeEncoder()
 	rules := ruleTable{
 		ruleIndex: map[sdtypes.StackDeltaRule]uint16{},
@@ -394,7 +393,7 @@ func (state *executableInfoManagerState) loadDeltas(
 		if addr < lastAddr {
 			return nil
 		}
-		if numDeltas := len(ebpfDeltas); numDeltas > 0 && !lastMerged && !merged &&
+		if numDeltas := len(ebpfDeltas); numDeltas > 0 && !merged &&
 			ebpfDeltas[numDeltas-1].UnwindInfo == unwindInfo {
 			// Deduplicate consecutive deltas with identical unwind info.
 			return nil
@@ -424,7 +423,6 @@ func (state *executableInfoManagerState) loadDeltas(
 		}
 		lastPage = page
 		lastAddr = addr
-		lastMerged = merged
 		ebpfDeltas = append(ebpfDeltas, pmebpf.StackDelta{
 			AddrLow:    uint16(addr),
 			UnwindInfo: unwindInfo,
@@ -434,7 +432,7 @@ func (state *executableInfoManagerState) loadDeltas(
 	}
 
 	for blockIndex, block := range intervals.Blocks {
-		err := encoder.ForEachDelta(block, func(delta *sdtypes.MergedDelta) error {
+		err := encoder.ForEachDelta(block, func(delta sdtypes.MergedDelta) error {
 			addr := delta.Addr
 			if delta.Info.Flags&support.UnwindFlagCommand != 0 &&
 				delta.Info.Param == support.UnwindCommandSignal {

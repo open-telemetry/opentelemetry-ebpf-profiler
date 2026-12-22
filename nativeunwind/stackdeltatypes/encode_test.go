@@ -276,8 +276,8 @@ func TestEncodeMerge(t *testing.T) {
 			bb := &BasicBlock{End: 0x100, Deltas: StackDeltaArray{test.delta, test.next}}
 			var deltas []MergedDelta
 			require.NoError(t, NewEncoder(test.arch).ForEachDelta(bb,
-				func(delta *MergedDelta) error {
-					deltas = append(deltas, *delta)
+				func(delta MergedDelta) error {
+					deltas = append(deltas, delta)
 					return nil
 				}))
 			if !test.ok {
