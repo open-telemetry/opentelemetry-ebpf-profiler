@@ -1,4 +1,4 @@
-.PHONY: all all-common bloatcheck clean ebpf generate generate-collector test test-deps \
+.PHONY: all all-common bloatcheck clean ebpf ebpf-integration-test generate generate-collector test test-deps \
 	test-junit test-luajit-offsets test-coredump tidy go-mod-download protobuf docker-image agent license-check license-save \
 	integration-test-binaries integration-tests \
 	codespell lint format format-ebpf format-go pprof-execs \
@@ -78,6 +78,10 @@ generate:
 
 ebpf: generate
 	$(MAKE) $(EBPF_FLAGS) -C support/ebpf
+
+# Tracer blob with the integration test programs.
+ebpf-integration-test: ebpf generate
+	$(MAKE) $(EBPF_FLAGS) -C support/ebpf integration-test
 
 # Blob size report against a base commit; see support/ebpf/Makefile.
 bloatcheck:
@@ -173,7 +177,8 @@ test-deps: $(GOLABELS_TESTDATA_TARGETS)
 		($(MAKE) -C "$(testdata_dir)") || exit ; \
 	)
 
-TEST_INTEGRATION_BINARY_DIRS := tracer processmanager/ebpf kallsyms support interpreter/go/integrationtests
+TEST_INTEGRATION_BINARY_DIRS := tracer processmanager/ebpf kallsyms support interpreter/go/integrationtests \
+	process/processcontext
 
 CI_KERNELS = $(shell sed -nE 's/^ *- \{ target_arch: $(TARGET_ARCH), kernel: ([^ ,}]+) \}.*/\1/p' \
 		.github/workflows/unit-test-on-pull-request.yml)
@@ -230,10 +235,10 @@ pprof_stable_cgo:
 pprof_stable_cgo_pie:
 	CGO_ENABLED=1 go test -C ./interpreter/go/integrationtests/pprof -c -ldflags '-extldflags "-static"' -trimpath -buildmode=pie -tags $(GO_TAGS),withcgo,integration -o ./../$@
 
-integration-test-binaries: generate ebpf pprof-execs
+integration-test-binaries: ebpf-integration-test pprof-execs
 	$(foreach test_name, $(TEST_INTEGRATION_BINARY_DIRS), \
 		(go test -ldflags='-extldflags=-static' -trimpath -c \
-			-tags $(GO_TAGS),static_build,integration \
+			-tags $(GO_TAGS),static_build,integration,integration_ebpf \
 			-o ./support/$(subst /,_,$(test_name)).test \
 			./$(test_name)) || exit ; \
 	)

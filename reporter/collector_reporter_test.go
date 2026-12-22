@@ -177,3 +177,57 @@ func TestFlushSkipsSnapshots(t *testing.T) {
 	require.Equal(t, 1, source.calls)
 	require.Same(t, source, r.snapshotSource)
 }
+
+// TestReportProfileSnapshots makes sure that reportProfile exports snapshots as
+// instant profiles and keeps sample timestamps in their profile time range.
+func TestReportProfileSnapshots(t *testing.T) {
+	var got pprofile.Profiles
+	next, err := xconsumer.NewProfiles(func(_ context.Context, p pprofile.Profiles) error {
+		got = p
+		return nil
+	})
+	require.NoError(t, err)
+	r, err := NewCollector(&Config{ReportInterval: time.Hour}, next)
+	require.NoError(t, err)
+
+	r.SetSnapshotSource(&testSnapshotSource{profiles: []samples.SnapshotProfile{{
+		ProfileType: profileTypeOffCPU,
+		Samples: []samples.SnapshotSample{{
+			ResourceKey:   samples.ResourceKey{PID: 42},
+			TraceHash:     libpf.NewTraceHash(1, 2),
+			Frames:        singleNativeFrameTrace().Frames,
+			ContextValues: []uint64{4096},
+		}},
+	}}})
+	require.NoError(t, r.Start(t.Context()))
+	defer r.Stop()
+	require.NoError(t, r.ReportTraceEvent(singleNativeFrameTrace(), &samples.TraceEventMeta{
+		ProfileType: profileTypeProbe,
+		PID:         42,
+		Timestamp:   libpf.UnixTime64(r.collectionStartTime.UnixNano()),
+	}))
+	require.NoError(t, r.reportProfile(t.Context(), false))
+
+	require.Equal(t, 1, got.ResourceProfiles().Len())
+	profs := got.ResourceProfiles().At(0).ScopeProfiles().At(0).Profiles()
+	require.Equal(t, 2, profs.Len())
+	instant := 0
+	for i := range profs.Len() {
+		prof := profs.At(i)
+		start := uint64(prof.Time())
+		end := start + prof.DurationNano()
+		for j := range prof.Samples().Len() {
+			for _, ts := range prof.Samples().At(j).TimestampsUnixNano().AsRaw() {
+				assert.True(t, ts >= start && ts < end,
+					"timestamp %d outside of [%d, %d)", ts, start, end)
+			}
+		}
+		if prof.DurationNano() == 0 {
+			instant++
+			s := prof.Samples().At(0)
+			assert.Equal(t, []int64{4096}, s.Values().AsRaw())
+			assert.Zero(t, s.TimestampsUnixNano().Len())
+		}
+	}
+	assert.Equal(t, 1, instant)
+}

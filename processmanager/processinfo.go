@@ -370,8 +370,8 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 		}
 		numRemoved++
 		if err := ai.instance.Detach(pm.ebpf, pid); err != nil {
-			log.Errorf("Failed to unload interpreter for PID %d: %v",
-				pid, err)
+			log.Errorf("Failed to unload %T interpreter for PID %d at 0x%x: %v",
+				ai.instance, pid, ai.odfi, err)
 		}
 	}
 	if numRemoved > 0 {

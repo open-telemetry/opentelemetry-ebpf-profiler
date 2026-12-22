@@ -47,6 +47,7 @@ type TraceEvents struct {
 	Timestamps  []uint64 // in nanoseconds
 	// Values stores one contiguous group per event, with one value for each
 	// TypeMetadata.SampleTypes entry. Groups are index-aligned with Timestamps.
+	// Snapshot samples have no timestamps and one group.
 	Values []int64
 }
 
@@ -70,6 +71,10 @@ type ResourceToProfiles struct {
 
 	// Events holds the actual profiling information.
 	Events map[*TypeMetadata]SampleToEvents
+
+	// Snapshots holds the SnapshotSource samples. They show the state at one
+	// instant, not events in the interval, so they export with zero duration.
+	Snapshots map[*TypeMetadata]SampleToEvents
 }
 
 // SampleToEvents maps a unique trace hash with its meta data to
@@ -139,14 +144,17 @@ type SnapshotSource interface {
 // them into the TraceEventsTree so they share the event-driven export path.
 type SnapshotProfile struct {
 	// ProfileType describes how the samples are exported. Snapshot profiles
-	// normally set OmitThreadContext, having no per-thread attribution.
+	// normally set OmitThreadContext, having no per-thread attribution. Without
+	// ReportValues each row counts as one.
 	ProfileType *TypeMetadata
 	Samples     []SnapshotSample
 }
 
 // SnapshotSample is a single sample row produced by a SnapshotSource probe.
 // It carries its resource metadata so reporting does not need to query the
-// producer's process state at the collection boundary.
+// producer's process state at the collection boundary. The reporter adds up rows
+// with the same profile type, resource, trace hash, span and sample attributes.
+// Their values must be additive.
 type SnapshotSample struct {
 	// ResourceKey identifies the process resource that owns this sample.
 	ResourceKey ResourceKey

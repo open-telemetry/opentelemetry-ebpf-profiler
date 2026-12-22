@@ -297,25 +297,22 @@ func walkLocationTable(m *pythonCodeObject, bci uint32) uint32 {
 // walkLineTable implements the algorithm to walk the line number table that was introduced
 // with Python 3.10. While firstLineNo still holds the line number of the function, the line
 // number table extends this information with the offset into this function.
-func walkLineTable(m *pythonCodeObject, addrq uint32) uint32 {
+func walkLineTable(m *pythonCodeObject, bci uint32) uint32 {
 	// The co_linetab format is specified in python Objects/lnotab_notes.txt
-	if addrq == 0 {
-		return 0
-	}
+	addrq := bci * 2
 	lineTable := m.lineTable
 	var line, start, end uint32
 	for i := 0; i < len(lineTable); i += 2 {
 		sDelta := lineTable[i]
 		lDelta := int8(lineTable[i+1])
-		if lDelta == 0 {
-			end += uint32(sDelta)
-			continue
-		}
 		start = end
 		end = start + uint32(sDelta)
 		if lDelta == -128 {
 			// A line delta of -128 is a special indicator mentioned in
 			// Objects/lnotab_notes.txt and indicates an invalid line number.
+			if end > addrq {
+				return 0
+			}
 			continue
 		}
 		line += uint32(lDelta)
@@ -960,6 +957,9 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	vms.PyThreadState.Frame = 24
 
 	switch version {
+	case pythonVer(3, 10):
+		// Python 3.10 exposes f_lasti through a getter instead of tp_members.
+		vms.PyFrameObject.LastI = 96
 	case pythonVer(3, 11):
 		// Starting with 3.11 we no longer can extract needed information from
 		// PyFrameObject. In addition PyFrameObject was replaced with _PyInterpreterFrame.
