@@ -14,3 +14,6 @@ type StackDelta = support.StackDelta
 // StackDeltaPageDesc describes the stack delta data of a single 64kB code page in the
 // per-executable stack delta map. Aliased to the eBPF header version.
 type StackDeltaPageDesc = support.StackDeltaPageDesc
+
+// StackDeltaRule is aliased to the eBPF header version.
+type StackDeltaRule = support.StackDeltaRule

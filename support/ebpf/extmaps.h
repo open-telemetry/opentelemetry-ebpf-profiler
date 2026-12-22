@@ -19,7 +19,6 @@ extern struct thread_context_procs_t thread_context_procs;
 extern struct usdt_specs_t usdt_specs;
 
 extern struct exe_id_to_stack_deltas_t exe_id_to_stack_deltas;
-extern struct unwind_info_array_t unwind_info_array;
 
 #if defined(TESTING_COREDUMP)
 
