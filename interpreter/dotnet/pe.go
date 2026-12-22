@@ -271,6 +271,10 @@ const (
 	tableGenericParamConstraint = 0x2c
 )
 
+// maxTableRows is the maximum number of rows in a Metadata table. An ECMA-335 III.1.9
+// metadata token has 24 bits for the row number.
+const maxTableRows = 1<<24 - 1
+
 // peTypeSpec is the information we need to store from a TypeDef entry for symbolization
 type peTypeSpec struct {
 	namespaceIdx   uint32
@@ -365,7 +369,7 @@ type peParser struct {
 	indexSizes [indexCount]int
 	tableRows  [64]uint32
 
-	dotnetTables  io.ReadSeeker
+	dotnetTables  *io.SectionReader
 	dotnetStrings io.ReaderAt
 	dotnetGUID    io.ReaderAt
 
@@ -839,10 +843,8 @@ func (pp *peParser) parseTypeDef() {
 	// FieldList      an index into the Field table; first Fields owned by this Type
 	// MethodList     an index into the MethodDef table; first Method owned by this Type
 
-	// The row count comes from the profiled process' PE file and is untrusted:
-	// do not size the slice with it, and stop at the first read error.
-	var specs []peTypeSpec
-	for i := uint32(0); i < pp.tableRows[tableTypeDef] && pp.err == nil; i++ {
+	specs := make([]peTypeSpec, 0, pp.tableRows[tableTypeDef])
+	for i := uint32(0); i < pp.tableRows[tableTypeDef]; i++ {
 		pp.skipDotnetBytes(4)
 		typeNameIdx := pp.readDotnetIndex(indexString)
 		namespaceIdx := pp.readDotnetIndex(indexString)
@@ -867,10 +869,9 @@ func (pp *peParser) parseMethodDef() {
 	// Signature  an index into the Blob heap
 	// ParamList  an index into the Param table
 
-	// The row count is untrusted, see parseTypeDef.
-	var specs []peMethodSpec
+	specs := make([]peMethodSpec, 0, pp.tableRows[tableMethodDef])
 
-	for i := uint32(0); i < pp.tableRows[tableMethodDef] && pp.err == nil; i++ {
+	for i := uint32(0); i < pp.tableRows[tableMethodDef]; i++ {
 		pp.skipDotnetBytes(4 + 2 + 2)
 		nameIdx := pp.readDotnetIndex(indexString)
 		pp.skipDotnetBytes(pp.indexSizes[indexBlob] + pp.indexSizes[indexParam])
@@ -956,6 +957,7 @@ func (pp *peParser) parseTables() error {
 	if err := binary.Read(r, binary.LittleEndian, &tablesHeader); err != nil {
 		return err
 	}
+	totalRows := int64(0)
 	for i := range 64 {
 		if tablesHeader.Valid&(1<<i) == 0 {
 			continue
@@ -963,9 +965,25 @@ func (pp *peParser) parseTables() error {
 		if err := binary.Read(r, binary.LittleEndian, &pp.tableRows[i]); err != nil {
 			return err
 		}
+		if pp.tableRows[i] > maxTableRows {
+			return fmt.Errorf("metadata table %x has too many rows (%d)", i, pp.tableRows[i])
+		}
+		totalRows += int64(pp.tableRows[i])
 	}
 	if pp.tableRows[tableModule] != 1 {
 		return fmt.Errorf("number of Modules (%d) is unexpected", pp.tableRows[0])
+	}
+
+	// The row counts are used to preallocate memory. Check first that the file has data
+	// for all the rows, which are at least 2 bytes each. Read the last byte instead of
+	// using the stream size, as that is not verified to be within the file.
+	tablesStart, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	var lastByte [1]byte
+	if _, err = r.ReadAt(lastByte[:], tablesStart+2*totalRows-1); err != nil {
+		return fmt.Errorf("not enough data for %d metadata table rows: %w", totalRows, err)
 	}
 
 	stringsCache, err := freelru.NewSynced[uint32, libpf.String](
