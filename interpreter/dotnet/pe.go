@@ -839,8 +839,10 @@ func (pp *peParser) parseTypeDef() {
 	// FieldList      an index into the Field table; first Fields owned by this Type
 	// MethodList     an index into the MethodDef table; first Method owned by this Type
 
-	specs := make([]peTypeSpec, 0, pp.tableRows[tableTypeDef])
-	for i := uint32(0); i < pp.tableRows[tableTypeDef]; i++ {
+	// The row count comes from the profiled process' PE file and is untrusted:
+	// do not size the slice with it, and stop at the first read error.
+	var specs []peTypeSpec
+	for i := uint32(0); i < pp.tableRows[tableTypeDef] && pp.err == nil; i++ {
 		pp.skipDotnetBytes(4)
 		typeNameIdx := pp.readDotnetIndex(indexString)
 		namespaceIdx := pp.readDotnetIndex(indexString)
@@ -865,9 +867,10 @@ func (pp *peParser) parseMethodDef() {
 	// Signature  an index into the Blob heap
 	// ParamList  an index into the Param table
 
-	specs := make([]peMethodSpec, 0, pp.tableRows[tableMethodDef])
+	// The row count is untrusted, see parseTypeDef.
+	var specs []peMethodSpec
 
-	for i := uint32(0); i < pp.tableRows[tableMethodDef]; i++ {
+	for i := uint32(0); i < pp.tableRows[tableMethodDef] && pp.err == nil; i++ {
 		pp.skipDotnetBytes(4 + 2 + 2)
 		nameIdx := pp.readDotnetIndex(indexString)
 		pp.skipDotnetBytes(pp.indexSizes[indexBlob] + pp.indexSizes[indexParam])

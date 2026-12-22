@@ -134,3 +134,87 @@ func TestResolveMethodNameNesting(t *testing.T) {
 	// depth type names joined by "/", then ".<method name>".
 	assert.Equal(t, depth-1, strings.Count(res.String(), "/"))
 }
+
+// newTablesParser returns a peParser that reads the #~ stream from table, with
+// 2 byte indexes.
+func newTablesParser(table []byte) *peParser {
+	pp := &peParser{
+		info:         &peInfo{},
+		dotnetTables: bytes.NewReader(table),
+	}
+	for i := range pp.indexSizes {
+		pp.indexSizes[i] = 2
+	}
+	return pp
+}
+
+// TestParseTypeMethodDefRows checks that TypeDef and MethodDef tables that fit
+// in the stream are parsed in full.
+func TestParseTypeMethodDefRows(t *testing.T) {
+	const rows = 3
+
+	// With 2 byte indexes every row of both tables is 14 bytes wide.
+	var typeDefs, methodDefs bytes.Buffer
+	for i := range uint16(rows) {
+		// Flags, TypeName, TypeNamespace, Extends, FieldList, MethodList.
+		_ = binary.Write(&typeDefs, binary.LittleEndian, uint32(0))
+		_ = binary.Write(&typeDefs, binary.LittleEndian, []uint16{10 + i, 20 + i, 0, 0, 30 + i})
+		// RVA, ImplFlags, Flags, Name, Signature, ParamList.
+		_ = binary.Write(&methodDefs, binary.LittleEndian, uint32(0))
+		_ = binary.Write(&methodDefs, binary.LittleEndian, []uint16{0, 0, 40 + i, 0, 0})
+	}
+
+	pp := newTablesParser(typeDefs.Bytes())
+	pp.tableRows[tableTypeDef] = rows
+	pp.parseTypeDef()
+	require.NoError(t, pp.err)
+	assert.Equal(t, []peTypeSpec{
+		{typeNameIdx: 10, namespaceIdx: 20, methodIdx: 30},
+		{typeNameIdx: 11, namespaceIdx: 21, methodIdx: 31},
+		{typeNameIdx: 12, namespaceIdx: 22, methodIdx: 32},
+	}, pp.info.typeSpecs)
+
+	pp = newTablesParser(methodDefs.Bytes())
+	pp.tableRows[tableMethodDef] = rows
+	pp.parseMethodDef()
+	require.NoError(t, pp.err)
+	assert.Equal(t, []peMethodSpec{
+		{methodNameIdx: 40},
+		{methodNameIdx: 41},
+		{methodNameIdx: 42},
+	}, pp.info.methodSpecs)
+}
+
+// TestParseTypeMethodDefBoundedByStream checks that the TypeDef and MethodDef
+// parsers do not trust the row count of the #~ stream header. The count comes
+// from the profiled process' PE file and is untrusted: when the stream is far
+// shorter than the declared rows, parsing must stop at the first read error
+// instead of reserving memory for, and iterating over, every declared row.
+func TestParseTypeMethodDefBoundedByStream(t *testing.T) {
+	// A file can declare up to 2^32-1 rows, which asks for tens of GiB. A few
+	// million rows show the difference without allocating that much.
+	const (
+		rows       = 1 << 22
+		streamSize = 64
+	)
+
+	t.Run("TypeDef", func(t *testing.T) {
+		pp := newTablesParser(make([]byte, streamSize))
+		pp.tableRows[tableTypeDef] = rows
+		pp.parseTypeDef()
+
+		require.Error(t, pp.err)
+		// Every row is wider than one byte, so a parser bounded by the stream
+		// keeps fewer than streamSize entries.
+		assert.Less(t, cap(pp.info.typeSpecs), streamSize)
+	})
+
+	t.Run("MethodDef", func(t *testing.T) {
+		pp := newTablesParser(make([]byte, streamSize))
+		pp.tableRows[tableMethodDef] = rows
+		pp.parseMethodDef()
+
+		require.Error(t, pp.err)
+		assert.Less(t, cap(pp.info.methodSpecs), streamSize)
+	})
+}
