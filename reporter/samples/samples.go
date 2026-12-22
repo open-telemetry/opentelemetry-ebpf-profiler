@@ -45,9 +45,10 @@ type TraceEvents struct {
 	SampleAttrs attribute.Set
 	Frames      libpf.Frames
 	Timestamps  []uint64 // in nanoseconds
-	// Values stores one contiguous group per event, with one value for each
-	// TypeMetadata.SampleTypes entry. Groups are index-aligned with Timestamps.
-	// Snapshot samples have no timestamps and one group.
+	// Values stores one contiguous group per event when TypeMetadata.ReportValues
+	// is true, with one value for each SampleTypes entry. Groups are index-aligned
+	// with Timestamps. Otherwise event values are omitted.
+	// Snapshot samples always have one group and no timestamps.
 	Values []int64
 }
 
@@ -205,7 +206,8 @@ type TypeMetadata struct {
 	// AppendValues appends one reportable value per SampleTypes entry for a
 	// single event. It is required; AppendFirstContextValue suits origins with
 	// a single sample type. The function must consume ContextValues
-	// synchronously because they may alias a pooled trace.
+	// synchronously because they may alias a pooled trace. Event values are
+	// validated but discarded when ReportValues is false.
 	AppendValues func(dst []int64, meta *TraceEventMeta) []int64
 
 	// OmitThreadContext suppresses the per-sample thread and CPU attributes.
