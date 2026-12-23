@@ -13,7 +13,7 @@ import (
 // ProcessManager calls Match for each new executable mapping; if Match returns true,
 // Attach is called for that mapping. Attach may therefore be called multiple times for
 // the same PID if the process has more than one matching mapping.
-// Detach is called exactly once per PID when the process exits.
+// Detach is called once per attached process image on exit or detected exec.
 //
 // Implementations must not call back into ProcessManager during Attach or Detach,
 // as those methods are invoked while the ProcessManager's internal lock is held.
@@ -30,14 +30,13 @@ type ProbeAttacher interface {
 	Attach(pr process.Process, mapping *process.RawMapping, fileID libpf.FileID,
 		elfRef *pfelf.Reference) error
 
-	// Detach is called when a matched process exits. The implementation must
-	// close all per-process resources opened in Attach.
+	// Detach closes all per-process resources opened in Attach for the old image.
 	Detach(pid libpf.PID)
 }
 
 // RegisterProbeAttacher registers a per-process probe attacher. SynchronizeProcess
 // calls Match for each new executable mapping and Attach for every matching mapping.
-// Detach is called on process exit.
+// Detach is called on process exit or detected exec.
 func (pm *ProcessManager) RegisterProbeAttacher(a ProbeAttacher) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()

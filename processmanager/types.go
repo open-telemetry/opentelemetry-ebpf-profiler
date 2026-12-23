@@ -135,7 +135,7 @@ type ProcessManager struct {
 	probeAttachers []ProbeAttacher
 
 	// attachedProbes tracks which ProbeAttacher have been successfully attached to each PID.
-	// Using a set ensures each attacher is Detach-called exactly once per PID
+	// Using a set ensures each attacher is detached once per process image
 	// regardless of how many matching mappings triggered Attach. Protected by mu.
 	attachedProbes map[libpf.PID]map[ProbeAttacher]libpf.Void
 
@@ -209,6 +209,8 @@ func mappingIdentity(m *process.RawMapping) uint64 {
 // processInfo contains information about the executable mappings,
 // Thread Specific Data and attached interpreters of a process.
 type processInfo struct {
+	// executable is the last observed executable path before metadata enrichment.
+	executable libpf.String
 	// process metadata, updated on executable changes
 	meta process.Meta
 	// processContext is the resolved OTel process-context snapshot.
