@@ -6,6 +6,7 @@ package tls // import "go.opentelemetry.io/ebpf-profiler/tls"
 import (
 	"debug/elf"
 	"fmt"
+	"math"
 
 	"go.opentelemetry.io/ebpf-profiler/asm/amd"
 	"go.opentelemetry.io/ebpf-profiler/asm/arm"
@@ -80,7 +81,7 @@ func resolveSlotAccessor(ef *pfelf.File, accessor libpf.SymbolName,
 			accessor, err)
 	}
 
-	tlsVar, err := slotSymbol(ef, accessor, libpf.Address(slot), disp)
+	tlsVar, err := SlotSymbol(ef, libpf.Address(slot), disp)
 	if err != nil {
 		return Var{}, err
 	}
@@ -91,11 +92,11 @@ func resolveSlotAccessor(ef *pfelf.File, accessor libpf.SymbolName,
 	return v, nil
 }
 
-// slotSymbol returns the TLS symbol referenced by the relocation at slot.
-// For hidden variables without a symbol, one is synthesized from the TLS
-// block offset.
-func slotSymbol(ef *pfelf.File, accessor libpf.SymbolName, slot libpf.Address,
-	disp int64) (*libpf.Symbol, error) {
+// SlotSymbol returns the TLS variable that an access through the GOT slot or
+// TLS descriptor at slot reaches, as decoded by ExtractTLSSlot. Address is its
+// offset in the module's TLS block, so accesses through different slots can be
+// compared before passing the symbol to Resolve.
+func SlotSymbol(ef *pfelf.File, slot libpf.Address, disp int64) (*libpf.Symbol, error) {
 	var found bool
 	var reloc pfelf.ElfReloc
 	var relocSym string
@@ -120,27 +121,42 @@ func slotSymbol(ef *pfelf.File, accessor libpf.SymbolName, slot libpf.Address,
 			return nil, fmt.Errorf("unexpected displacement %d for %s at slot 0x%x",
 				disp, relocSym, slot)
 		}
-		return ef.LookupSymbol(libpf.SymbolName(relocSym))
+		sym, err := ef.LookupSymbol(libpf.SymbolName(relocSym))
+		if err == nil && elf.ST_TYPE(sym.Info) != elf.STT_TLS {
+			return nil, fmt.Errorf("%s at slot %#x is not thread-local", relocSym, slot)
+		}
+		return sym, err
+	}
+	// The addend alone cannot locate a variable relative to an unnamed symbol.
+	if reloc.Info>>32 != 0 {
+		return nil, fmt.Errorf("unnamed symbol for TLS relocation at slot %#x", slot)
 	}
 
 	offset := reloc.Addend
 	if relocType == pfelf.RelDTPMOD64 {
 		// The tls_index holds the module ID followed by the offset in the
 		// TLS block, which is 0 for local-dynamic.
+		if slot > ^libpf.Address(0)-8 {
+			return nil, fmt.Errorf("invalid tls_index address %#x", slot)
+		}
 		blockOffset, err := ef.GetRemoteMemory().ReadUint64(slot + 8)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read tls_index at 0x%x: %w", slot, err)
 		}
+		if blockOffset > math.MaxInt64 {
+			return nil, fmt.Errorf("invalid TLS block offset %#x at slot %#x", blockOffset, slot)
+		}
 		offset = int64(blockOffset)
 	}
-	offset += disp
-	if offset < 0 {
-		return nil, fmt.Errorf("invalid TLS block offset %d for slot 0x%x", offset, slot)
+	sum := offset + disp
+	tlsProg := ef.ProgByType(elf.PT_TLS)
+	if sum < 0 || (disp < 0 && sum > offset) || tlsProg == nil || uint64(sum) >= tlsProg.Memsz {
+		return nil, fmt.Errorf("invalid TLS block offset %d + %d at slot %#x", offset, disp, slot)
 	}
 	// The name is only used in error messages.
 	return &libpf.Symbol{
-		Name:    "TLS variable of " + accessor,
-		Address: libpf.SymbolValue(offset),
+		Name:    libpf.SymbolName(fmt.Sprintf("TLS variable at slot %#x", slot)),
+		Address: libpf.SymbolValue(sum),
 		Info:    elf.ST_INFO(elf.STB_LOCAL, elf.STT_TLS),
 		Shndx:   uint16(elf.SHN_ABS),
 	}, nil
