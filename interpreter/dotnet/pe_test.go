@@ -18,13 +18,13 @@ import (
 
 // nestedClassTable encodes rows as an ECMA-335 II.22.32 NestedClass table using
 // 2-byte TypeDef indexes. Each pair is (NestedClass, EnclosingClass).
-func nestedClassTable(rows ...[2]uint16) io.ReadSeeker {
+func nestedClassTable(rows ...[2]uint16) *io.SectionReader {
 	var buf bytes.Buffer
 	for _, row := range rows {
 		_ = binary.Write(&buf, binary.LittleEndian, row[0])
 		_ = binary.Write(&buf, binary.LittleEndian, row[1])
 	}
-	return bytes.NewReader(buf.Bytes())
+	return io.NewSectionReader(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()))
 }
 
 // TestParseNestedClass covers the validation of the ECMA-335 II.22.32
@@ -133,4 +133,114 @@ func TestResolveMethodNameNesting(t *testing.T) {
 
 	// depth type names joined by "/", then ".<method name>".
 	assert.Equal(t, depth-1, strings.Count(res.String(), "/"))
+}
+
+// tablesStream encodes an ECMA-335 II.24.2.6 #~ stream with 2-byte heap indexes. The
+// header announces rows for the tables, and data has the content of the tables.
+func tablesStream(rows map[int]uint32, data []uint16) []byte {
+	var valid uint64
+	for table := range rows {
+		valid |= 1 << table
+	}
+
+	var buf bytes.Buffer
+	// Reserved, MajorVersion, MinorVersion, HeapSizes and Reserved are all zeroes.
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(0))
+	_ = binary.Write(&buf, binary.LittleEndian, valid)
+	_ = binary.Write(&buf, binary.LittleEndian, uint64(0)) // Sorted
+	for table := range 64 {
+		if valid&(1<<table) != 0 {
+			_ = binary.Write(&buf, binary.LittleEndian, rows[table])
+		}
+	}
+	_ = binary.Write(&buf, binary.LittleEndian, data)
+	return buf.Bytes()
+}
+
+// TestParseTables checks that a stream which ends at the last table row is parsed in full.
+func TestParseTables(t *testing.T) {
+	stream := tablesStream(
+		map[int]uint32{tableModule: 1, tableTypeDef: 2, tableMethodDef: 3, tableModuleRef: 100},
+		[]uint16{
+			// Module: Generation, Name, Mvid, EncID, EncBaseID
+			0, 0, 0, 0, 0,
+			// TypeDef: Flags (4 bytes), TypeName, TypeNamespace, Extends, FieldList, MethodList
+			0, 0, 10, 20, 0, 0, 1,
+			0, 0, 11, 21, 0, 0, 3,
+			// MethodDef: RVA (4 bytes), ImplFlags, Flags, Name, Signature, ParamList
+			0, 0, 0, 0, 30, 0, 0,
+			0, 0, 0, 0, 31, 0, 0,
+			0, 0, 0, 0, 32, 0, 0,
+			// ModuleRef: Name. The 100 rows have the minimum size of 2 bytes.
+			139: 0,
+		})
+	pp := &peParser{
+		info:         &peInfo{},
+		dotnetTables: io.NewSectionReader(bytes.NewReader(stream), 0, int64(len(stream))),
+	}
+
+	require.NoError(t, pp.parseTables())
+	assert.Equal(t, []peTypeSpec{
+		{typeNameIdx: 10, namespaceIdx: 20, methodIdx: 1},
+		{typeNameIdx: 11, namespaceIdx: 21, methodIdx: 3},
+	}, pp.info.typeSpecs)
+	assert.Equal(t, []peMethodSpec{
+		{methodNameIdx: 30},
+		{methodNameIdx: 31},
+		{methodNameIdx: 32},
+	}, pp.info.methodSpecs)
+}
+
+// TestParseTablesInvalidRowCount checks that a row count the file has no data for is
+// rejected before it is used to allocate memory.
+func TestParseTablesInvalidRowCount(t *testing.T) {
+	testCases := map[string]struct {
+		table int
+		rows  uint32
+		// streamSize is the size in the stream header, if it is not the size of the data.
+		streamSize int64
+		err        string
+	}{
+		"more rows than a token can address": {
+			table: tableTypeDef,
+			rows:  1 << 24,
+			err:   "metadata table 2 has too many rows (16777216)",
+		},
+		"TypeDef rows without data": {
+			table: tableTypeDef,
+			rows:  1 << 22,
+			err:   "not enough data for 4194305 metadata table rows",
+		},
+		"MethodDef rows without data": {
+			table: tableMethodDef,
+			rows:  1 << 22,
+			err:   "not enough data for 4194305 metadata table rows",
+		},
+		"stream size larger than the file": {
+			table:      tableTypeDef,
+			rows:       1 << 22,
+			streamSize: 1 << 30,
+			err:        "not enough data for 4194305 metadata table rows",
+		},
+	}
+
+	for name, test := range testCases {
+		t.Run(name, func(t *testing.T) {
+			stream := tablesStream(
+				map[int]uint32{tableModule: 1, test.table: test.rows}, make([]uint16, 32))
+			streamSize := test.streamSize
+			if streamSize == 0 {
+				streamSize = int64(len(stream))
+			}
+			pp := &peParser{
+				info:         &peInfo{},
+				dotnetTables: io.NewSectionReader(bytes.NewReader(stream), 0, streamSize),
+			}
+
+			err := pp.parseTables()
+			assert.Zero(t, cap(pp.info.typeSpecs))
+			assert.Zero(t, cap(pp.info.methodSpecs))
+			require.ErrorContains(t, err, test.err)
+		})
+	}
 }
