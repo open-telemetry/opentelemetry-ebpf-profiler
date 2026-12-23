@@ -2357,5 +2357,12 @@
     "name": "ThreadContextExportConflict",
     "field": "agent.threadctx.errors.export_conflict",
     "id": 321
+  },
+  {
+    "description": "Number of uncovered stack deltas (PC outside extracted unwind ranges) in the native unwinder",
+    "type": "counter",
+    "name": "UnwindNativeErrStackDeltaUncovered",
+    "field": "bpf.native.errors.stack_delta_uncovered",
+    "id": 322
   }
 ]

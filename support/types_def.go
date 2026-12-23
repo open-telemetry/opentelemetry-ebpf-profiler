@@ -64,7 +64,8 @@ const (
 )
 
 const (
-	EventTypeGenericPID = C.EVENT_TYPE_GENERIC_PID
+	EventTypeGenericPID    = C.EVENT_TYPE_GENERIC_PID
+	EventTypeUncoveredFile = C.EVENT_TYPE_UNCOVERED_FILE
 )
 
 const (
@@ -131,6 +132,7 @@ const (
 type SpanID C.SpanID
 type TraceID C.TraceID
 type Event C.Event
+type UncoveredFileEvent C.UncoveredFileEvent
 type GolangLabel C.GolangLabel
 type OffsetRange C.OffsetRange
 type PIDPage C.PIDPage
@@ -215,6 +217,7 @@ const (
 	UnwindCommandFramePointer int32 = C.UNWIND_COMMAND_FRAME_POINTER
 	UnwindCommandGoAsmcgocall int32 = C.UNWIND_COMMAND_GO_ASMCGOCALL
 	UnwindCommandGoMorestack  int32 = C.UNWIND_COMMAND_GO_MORESTACK
+	UnwindCommandUncovered    int32 = C.UNWIND_COMMAND_UNCOVERED
 
 	// UnwindDeref handling from the C header file
 	UnwindDerefMask       int32 = C.UNWIND_DEREF_MASK
@@ -380,4 +383,5 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_NestedEventDrop:                            metrics.IDNestedEventDrop,
 	C.metricID_UnwindThreadContextNodeErrRead:             metrics.IDUnwindThreadContextNodeErrRead,
 	C.metricID_UnwindThreadContextNodeErrInvalid:          metrics.IDUnwindThreadContextNodeErrInvalid,
+	C.metricID_UnwindNativeErrStackDeltaUncovered:         metrics.IDUnwindNativeErrStackDeltaUncovered,
 }

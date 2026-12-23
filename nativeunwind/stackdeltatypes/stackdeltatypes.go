@@ -31,6 +31,11 @@ type UnwindInfo struct {
 var UnwindInfoInvalid = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandInvalid}
 
+// UnwindInfoUncovered is the stack delta info indicating a PC range with no
+// extracted unwind info (e.g., an .eh_frame gap between FDEs).
+var UnwindInfoUncovered = UnwindInfo{Flags: support.UnwindFlagCommand,
+	Param: support.UnwindCommandUncovered}
+
 // UnwindInfoStop is the stack delta info indicating root function of a stack.
 var UnwindInfoStop = UnwindInfo{Flags: support.UnwindFlagCommand,
 	Param: support.UnwindCommandStop}

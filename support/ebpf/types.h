@@ -369,6 +369,9 @@ enum {
   // number of Node.js thread context walks stopped at an inconsistent V8 object
   metricID_UnwindThreadContextNodeErrInvalid,
 
+  // number of uncovered stack deltas (PC outside extracted unwind ranges) in the native unwinder
+  metricID_UnwindNativeErrStackDeltaUncovered,
+
   //
   // Metric IDs above are for counters (cumulative values)
   //
@@ -1031,9 +1034,14 @@ _Static_assert(sizeof(struct PerCPURecord) <= (32 << 10), "Per CPU record too la
 
 // StackDeltaMeta is the first entry of the stack delta map. All values fit
 // 32 bits: the page numbers are 64kB offsets of the user space text.
+// The top bit of numPages latches whether an uncovered unwind gap diagnostic
+// event has already been emitted for this executable.
+#define STACK_DELTA_META_UNCOVERED_REPORTED (1U << 31)
+#define STACK_DELTA_META_NUM_PAGES_MASK     (~STACK_DELTA_META_UNCOVERED_REPORTED)
+
 typedef struct StackDeltaMeta {
   u32 firstPage; // page number of the first StackDeltaPageDesc entry
-  u32 numPages;  // number of StackDeltaPageDesc entries
+  u32 numPages;  // number of StackDeltaPageDesc entries (bit 31: uncovered reported flag)
 } StackDeltaMeta;
 
 _Static_assert(sizeof(StackDeltaMeta) == 8, "StackDeltaMeta must be 8 bytes");
@@ -1142,6 +1150,8 @@ _Static_assert(sizeof(StackDeltaPair) == 8, "StackDeltaPair must be 8 bytes");
 // Unwind past Go runtime.morestack by reading the caller registers it saved
 // into the goroutine's gobuf
 #define UNWIND_COMMAND_GO_MORESTACK  (STACK_DELTA_COMMAND_NATIVE_FLAG | 6)
+// PC falls in a gap with no extracted unwind info (distinct from INVALID DWARF rules)
+#define UNWIND_COMMAND_UNCOVERED     7
 
 // Keep stack deltas in 64kB pages to limit search space and to fit the low address
 // bits into the addrLow field of struct StackDelta.
@@ -1190,8 +1200,17 @@ typedef struct Event {
   u32 event_type; // EVENT_TYPE_xxx selector of event
 } Event;
 
+// UncoveredFileEvent is sent through report_events when a sampled PC hits
+// STACK_DELTA_UNCOVERED for an executable not yet latched in StackDeltaMeta.
+typedef struct UncoveredFileEvent {
+  Event header;
+  u32 pad;
+  u64 exeID; // host.FileID of the executable with uncovered unwind gaps
+} UncoveredFileEvent;
+
 // Event types that notifications are sent for through event_send_trigger.
-#define EVENT_TYPE_GENERIC_PID 1
+#define EVENT_TYPE_GENERIC_PID    1
+#define EVENT_TYPE_UNCOVERED_FILE 2
 
 // PID namespace translation modes.
 enum PIDNamespaceTranslationMode {

@@ -4,9 +4,10 @@
 #include "go_runtime.h"
 #include "tracemgmt.h"
 
-// Unwind info value for invalid stack delta
-#define STACK_DELTA_INVALID (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_INVALID)
-#define STACK_DELTA_STOP    (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_STOP)
+// Unwind info values for special stack delta commands
+#define STACK_DELTA_INVALID   (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_INVALID)
+#define STACK_DELTA_STOP      (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_STOP)
+#define STACK_DELTA_UNCOVERED (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_UNCOVERED)
 
 // The number of native frames to unwind per frame-unwinding eBPF program.
 #define NATIVE_FRAMES_PER_PROGRAM 5
@@ -83,9 +84,10 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
   // them as invalid. The unsigned subtraction wraps for pages below
   // firstPage, rejecting both ranges with a single comparison.
   u64 firstPage = meta->firstPage;
+  u32 numPages  = meta->numPages & STACK_DELTA_META_NUM_PAGES_MASK;
   u64 page      = offset >> STACK_DELTA_PAGE_BITS;
-  u32 ruleBase  = 1 + meta->numPages;
-  if (page - firstPage >= meta->numPages) {
+  u32 ruleBase  = 1 + numPages;
+  if (page - firstPage >= numPages) {
     goto stack_delta_invalid;
   }
   u32 pageIdx              = (u32)(page - firstPage) + 1;
@@ -159,6 +161,10 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
   stack_delta_invalid:
     state->error_metric = metricID_UnwindNativeErrStackDeltaInvalid;
     return ERR_NATIVE_STACK_DELTA_INVALID;
+  }
+  if (info == STACK_DELTA_UNCOVERED) {
+    state->error_metric = metricID_UnwindNativeErrStackDeltaUncovered;
+    return ERR_NATIVE_STACK_DELTA_UNCOVERED;
   }
   if (info == STACK_DELTA_STOP) {
     increment_metric(metricID_UnwindNativeStackDeltaStop);
