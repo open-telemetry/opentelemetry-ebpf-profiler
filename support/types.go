@@ -34,6 +34,8 @@ const (
 	FrameFlagPidSpecific   = 0x4
 )
 
+const ProbeOwnedTag = "probe_owned"
+
 const (
 	ProgUnwindStop     = 0x0
 	ProgUnwindNative   = 0x1

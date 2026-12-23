@@ -50,7 +50,7 @@ struct external_probe_value_t {
   __type(key, int);
   __type(value, u64);
   __uint(max_entries, 1);
-} ext_probe_value SEC(".maps");
+} ext_probe_value SEC(".maps") PROBE_OWNED;
 
 // kprobe__external serves as tail call target for externally hosted kprobe based probes.
 SEC("kprobe/external")

@@ -16,7 +16,7 @@ struct sched_times_t {
   __type(key, u64);         // pid_tgid
   __type(value, u64);       // CLOCK_MONOTONIC time in ns
   __uint(max_entries, 256); // value is adjusted at load time in loadAllMaps.
-} sched_times SEC(".maps");
+} sched_times SEC(".maps") PROBE_OWNED;
 
 // off_cpu_threshold is set during load time.
 BPF_RODATA_VAR(u32, off_cpu_threshold, 0)

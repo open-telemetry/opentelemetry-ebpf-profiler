@@ -22,4 +22,4 @@ struct usdt_specs_t {
   // scale this base capacity before creating their private map. The heap probe
   // uses a default scale factor of 2, giving it 4096 entries.
   __uint(max_entries, 1024);
-} usdt_specs SEC(".maps");
+} usdt_specs SEC(".maps") PROBE_OWNED;
