@@ -140,6 +140,10 @@ type pythonData struct {
 			EntryMember uint // field depends on python version
 			EntryVal    uint // value depends on python version
 		}
+		ThreadLocalBytecode struct {
+			CodeArray uint8
+			Index     uint8
+		}
 		// https://github.com/python/cpython/blob/deaf509e8fc6e0363bd6f26d52ad42f976ec42f2/Include/cpython/pystate.h#L38
 		PyCFrame struct {
 			CurrentFrame uint `name:"current_frame"`
@@ -467,6 +471,7 @@ func (p *pythonInstance) updateProcInfo(ebpf interpreter.EbpfHandler, pid libpf.
 		PyCodeObject_co_flags:          uint8(vm.PyCodeObject.Flags),
 		PyCodeObject_co_firstlineno:    uint8(vm.PyCodeObject.FirstLineno),
 		PyCodeObject_sizeof:            uint8(vm.PyCodeObject.Sizeof),
+		PyFrameObject_tlbc_index:       vm.ThreadLocalBytecode.Index,
 	}
 	if d.noneStruct != libpf.SymbolValue(0) {
 		cdata.NoneStructAddr = uint64(d.noneStruct) + uint64(p.bias)
@@ -650,6 +655,32 @@ func (p *pythonInstance) getCodeObject(addr libpf.Address,
 	return pco, nil
 }
 
+const unknownBytecodeIndex = 0x0fffffff
+
+func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, copyIndex uint64) uint32 {
+	vms := &p.d.vmStructs
+	arrayOffset := libpf.Address(vms.ThreadLocalBytecode.CodeArray)
+	if arrayOffset == 0 {
+		return unknownBytecodeIndex
+	}
+	array := p.rm.Ptr(code + arrayOffset)
+	if array == 0 {
+		return unknownBytecodeIndex
+	}
+	size := int64(p.rm.Uint64(array))
+	if size <= 0 || copyIndex >= uint64(size) {
+		return unknownBytecodeIndex
+	}
+	base := p.rm.Ptr(array + libpf.Address((copyIndex+1)*8))
+	units := p.rm.Uint64(code + libpf.Address(vms.PyVarObject.ObSize))
+	delta := uint64(instr - base)
+	bytecodeIndex := delta / 2
+	if base == 0 || delta&1 != 0 || bytecodeIndex >= units || delta > 0x10000000 {
+		return unknownBytecodeIndex
+	}
+	return uint32(bytecodeIndex)
+}
+
 func (p *pythonInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ libpf.FrameMapping) error {
 	if !ef.Type().IsInterpType(libpf.Python) {
 		return interpreter.ErrMismatchInterpreterType
@@ -657,7 +688,7 @@ func (p *pythonInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 
 	// Extract the Python frame bitfields from the file and line variables
 	ptr := libpf.Address(ef.Variable(0))
-	lastI := uint32(ef.Variable(1)>>32) & 0x0fffffff
+	lastI := uint32(ef.Variable(1)>>32) & unknownBytecodeIndex
 	objectID := uint32(ef.Variable(1))
 
 	sfCounter := successfailurecounter.New(&p.successCount, &p.failCount)
@@ -669,6 +700,10 @@ func (p *pythonInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 		return fmt.Errorf("failed to get python object %x: %v", objectID, err)
 	}
 
+	// Resolve the thread-local bytecode position from the sampled address.
+	if ef.Length() == 4 {
+		lastI = p.threadLocalBytecodeIndex(ptr, libpf.Address(ef.Variable(2)), ef.Data())
+	}
 	functionOffset := p.getFuncOffset(m, lastI)
 	frames.Append(&libpf.Frame{
 		Type:           libpf.PythonFrame,
@@ -811,6 +846,59 @@ func GetLoader(_ Config) interpreter.Loader {
 	return interpreter.NewLoader(loader, []interpreter.InterpreterResource{
 		{MapName: BPFMapName, ProgID: uint32(support.ProgUnwindPython), ProgName: "unwind_python"},
 	})
+}
+
+// Read the build's free_threaded flag from _PyRuntime's debug header.
+func isFreeThreadedPython(rm remotememory.RemoteMemory, runtimeAddr libpf.SymbolValue) bool {
+	const (
+		cookie             = "xdebugpy"
+		freeThreadedOffset = uint(len(cookie)) + 8 // Skip the cookie and uint64 version.
+	)
+	var header [freeThreadedOffset + 8]byte
+	return rm.Read(libpf.Address(runtimeAddr), header[:]) == nil &&
+		string(header[:len(cookie)]) == cookie &&
+		npsr.Uint64(header[:], freeThreadedOffset) == 1
+}
+
+func readTLBCOffsets(rm remotememory.RemoteMemory, runtime libpf.Address, version uint16,
+) (index, codeArray, owner uint8, err error) {
+	// _Py_DebugOffsets places interpreter_frame after a version-specific prefix.
+	var frameWord uint
+	switch version {
+	case pythonVer(3, 14):
+		frameWord = 31
+	case pythonVer(3, 15):
+		frameWord = 39
+	default:
+		return 0, 0, 0, fmt.Errorf("unsupported TLBC debug offsets version: %#x", version)
+	}
+
+	const (
+		wordSize      = 8
+		ownerWord     = 5
+		indexWord     = 7
+		codeArrayWord = 8 + 10 // Eight interpreter_frame words, then code_object.co_tlbc.
+	)
+	header := make([]byte, (frameWord+codeArrayWord+1)*wordSize)
+	if err := rm.Read(runtime, header); err != nil {
+		return 0, 0, 0, fmt.Errorf("read CPython TLBC debug offsets: %w", err)
+	}
+	debugVersion := npsr.Uint64(header, wordSize)
+	if debugVersion>>16 != uint64(version) {
+		return 0, 0, 0, fmt.Errorf("CPython debug offsets version %#x does not match Python %d.%d",
+			debugVersion, version>>8, version&0xff)
+	}
+	table := header[frameWord*wordSize:]
+	indexOffset := npsr.Uint64(table, indexWord*wordSize)
+	arrayOffset := npsr.Uint64(table, codeArrayWord*wordSize)
+	ownerOffset := npsr.Uint64(table, ownerWord*wordSize)
+	// The eBPF unwinder reads the first 128 bytes of the frame.
+	if indexOffset == 0 || indexOffset > 124 || ownerOffset == 0 || ownerOffset > 127 ||
+		arrayOffset == 0 || arrayOffset > 255 {
+		return 0, 0, 0, fmt.Errorf("invalid CPython TLBC offsets: index=%d co_tlbc=%d owner=%d",
+			indexOffset, arrayOffset, ownerOffset)
+	}
+	return uint8(indexOffset), uint8(arrayOffset), uint8(ownerOffset), nil
 }
 
 func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
@@ -1013,6 +1101,24 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		// Current frame is not used anymore (removed in 3.13)
 		vms.PyCFrame.CurrentFrame = 0
 		vms.PyASCIIObject.Data = 40
+	}
+
+	if version >= pythonVer(3, 13) && isFreeThreadedPython(ef.GetRemoteMemory(), pyruntimeAddr) {
+		// Free-threaded PyObject headers are 16 bytes larger.
+		vms.PyTypeObject.BasicSize += 16
+		vms.PyTypeObject.Members += 16
+		vms.PyASCIIObject.Data += 16
+		vms.PyVarObject.ObSize += 16
+		if version >= pythonVer(3, 14) {
+			index, codeArray, owner, err := readTLBCOffsets(
+				ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr), version)
+			if err != nil {
+				return nil, err
+			}
+			vms.ThreadLocalBytecode.Index = index
+			vms.ThreadLocalBytecode.CodeArray = codeArray
+			vms.PyFrameObject.EntryMember = uint(owner)
+		}
 	}
 
 	// Read the introspection data from objects types that have it

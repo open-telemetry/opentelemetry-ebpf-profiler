@@ -27,12 +27,23 @@ struct py_procs_t {
 } py_procs SEC(".maps");
 
 // Record a Python frame
-static EBPF_INLINE ErrorCode push_python(UnwindState *state, Trace *trace, u64 file, u64 line)
+static EBPF_INLINE ErrorCode
+push_python(UnwindState *state, Trace *trace, u64 file, u64 line, u32 tlbc_index, u64 instr)
 {
-  u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, 0, 2);
-  if (!data) {
-    return ERR_STACK_LENGTH_EXCEEDED;
+  if (tlbc_index) {
+    u64 *data =
+      push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, tlbc_index, 3);
+    if (!data)
+      return ERR_STACK_LENGTH_EXCEEDED;
+    data[0] = file;
+    data[1] = line;
+    data[2] = instr;
+    return ERR_OK;
   }
+
+  u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, 0, 2);
+  if (!data)
+    return ERR_STACK_LENGTH_EXCEEDED;
   data[0] = file;
   data[1] = line;
   return ERR_OK;
@@ -43,14 +54,11 @@ static EBPF_INLINE u64 py_encode_lineno(u32 object_id, u32 f_lasti)
   return (object_id | (((u64)f_lasti) << 32));
 }
 
-static EBPF_INLINE ErrorCode process_python_frame(
-  PerCPURecord *record,
-  const PyProcInfo *pyinfo,
-  void **py_frameobjectptr,
-  bool *continue_with_next)
+static EBPF_INLINE ErrorCode
+process_python_frame(PerCPURecord *record, const PyProcInfo *pyinfo, bool *continue_with_next)
 {
   Trace *trace               = &record->trace;
-  const void *py_frameobject = *py_frameobjectptr;
+  const void *py_frameobject = record->pythonUnwindState.py_frame;
   u64 lineno = FUNC_TYPE_UNKNOWN, file_id = UNKNOWN_FILE;
   u32 codeobject_id;
 
@@ -75,8 +83,8 @@ static EBPF_INLINE ErrorCode process_python_frame(
     return ERR_PYTHON_BAD_FRAME_OBJECT_ADDR;
   }
 
-  void *py_codeobject = *(void **)(&pss->frame[pyinfo->PyFrameObject_f_code]);
-  *py_frameobjectptr  = *(void **)(&pss->frame[pyinfo->PyFrameObject_f_back]);
+  void *py_codeobject                = *(void **)(&pss->frame[pyinfo->PyFrameObject_f_code]);
+  record->pythonUnwindState.py_frame = *(void **)(&pss->frame[pyinfo->PyFrameObject_f_back]);
 
   // Python 3.14 stores f_executable as a _PyStackRef, whose low bit can mark
   // references to immortal objects. Earlier versions use aligned PyObject pointers,
@@ -106,18 +114,27 @@ static EBPF_INLINE ErrorCode process_python_frame(
   // try to construct one below by hashing together a few fields. These fields are
   // selected in the *hope* that no collisions occur between code objects.
 
-  int py_f_lasti = 0;
+  int py_f_lasti = -1;
+  s32 tlbc_index = 0;
+  u64 prev_instr = 0;
   if (pyinfo->lasti_is_codeunit) {
     // With Python 3.11 the element f_lasti not only got renamed but also its
     // type changed from int to a _Py_CODEUNIT* and needs to be translated to lastI.
     // It is a direct pointer to the bytecode, so calculate the byte code index.
     // sizeof(_Py_CODEUNIT) == 2.
     // https://github.com/python/cpython/commit/ef6a482b0285870c45f39c9b17ed827362b334ae
-    u64 prev_instr = *(u64 *)(&pss->frame[pyinfo->PyFrameObject_f_lasti]);
-    s64 instr_diff = (s64)prev_instr - (s64)py_codeobject - pyinfo->PyCodeObject_sizeof;
-    if (instr_diff < -2 || instr_diff > 0x10000000)
-      instr_diff = -2;
-    py_f_lasti = (int)instr_diff >> 1;
+    prev_instr = *(u64 *)(&pss->frame[pyinfo->PyFrameObject_f_lasti]);
+
+    u8 tlbc_offset = pyinfo->PyFrameObject_tlbc_index;
+    if (py_codeobject && tlbc_offset && tlbc_offset <= sizeof(pss->frame) - sizeof(s32))
+      tlbc_index = *(s32 *)&pss->frame[tlbc_offset];
+
+    if (tlbc_index == 0) {
+      s64 instr_diff = (s64)prev_instr - (s64)py_codeobject - pyinfo->PyCodeObject_sizeof;
+      if (instr_diff < -2 || instr_diff > 0x10000000)
+        instr_diff = -2;
+      py_f_lasti = (int)instr_diff >> 1;
+    }
 
     // Python 3.11+ the frame object has some field that can be used to determine
     // if this is the last frame in the interpreter loop. This generalized test
@@ -173,7 +190,8 @@ static EBPF_INLINE ErrorCode process_python_frame(
 
 push_frame:
   DEBUG_PRINT("Pushing Python %lx %lu", file_id, lineno);
-  ErrorCode error = push_python(&record->state, trace, file_id, lineno);
+  ErrorCode error = push_python(
+    &record->state, trace, file_id, lineno, tlbc_index > 0 ? (u32)tlbc_index : 0, prev_instr);
   if (error) {
     DEBUG_PRINT("failed to push python frame");
     return error;
@@ -270,16 +288,16 @@ static EBPF_INLINE ErrorCode get_PyFrame(const PyProcInfo *pyinfo, void **frame)
 
 // python_step_python processes one Python frame.
 static EBPF_INLINE ErrorCode
-python_step_python(PerCPURecord *record, const PyProcInfo *pyinfo, void **py_frame, int *unwinder)
+python_step_python(PerCPURecord *record, const PyProcInfo *pyinfo, int *unwinder)
 {
   bool continue_with_next;
-  ErrorCode error = process_python_frame(record, pyinfo, py_frame, &continue_with_next);
+  ErrorCode error = process_python_frame(record, pyinfo, &continue_with_next);
   if (error) {
     *unwinder = PROG_UNWIND_STOP;
     unwinder_mark_done(record, PROG_UNWIND_PYTHON);
     return error;
   }
-  if (!*py_frame) {
+  if (!record->pythonUnwindState.py_frame) {
     *unwinder = continue_with_next ? get_next_unwinder_after_interpreter() : PROG_UNWIND_STOP;
     unwinder_mark_done(record, PROG_UNWIND_PYTHON);
   } else if (continue_with_next) {
@@ -362,34 +380,27 @@ static EBPF_INLINE int unwind_python(struct pt_regs *ctx)
     }
   }
 
-  {
-    void *py_frame = record->pythonUnwindState.py_frame;
-
-    for (u64 t = 0; t < python_frames_per_program; t++) {
-      // clang-format off
-      switch (unwinder) {
-      case PROG_UNWIND_PYTHON:
-        error = python_step_python(record, pyinfo, &py_frame, &unwinder);
-        break;
-      case PROG_UNWIND_NATIVE: {
-        bool delegate_command = false;
-        error = python_step_native(record, &unwinder, &delegate_command);
-        if (delegate_command) {
-          goto save_python_cursor;
-        }
-        break;
-      }
-      default:
+  for (u64 t = 0; t < python_frames_per_program; t++) {
+    // clang-format off
+    switch (unwinder) {
+    case PROG_UNWIND_PYTHON:
+      error = python_step_python(record, pyinfo, &unwinder);
+      break;
+    case PROG_UNWIND_NATIVE: {
+      bool delegate_command = false;
+      error = python_step_native(record, &unwinder, &delegate_command);
+      if (delegate_command) {
         goto exit;
       }
-      // clang-format on
-      if (error) {
-        goto exit;
-      }
+      break;
     }
-
-  save_python_cursor:
-    record->pythonUnwindState.py_frame = py_frame;
+    default:
+      goto exit;
+    }
+    // clang-format on
+    if (error) {
+      goto exit;
+    }
   }
 
 exit:
