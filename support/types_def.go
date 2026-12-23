@@ -43,6 +43,9 @@ const (
 	FrameFlagPidSpecific   = C.FRAME_FLAG_PID_SPECIFIC
 )
 
+// ProbeOwnedTag is the btf_decl_tag of maps that probes create themselves.
+const ProbeOwnedTag = C.PROBE_OWNED_TAG
+
 const (
 	ProgUnwindStop     = C.PROG_UNWIND_STOP
 	ProgUnwindNative   = C.PROG_UNWIND_NATIVE
