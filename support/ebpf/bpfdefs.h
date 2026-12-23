@@ -27,7 +27,7 @@ extern u32 with_debug_output;
   //   _value: The initial value for the variable.
   #define BPF_RODATA_VAR(_type, _name, _value) _type _name = _value;
 
-  // PROBE_OWNED marks a map that the tracer does not create, see the native build.
+  // PROBE_OWNED marks a map owned by a probe.
   #define PROBE_OWNED
 
   // tools/coredump uses CGO to build the eBPF code. Provide here the glue to
