@@ -488,12 +488,6 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 	exitKTime := times.GetKTime()
 	log.Debugf("- PID: %v", pid)
 
-	var err error
-	defer func() {
-		if err != nil {
-			log.Error(err)
-		}
-	}()
 	defer pm.ebpf.RemoveReportedPID(pid)
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -513,18 +507,23 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 		return
 	}
 
+	pm.removeProcessImage(pid, info)
+}
+
+// removeProcessImage removes a process image's BPF mappings and attachments.
+// Caller must hold pm.mu for writing.
+func (pm *ProcessManager) removeProcessImage(pid libpf.PID, info *processInfo) {
 	// Delete all entries we have for this particular PID from pid_page_to_mapping_info.
-	deleted, err2 := pm.ebpf.DeletePidPageMappingInfo(pid, []lpm.Prefix{dummyPrefix})
-	if err2 != nil {
-		err = errors.Join(err, fmt.Errorf("failed to delete dummy prefix for PID %d: %v",
-			pid, err2))
+	deleted, err := pm.ebpf.DeletePidPageMappingInfo(pid, []lpm.Prefix{dummyPrefix})
+	if err != nil {
+		log.Errorf("failed to delete dummy prefix for PID %d: %v", pid, err)
 	}
 
 	for idx := range info.mappings {
 		deleted += pm.processRemovedMapping(pid, &info.mappings[idx])
 	}
 	pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, deleted)
-	pm.processRemovedInterpreters(pid, libpf.Set[util.OnDiskFileIdentifier]{})
+	pm.processRemovedInterpreters(pid, nil)
 
 	for a := range pm.attachedProbes[pid] {
 		a.Detach(pid)
@@ -592,23 +591,26 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	pid := pr.PID()
 	log.Debugf("= PID: %v", pid)
 
+	exe, _ := pr.GetExe()
+
 	// Abort early if the process is waiting for exit cleanup
 	pm.mu.Lock()
-	_, ok := pm.exitEvents[pid]
-	pm.mu.Unlock()
-
-	if ok {
+	if _, exiting := pm.exitEvents[pid]; exiting {
+		pm.mu.Unlock()
 		log.Debugf("PID %v waiting for cleanup, aborting SynchronizeProcess", pid)
 		pm.ebpf.RemoveReportedPID(pid)
 		return
 	}
 
-	// Get current executable name
-	exe, exeErr := pr.GetExe()
-	if exeErr != nil && !os.IsNotExist(exeErr) { //nolint:staticcheck
-		// The /proc/PID/exe returns "not exists" error also in
-		// the case of main thread exit. Ignore it.
+	// A changed executable path signals exec. Detach the old image before
+	// processing mappings that can write to the same per-PID BPF entries.
+	// Exec of the same path is invisible without an exec event.
+	if old := pm.pidToProcessInfo[pid]; old != nil && old.executable != libpf.NullString &&
+		exe != libpf.NullString && old.executable != exe {
+		pm.removeProcessImage(pid, old)
+		delete(pm.pidToProcessInfo, pid)
 	}
+	pm.mu.Unlock()
 
 	info := pm.getOrCreateProcessInfo(pid, pr)
 	if info == nil {
@@ -616,16 +618,15 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	}
 
 	pm.mu.Lock()
-	// execve preserves the tgid, so a re-exec of the same path is invisible
-	// here and leaves env vars and the process context unrefreshed. Detecting
-	// it needs a sched_process_exec tracepoint.
 	updateProcessMeta := exe != libpf.NullString && exe != info.meta.Executable
+	if exe != libpf.NullString {
+		info.executable = exe
+	}
 
 	// Get existing info
 	internalEnvVars := info.meta.InternalEnvVariables
 	oldMappings := info.mappings
 	newProcess := len(info.mappings) == 0
-	// An exec replaces the image, so the previous context no longer applies.
 	oldProcessContext := info.processContext
 	if updateProcessMeta {
 		oldProcessContext = processcontext.Info{}
