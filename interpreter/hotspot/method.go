@@ -5,6 +5,7 @@ package hotspot // import "go.opentelemetry.io/ebpf-profiler/interpreter/hotspot
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
@@ -93,7 +94,13 @@ func (ji *hotspotJITInfo) symbolize(ripDelta int32, ii *hotspotInstance,
 	bestPCDelta := int32(-2)
 	scopeOff := uint32(0)
 	vms := &ii.d.Get().vmStructs
-	for i := uint(0); i < uint(len(ji.scopesPcs)); i += vms.PcDesc.Sizeof {
+	const pcDescFieldSize = 4 // byte width of _pc_offset and _scope_decode_offset (uint32)
+	stride := vms.PcDesc.Sizeof
+	if stride < pcDescFieldSize || vms.PcDesc.PcOffset > stride-pcDescFieldSize ||
+		vms.PcDesc.ScopeDecodeOffset > stride-pcDescFieldSize {
+		return errors.New("invalid HotSpot PC descriptor layout")
+	}
+	for i := uint(0); stride <= uint(len(ji.scopesPcs))-i; i += stride {
 		pcDelta := int32(npsr.Uint32(ji.scopesPcs, i+vms.PcDesc.PcOffset))
 		if pcDelta >= bestPCDelta && pcDelta <= ripDelta {
 			bestPCDelta = pcDelta
