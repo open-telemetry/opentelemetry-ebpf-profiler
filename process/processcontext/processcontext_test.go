@@ -245,6 +245,24 @@ func TestProcessContext_Read(t *testing.T) {
 			errorSubstring: "signature",
 		},
 		{
+			name: "zero-filled memory",
+			setupMock: func(mock *mockReader) {
+				mock.writeAt(uint64(mappingAddr), make([]byte, unsafe.Sizeof(header{})))
+			},
+			expectedErr:    errInvalidContext,
+			errorSubstring: "signature",
+		},
+		{
+			name: "invalid signature with old timestamp",
+			setupMock: func(mock *mockReader) {
+				header := createHeader("INVALID!", supportedVersion, 100, 0x2000, 123456787)
+				mock.writeAt(uint64(mappingAddr), header)
+			},
+			lastPublishedAtNs: 123456788,
+			expectedErr:       errInvalidContext,
+			errorSubstring:    "signature",
+		},
+		{
 			name: "invalid version",
 			setupMock: func(mock *mockReader) {
 				headerAddr := uint64(mappingAddr)
@@ -805,12 +823,36 @@ func TestResolve(t *testing.T) {
 		assert.Equal(t, "svc", serviceName(t, info))
 	})
 
-	t.Run("read failure falls back to env vars", func(t *testing.T) {
+	t.Run("read failure falls back to env vars on a zero Info", func(t *testing.T) {
 		mock := newMockReader()
 		mock.setError(errors.New("read error"))
 		info := resolve(t, 0x1000,
 			remotememory.RemoteMemory{ReaderAt: mock}, Info{}, envVars)
 		assert.Equal(t, "svc", serviceName(t, info))
+	})
+
+	resolvedFromSDK := Info{
+		ResourceAttrs: attribute.NewSet(attribute.String("service.name", "from-sdk")),
+		threadCtx:     &threadContextInfo{attributeKeyMap: []libpf.String{libpf.Intern("k")}},
+		publishedAtNs: 7,
+		valid:         true,
+	}
+
+	t.Run("process exit preserves a resolved context", func(t *testing.T) {
+		mock := newMockReader()
+		mock.setError(unix.ESRCH)
+		info := resolve(t, 0x1000,
+			remotememory.RemoteMemory{ReaderAt: mock}, resolvedFromSDK, envVars)
+		assert.Equal(t, resolvedFromSDK, info)
+	})
+
+	t.Run("read failure drops a resolved context", func(t *testing.T) {
+		mock := newMockReader()
+		mock.setError(unix.EFAULT)
+		info := resolve(t, 0x1000,
+			remotememory.RemoteMemory{ReaderAt: mock}, resolvedFromSDK, envVars)
+		assert.Equal(t, "svc", serviceName(t, info))
+		assert.Nil(t, info.ThreadLabelDecoder())
 	})
 
 	t.Run("successfully read context is published as-is, env vars ignored", func(t *testing.T) {
