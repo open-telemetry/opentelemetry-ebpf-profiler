@@ -148,9 +148,11 @@ func (pm *ProcessManager) installProcessInfo(pid libpf.PID, meta process.Meta) *
 	}
 
 	pm.pidPageToMappingInfoSize++
+	pm.nextImageGen++
 	info := &processInfo{
-		meta:     meta,
-		libcInfo: nil,
+		generation: pm.nextImageGen,
+		meta:       meta,
+		libcInfo:   nil,
 	}
 	pm.pidToProcessInfo[pid] = info
 
@@ -495,6 +497,9 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 	log.Debugf("- PID: %v", pid)
 
 	defer pm.ebpf.RemoveReportedPID(pid)
+	if pm.execEventsEnabled.Load() {
+		pm.ebpf.TakeExecTime(pid)
+	}
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
@@ -629,8 +634,9 @@ func exeChanged(pr process.Process, exe libpf.String) bool {
 // replaceProcessImage handles an exec as exit plus PID reuse: it detaches the old
 // image and registers a processInfo for the new one in a single critical section,
 // so traces never observe the PID without process metadata.
+// The old image stays linked in prev until processedUntil passes execTime.
 func (pm *ProcessManager) replaceProcessImage(pid libpf.PID, old *processInfo,
-	meta process.Meta) {
+	meta process.Meta, execTime times.KTime) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	if pm.pidToProcessInfo[pid] != old {
@@ -639,13 +645,31 @@ func (pm *ProcessManager) replaceProcessImage(pid libpf.PID, old *processInfo,
 	}
 	pm.removeProcessImage(pid, old)
 	delete(pm.pidToProcessInfo, pid)
-	pm.installProcessInfo(pid, meta)
+	info := pm.installProcessInfo(pid, meta)
+	if info == nil {
+		return
+	}
+	if execTime < old.execTime {
+		execTime = old.execTime
+	}
+	info.execTime = execTime
+	info.prev = old
+	if pm.pidsWithPrev == nil {
+		pm.pidsWithPrev = make(map[libpf.PID]libpf.Void)
+	}
+	pm.pidsWithPrev[pid] = libpf.Void{}
 }
 
 // synchronizeProcess performs one synchronization pass. It returns false when
 // the executable changed while the mappings were read; the caller starts over.
 func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 	pid := pr.PID()
+	execEvents := pm.execEventsEnabled.Load()
+	var execTime times.KTime
+	var execOccurred bool
+	if execEvents {
+		execTime, execOccurred = pm.ebpf.TakeExecTime(pid)
+	}
 	exe, _ := pr.GetExe()
 
 	// Abort early if the process is waiting for exit cleanup
@@ -659,11 +683,17 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 		return true
 	}
 
-	// A changed executable path signals exec. Detach the old image before
-	// processing mappings that can write to the same per-PID BPF entries.
-	// The new metadata is gathered first, outside the lock.
-	if isExec(old, exe) {
-		pm.replaceProcessImage(pid, old, pr.GetProcessMeta(pm.metaEnrichers))
+	// An exec event (or a changed path when exec events are unavailable) signals exec.
+	// Detach the old image before processing mappings that can write to the same
+	// per-PID BPF entries. The new metadata is gathered outside the lock.
+	if old != nil {
+		if !execEvents && isExec(old, exe) {
+			execTime = times.GetKTime()
+			execOccurred = true
+		}
+		if execOccurred {
+			pm.replaceProcessImage(pid, old, pr.GetProcessMeta(pm.metaEnrichers), execTime)
+		}
 	}
 
 	info := pm.getOrCreateProcessInfo(pid, pr)
@@ -807,7 +837,16 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 		for _, m := range mpAdd {
 			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
 		}
-		pm.replaceProcessImage(pid, info, pr.GetProcessMeta(pm.metaEnrichers))
+		var restartExecTime times.KTime
+		if execEvents {
+			var ok bool
+			if restartExecTime, ok = pm.ebpf.TakeExecTime(pid); !ok {
+				restartExecTime = times.GetKTime()
+			}
+		} else {
+			restartExecTime = times.GetKTime()
+		}
+		pm.replaceProcessImage(pid, info, pr.GetProcessMeta(pm.metaEnrichers), restartExecTime)
 		return false
 	}
 
@@ -978,36 +1017,46 @@ func (pm *ProcessManager) CleanupPIDs() {
 	}
 }
 
-// metaForPID returns the process metadata and process-context resource
-// attributes for pid, read under one lock.
-func (pm *ProcessManager) metaForPID(pid libpf.PID) (process.Meta, attribute.Set) {
-	pm.mu.RLock()
-	defer pm.mu.RUnlock()
-	if procInfo, ok := pm.pidToProcessInfo[pid]; ok {
-		return procInfo.meta, procInfo.processContext.ResourceAttrs
+// processInfoForTrace returns the processInfo active for pid at ktime by walking
+// prev while ktime < info.execTime. Caller must hold pm.mu.
+func (pm *ProcessManager) processInfoForTrace(pid libpf.PID, ktime times.KTime) *processInfo {
+	info := pm.pidToProcessInfo[pid]
+	for info != nil && ktime < info.execTime {
+		info = info.prev
 	}
-	return process.Meta{}, attribute.Set{}
+	return info
 }
 
-// ThreadLabelDecoderForPID returns a decoder for pid's per-thread labels, or nil
-// when pid is untracked or publishes no schema. Safe to use after the lock
-// drops, see processcontext.Info.
-func (pm *ProcessManager) ThreadLabelDecoderForPID(pid libpf.PID) libpf.ThreadLabelDecoder {
+// metaForPID returns the process metadata, process-context resource attributes,
+// and image generation for pid at ktime, read under one lock.
+func (pm *ProcessManager) metaForPID(pid libpf.PID, ktime times.KTime) (process.Meta, attribute.Set, uint64) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
-	if procInfo, ok := pm.pidToProcessInfo[pid]; ok {
+	if procInfo := pm.processInfoForTrace(pid, ktime); procInfo != nil {
+		return procInfo.meta, procInfo.processContext.ResourceAttrs, procInfo.generation
+	}
+	return process.Meta{}, attribute.Set{}, 0
+}
+
+// ThreadLabelDecoderForPID returns a decoder for pid's per-thread labels at ktime,
+// or nil when pid is untracked or publishes no schema. Safe to use after the lock
+// drops, see processcontext.Info.
+func (pm *ProcessManager) ThreadLabelDecoderForPID(pid libpf.PID, ktime times.KTime) libpf.ThreadLabelDecoder {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	if procInfo := pm.processInfoForTrace(pid, ktime); procInfo != nil {
 		return procInfo.processContext.ThreadLabelDecoder()
 	}
 	return nil
 }
 
 // findMappingForTrace locates the mapping for a given host trace.
-func (pm *ProcessManager) findMappingForTrace(pid libpf.PID, fid host.FileID,
+func (pm *ProcessManager) findMappingForTrace(pid libpf.PID, ktime times.KTime, fid host.FileID,
 	addr libpf.Address) libpf.FrameMapping {
 	var maps []Mapping
 
 	pm.mu.RLock()
-	if procInfo, ok := pm.pidToProcessInfo[pid]; ok {
+	if procInfo := pm.processInfoForTrace(pid, ktime); procInfo != nil {
 		maps = procInfo.mappings
 	}
 	pm.mu.RUnlock()
@@ -1088,7 +1137,26 @@ func (pm *ProcessManager) processedUntil(watermark times.KTime) {
 		}
 		delete(pm.pidToProcessInfo, pid)
 		delete(pm.exitEvents, pid)
+		delete(pm.pidsWithPrev, pid)
 		log.Debugf("PID %v exit latency %v ms", pid, (nowKTime-pidExitKTime)/1e6)
+	}
+
+	for pid := range pm.pidsWithPrev {
+		info := pm.pidToProcessInfo[pid]
+		if info == nil {
+			delete(pm.pidsWithPrev, pid)
+			continue
+		}
+		cur := info
+		for cur.prev != nil && cur.execTime > watermark {
+			cur = cur.prev
+		}
+		if cur.prev != nil && cur.execTime <= watermark {
+			cur.prev = nil
+		}
+		if info.prev == nil {
+			delete(pm.pidsWithPrev, pid)
+		}
 	}
 
 	// Publish the watermark only after the cleanup completed: observers of

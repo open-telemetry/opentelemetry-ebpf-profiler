@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -22,6 +23,9 @@ type EbpfHandler interface {
 
 	// RemoveReportedPID removes a PID from the reported_pids eBPF map.
 	RemoveReportedPID(pid libpf.PID)
+
+	// TakeExecTime reads and deletes the recorded exec time for pid.
+	TakeExecTime(pid libpf.PID) (times.KTime, bool)
 
 	// UpdateExeIDToStackDeltas defines a function that updates the eBPF maps for
 	// host.FileID with the given stack deltas, their page descriptors and rules.

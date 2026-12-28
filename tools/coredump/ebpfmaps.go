@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	pmebpf "go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -37,6 +38,10 @@ type ebpfMapsCoredump struct {
 var _ interpreter.EbpfHandler = &ebpfMapsCoredump{}
 
 func (emc *ebpfMapsCoredump) RemoveReportedPID(libpf.PID) {
+}
+
+func (emc *ebpfMapsCoredump) TakeExecTime(libpf.PID) (times.KTime, bool) {
+	return 0, false
 }
 
 func (emc *ebpfMapsCoredump) CollectMetrics() []metrics.Metric {

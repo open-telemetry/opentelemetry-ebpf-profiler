@@ -369,6 +369,9 @@ enum {
   // number of Node.js thread context walks stopped at an inconsistent V8 object
   metricID_UnwindThreadContextNodeErrInvalid,
 
+  // number of "process exec" PIDs written to maps/pid_events
+  metricID_NumProcExec,
+
   //
   // Metric IDs above are for counters (cumulative values)
   //
