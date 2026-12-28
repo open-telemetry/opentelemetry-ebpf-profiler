@@ -6,6 +6,7 @@ package hotspot
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -326,4 +327,35 @@ func TestSyncStubMappingsFrameDuringScan(t *testing.T) {
 
 	ii.syncStubMappings(vmd, nil, 0)
 	assert.Equal(t, numStubs, stubCount(ii))
+}
+
+func TestHotspotSymbolizeRejectsInvalidVMData(t *testing.T) {
+	ef := libpf.EbpfFrame(libpf.NewEbpfFrame(libpf.HotSpotFrame, 0, 2, 0))
+	rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(make([]byte, 64))}
+
+	t.Run("uninitialized", func(t *testing.T) {
+		d := &hotspotData{}
+		inst, err := d.Attach(nil, 0, 0, rm)
+		require.NoError(t, err)
+
+		var frames libpf.Frames
+		err = inst.Symbolize(ef, &frames, libpf.FrameMapping{})
+		require.ErrorContains(t, err, "not initialized")
+	})
+
+	t.Run("failed_validation", func(t *testing.T) {
+		wantErr := errors.New("invalid JVM PcDesc layout (sizeof=0, pcOffset=0, scopeDecodeOffset=0)")
+		d := &hotspotData{}
+		_, err := d.GetOrInit(func() (hotspotVMData, error) {
+			return hotspotVMData{err: wantErr}, nil
+		})
+		require.NoError(t, err)
+
+		inst, err := d.Attach(nil, 0, 0, rm)
+		require.NoError(t, err)
+
+		var frames libpf.Frames
+		err = inst.Symbolize(ef, &frames, libpf.FrameMapping{})
+		require.ErrorIs(t, err, wantErr)
+	})
 }

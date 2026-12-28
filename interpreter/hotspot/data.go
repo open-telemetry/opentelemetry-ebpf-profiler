@@ -652,8 +652,8 @@ func (d *hotspotData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address
 	return vmd, nil
 }
 
-// validateVMStructSizes verifies that all struct sizes used for allocation are
-// bounded. The sizes originate in the target JVM's introspection tables which are
+// validateVMStructSizes verifies that all struct sizes and layout bounds are
+// valid. The sizes originate in the target JVM's introspection tables which are
 // attacker-influenceable, so every unexpected value must be rejected up front.
 func (vmd *hotspotVMData) validateVMStructSizes() error {
 	vms := &vmd.vmStructs
@@ -664,7 +664,7 @@ func (vmd *hotspotVMData) validateVMStructSizes() error {
 		return fmt.Errorf("JVM Symbol.Sizeof value %d", vms.Symbol.Sizeof)
 	}
 
-	const pcDescFieldSize = 4 // byte width of _pc_offset and _scope_decode_offset (uint32)
+	const pcDescFieldSize = 4 // byte width of _pc_offset and _scope_decode_offset (32-bit int)
 	if vms.PcDesc.Sizeof < pcDescFieldSize ||
 		vms.PcDesc.PcOffset > vms.PcDesc.Sizeof-pcDescFieldSize ||
 		vms.PcDesc.ScopeDecodeOffset > vms.PcDesc.Sizeof-pcDescFieldSize {

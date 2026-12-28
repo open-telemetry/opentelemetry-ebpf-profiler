@@ -932,6 +932,14 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 		return interpreter.ErrMismatchInterpreterType
 	}
 
+	vmd := d.d.Get()
+	if vmd == nil {
+		return errors.New("hotspot VM data not initialized")
+	}
+	if vmd.err != nil {
+		return vmd.err
+	}
+
 	// Extract the HotSpot frame bitfields from the file and line variables
 	ptr := libpf.Address(ef.Variable(0))
 	subtype := uint32(ef.Variable(1)>>60) & 0xf
