@@ -4,10 +4,8 @@
 package hotspot // import "go.opentelemetry.io/ebpf-profiler/interpreter/hotspot"
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"runtime"
 	"sync/atomic"
@@ -330,25 +328,7 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 		klassName = hiddenClassRegex.ReplaceAllString(klassName, hiddenClassMask)
 	}
 
-	// Synthesize a FileID that is unique to this Class/Method that can be
-	// used as "CodeObjectID" value in the trace as frames FileID.
-	// Keep the sourcefileName there to start with, and add klass name, method
-	// name, byte code and the JVM presentation of the source line table.
-	h := fnv.New128a()
-	_, _ = h.Write([]byte(sourceFileName.String()))
-	_, _ = h.Write([]byte(klassName))
-	_, _ = h.Write([]byte(methodName.String()))
-	_, _ = h.Write([]byte(signature.String()))
-
-	// Read the byte code for CodeObjectID
 	bytecodeSize := npsr.Uint16(constMethod, vms.ConstMethod.CodeSize)
-	byteCode := make([]byte, bytecodeSize)
-	err := d.rm.Read(constMethodAddr+libpf.Address(vms.ConstMethod.Sizeof), byteCode)
-	if err != nil {
-		return nil, fmt.Errorf("invalid ByteCode ptr: %v", err)
-	}
-
-	_, _ = h.Write(byteCode)
 
 	var lineTable []byte
 	startLine := ^uint32(0)
@@ -360,11 +340,9 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 		// so read it once using buffered read to capture it fully. Get also the smallest
 		// line number present as the function start line number - this is not perfect
 		// as it's the first line for which code was generated. Usually one or few lines
-		// after the actual function definition line. The Byte Code Index (BCI) is just
-		// used for additional method ID hash input.
-		var pcLineEntry [4]byte
+		// after the actual function definition line.
 		var curBci, curLine uint32
-		err = nil
+		var err error
 		r := newRecordingReader(d.rm, int64(constMethodAddr)+int64(vms.ConstMethod.Sizeof)+
 			int64(bytecodeSize), 256)
 		dec := d.d.newUnsigned5Decoder(r)
@@ -373,20 +351,6 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 				startLine = curLine
 			}
 			err = dec.decodeLineTableEntry(&curBci, &curLine)
-
-			// The BCI and line numbers are read from the target memory in the custom
-			// format, but the .class file LineNumberTable is big-endian encoded
-			// {
-			//   u2 start_pc, line_number;
-			// } line_number_table[line_number_table_length]
-			//
-			// This hashes the line_number_table in .class file format, so if we
-			// ever start indexing .class/.java files to match methods to real source
-			// file IDs, we can produce the hash in the indexer without additional
-			// transformations needed.
-			binary.BigEndian.PutUint16(pcLineEntry[0:2], uint16(curBci))
-			binary.BigEndian.PutUint16(pcLineEntry[2:4], uint16(curLine))
-			_, _ = h.Write(pcLineEntry[:])
 		}
 
 		// If EOF encountered, the table was processed successfully.
@@ -397,16 +361,10 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, _ uint32) (*hotspotMetho
 	if startLine == ^uint32(0) {
 		startLine = 0
 	}
-	// Finalize CodeObjectID generation
-	objectID, err := libpf.FileIDFromBytes(h.Sum(nil))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create a code object ID: %v", err)
-	}
 
 	demangledName := demangleJavaMethod(klassName, methodName.String(), signature.String())
 	sym := &hotspotMethod{
 		sourceFileName: sourceFileName,
-		objectID:       objectID,
 		methodName:     libpf.Intern(demangledName),
 		bytecodeSize:   bytecodeSize,
 		lineTable:      lineTable,
