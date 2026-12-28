@@ -15,9 +15,11 @@ import (
 )
 
 // TestUnwindersHaveTailCall verifies that every unwinder contains a tail call.
-// Kernels 6.13 to 7.4 run kprobe-typed programs without one on a per-CPU private
-// stack, which is not safe for uprobes as they can be preempted: another run of the
-// program on the same CPU overwrites the stack of the preempted one.
+// Kernel bug: kernels 6.13 to 7.4 run kprobe-typed programs without a tail call on a
+// per-CPU private stack, which is not safe for uprobes as they can be preempted:
+// another run of the program on the same CPU overwrites the stack of the preempted
+// one. Fixed by Linux commit 0eaeda0d2075 ("bpf: Disable private stacks for untagged
+// kprobe programs").
 func TestUnwindersHaveTailCall(t *testing.T) {
 	coll, err := support.LoadCollectionSpec()
 	require.NoError(t, err)
