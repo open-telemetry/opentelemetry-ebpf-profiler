@@ -19,7 +19,8 @@ import (
 // per-CPU private stack, which is not safe for uprobes as they can be preempted:
 // another run of the program on the same CPU overwrites the stack of the preempted
 // one. Fixed by Linux commit 0eaeda0d2075 ("bpf: Disable private stacks for untagged
-// kprobe programs").
+// kprobe programs"):
+// https://github.com/torvalds/linux/commit/0eaeda0d2075fc7c55c55dc9b5311566aa6f193e
 func TestUnwindersHaveTailCall(t *testing.T) {
 	coll, err := support.LoadCollectionSpec()
 	require.NoError(t, err)
