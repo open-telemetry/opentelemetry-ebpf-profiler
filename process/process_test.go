@@ -310,3 +310,46 @@ func TestCalculateMappingFileIDNotExist(t *testing.T) {
 	})
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestGetMappingFileMainThreadExitFallback(t *testing.T) {
+	const (
+		pid = libpf.PID(100)
+		tid = libpf.PID(200)
+	)
+	dir := t.TempDir()
+	rootDir := dir + "/task/200/root"
+	require.NoError(t, os.MkdirAll(rootDir, 0o700))
+	filePath := rootDir + "/libfoo.so"
+	require.NoError(t, os.WriteFile(filePath, []byte("payload"), 0o600))
+
+	var st unix.Stat_t
+	require.NoError(t, unix.Stat(filePath, &st))
+	m := &RawMapping{
+		Vaddr:  0x10000,
+		Length: 0x1000,
+		Device: uint64(st.Dev),
+		Inode:  st.Ino,
+		Path:   "libfoo.so",
+	}
+
+	t.Run("leader exited uses task root", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(dir+"/maps", nil, 0o600))
+		sp := New(pid, tid).(*systemProcess)
+		sp.procBase = dir + "/"
+
+		f, err := sp.getMappingFile(m)
+		require.NoError(t, err)
+		defer f.Close()
+		require.True(t, sp.mainThreadExit)
+	})
+
+	t.Run("leader alive keeps ErrNotExist", func(t *testing.T) {
+		require.NoError(t, os.WriteFile(dir+"/maps", []byte("1000-2000 r-xp 0 0:0 0\n"), 0o600))
+		sp := New(pid, tid).(*systemProcess)
+		sp.procBase = dir + "/"
+
+		_, err := sp.getMappingFile(m)
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.False(t, sp.mainThreadExit)
+	})
+}

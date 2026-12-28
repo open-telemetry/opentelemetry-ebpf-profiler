@@ -716,18 +716,16 @@ func TestSynchronizeMappingAbortsDuringCleanup(t *testing.T) {
 // refresh that only a full sync performs; the removal/reconcile itself is
 // covered by SynchronizeProcess's own tests.
 func TestSynchronizeMappingResyncsOnVaddrConflict(t *testing.T) {
-	require := require.New(t)
 	pid := libpf.PID(123)
-	const vaddr = 0x1000
 
 	// Mapping A, already tracked, with a valid FrameMapping so the full sync's
 	// diff can match and reuse it (no executable-info manager needed).
 	rawA := process.RawMapping{
-		Vaddr: vaddr, Length: 0x1000, Flags: elf.PF_R | elf.PF_X,
+		Vaddr: 0x5000, Length: 0x1000, Flags: elf.PF_R | elf.PF_X,
 		Device: 1, Inode: 2, Path: "/lib/libA.so",
 	}
 	mappingA := Mapping{
-		Vaddr:    libpf.Address(vaddr),
+		Vaddr:    libpf.Address(rawA.Vaddr),
 		identity: mappingIdentity(&rawA),
 		FrameMapping: libpf.NewFrameMapping(libpf.FrameMappingData{
 			File: libpf.NewFrameMappingFile(libpf.FrameMappingFileData{
@@ -736,29 +734,43 @@ func TestSynchronizeMappingResyncsOnVaddrConflict(t *testing.T) {
 			Start: 0, End: libpf.Address(rawA.Length),
 		}),
 	}
-	info := &processInfo{
-		mappings: []Mapping{mappingA},
-		meta:     process.Meta{Executable: libpf.Intern("old")},
-	}
-	pm := &ProcessManager{
-		ebpf:             &testEbpfHandler{},
-		pidToProcessInfo: map[libpf.PID]*processInfo{pid: info},
-		exitEvents:       make(map[libpf.PID]times.KTime),
-	}
 
-	// Mapping B reuses A's address with a different device/inode/length.
-	rawB := process.RawMapping{
-		Vaddr: vaddr, Length: 0x2000, Flags: elf.PF_R | elf.PF_X,
-		Device: 9, Inode: 9, Path: "/lib/libB.so",
+	for _, tc := range []struct {
+		name   string
+		vaddr  uint64
+		length uint64
+	}{
+		{"same start", 0x5000, 0x2000},
+		{"enclosing overlap", 0x4000, 0x4000},
+		{"partial overlap from below", 0x4000, 0x1800},
+		{"partial overlap from above", 0x5800, 0x1800},
+		{"subset overlap", 0x5200, 0x400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &processInfo{
+				mappings: []Mapping{mappingA},
+				meta:     process.Meta{Executable: libpf.Intern("old")},
+			}
+			pm := &ProcessManager{
+				ebpf:             &testEbpfHandler{},
+				pidToProcessInfo: map[libpf.PID]*processInfo{pid: info},
+				exitEvents:       make(map[libpf.PID]times.KTime),
+			}
+
+			rawB := process.RawMapping{
+				Vaddr: tc.vaddr, Length: tc.length, Flags: elf.PF_R | elf.PF_X,
+				Device: 9, Inode: 9, Path: "/lib/libB.so",
+			}
+
+			// The process still maps A but now reports a new executable; the exe change
+			// forces the process-meta refresh that only SynchronizeProcess performs.
+			pm.SynchronizeMapping(&testProcess{
+				pid:      pid,
+				exe:      libpf.Intern("new"),
+				mappings: []process.RawMapping{rawA},
+			}, &rawB)
+
+			require.Equal(t, libpf.Intern("new"), pm.pidToProcessInfo[pid].meta.Executable)
+		})
 	}
-
-	// The process still maps A but now reports a new executable; the exe change
-	// forces the process-meta refresh that only SynchronizeProcess performs.
-	pm.SynchronizeMapping(&testProcess{
-		pid:      pid,
-		exe:      libpf.Intern("new"),
-		mappings: []process.RawMapping{rawA},
-	}, &rawB)
-
-	require.Equal(libpf.Intern("new"), pm.pidToProcessInfo[pid].meta.Executable)
 }

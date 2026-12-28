@@ -879,6 +879,18 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	}
 }
 
+// rangesOverlap reports whether half-open intervals [startA, startA+lenA) and
+// [startB, startB+lenB) share at least one address.
+func rangesOverlap(startA, lenA, startB, lenB uint64) bool {
+	if lenA == 0 || lenB == 0 {
+		return false
+	}
+	if startA < startB {
+		return startB-startA < lenA
+	}
+	return startA-startB < lenB
+}
+
 // SynchronizeMapping incrementally ingests a single executable, file-backed
 // mapping for an already-tracked process, without rescanning all of
 // /proc/<pid>/maps. It attaches any matching probes, registers the mapping for
@@ -891,8 +903,8 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 // The incremental fast path is not always sufficient; in these cases it escalates
 // to a full SynchronizeProcess instead of patching state piecemeal:
 //   - the mapping attaches a new interpreter that needs anonymous mappings and
-//     must be seeded with the process's full mapping set and anonymous-mapping
-//     interest, neither of which a single mmap event can supply; and
+//     must be seeded with the process's full mapping set, which a single mmap
+//     event cannot supply; and
 //   - a different mapping has reused an address already tracked (address reuse
 //     after munmap/dlclose), where the stale entry must be reconciled away.
 //
@@ -903,7 +915,7 @@ func (pm *ProcessManager) SynchronizeMapping(pr process.Process, rm *process.Raw
 	pid := pr.PID()
 
 	// Only file-backed executable mappings are ELF probe/unwind targets.
-	if !rm.IsExecutable() || !rm.IsFileBacked() {
+	if !rm.IsExecutable() || !rm.IsFileBacked() || rm.Length == 0 {
 		return
 	}
 
@@ -923,17 +935,19 @@ func (pm *ProcessManager) SynchronizeMapping(pr process.Process, rm *process.Raw
 	alreadyMapped, vaddrConflict := false, false
 	for i := range info.mappings {
 		em := &info.mappings[i]
-		if uint64(em.Vaddr) != rm.Vaddr {
+		mf := em.FrameMapping.Value()
+		if !rangesOverlap(uint64(em.Vaddr), uint64(mf.End-mf.Start), rm.Vaddr, rm.Length) {
 			continue
 		}
-		if em.identity == identity {
+		if uint64(em.Vaddr) == rm.Vaddr && em.identity == identity {
 			alreadyMapped = true
 		} else {
 			vaddrConflict = true
 		}
 		break
 	}
-	collectAnonymousMappings := usesAnonymousMappings(info.attachedInterpreters())
+	previousAnonymousMappingsWanted := usesAnonymousMappings(info.attachedInterpreters())
+	collectAnonymousMappings := previousAnonymousMappingsWanted
 	pm.mu.Unlock()
 
 	if alreadyMapped {
@@ -977,16 +991,22 @@ func (pm *ProcessManager) SynchronizeMapping(pr process.Process, rm *process.Raw
 		slices.SortFunc(mappings, compareMapping)
 		info.mappings = mappings
 		pm.pidPageToMappingInfoSize += numChanges
+		if collectAnonymousMappings && !previousAnonymousMappingsWanted {
+			if err := pm.updatePIDAnonymousMappingInterest(pid, true); err != nil {
+				log.Debugf("Failed to update anonymous mapping interest for PID %d: %v",
+					pid, err)
+			}
+		}
 	}
 	pm.mu.Unlock()
 
 	if newInterpreterAttached && collectAnonymousMappings {
 		// A newly attached interpreter that needs anonymous mappings must be
 		// initialized with the process's full set of relevant mappings (via each
-		// instance's SynchronizeMappings), plus the anonymous-mapping interest marker,
-		// which a single mmap event cannot supply. Hand off to a full sync: the mapping
-		// just added is matched by vaddr+inode and its FrameMapping reused, so it is
-		// not re-referenced or double-counted.
+		// instance's SynchronizeMappings), which a single mmap event cannot
+		// supply. Hand off to a full sync: the mapping just added is matched by
+		// vaddr+inode and its FrameMapping reused, so it is not re-referenced or
+		// double-counted.
 		pm.SynchronizeProcess(pr)
 	}
 }
