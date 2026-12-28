@@ -134,8 +134,9 @@ bpf_get_stack(UNUSED void *ctx, UNUSED void *buf, UNUSED u32 size, UNUSED u64 fl
   #define BPF_RODATA_VAR(_type, _name, _value)                                                     \
     _type _name __attribute__((section(".rodata.var"), used)) = _value;
 
-  // PROBE_OWNED marks a map that the tracer does not create: the probe using it
-  // creates its own instance when it loads.
+  // PROBE_OWNED marks a map that the probe using it creates, not the tracer.
+  // This keeps probe-only maps out of the core map set and avoids their
+  // memory cost when no probe uses them.
   #define PROBE_OWNED __attribute__((btf_decl_tag(PROBE_OWNED_TAG)))
 
 // definitions of bpf helper functions we need, as found in
