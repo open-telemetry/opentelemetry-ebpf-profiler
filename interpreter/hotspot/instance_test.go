@@ -6,7 +6,6 @@ package hotspot
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -18,7 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 )
@@ -328,35 +326,4 @@ func TestSyncStubMappingsFrameDuringScan(t *testing.T) {
 
 	ii.syncStubMappings(vmd, nil, 0)
 	assert.Equal(t, numStubs, stubCount(ii))
-}
-
-func TestHotspotSymbolizeRejectsInvalidVMData(t *testing.T) {
-	ef := libpf.EbpfFrame(libpf.NewEbpfFrame(libpf.HotSpotFrame, 0, 3, 0))
-	rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(make([]byte, 64))}
-
-	t.Run("uninitialized", func(t *testing.T) {
-		d := &hotspotData{}
-		inst, err := d.Attach(nil, 0, 0, rm)
-		require.NoError(t, err)
-
-		var frames libpf.Frames
-		err = inst.Symbolize(ef, &frames, libpf.FrameMapping{})
-		require.ErrorIs(t, err, interpreter.ErrMismatchInterpreterType)
-	})
-
-	t.Run("failed_validation", func(t *testing.T) {
-		wantErr := errors.New("invalid PcDesc layout")
-		d := &hotspotData{}
-		_, err := d.GetOrInit(func() (hotspotVMData, error) {
-			return hotspotVMData{err: wantErr}, nil
-		})
-		require.NoError(t, err)
-
-		inst, err := d.Attach(nil, 0, 0, rm)
-		require.NoError(t, err)
-
-		var frames libpf.Frames
-		err = inst.Symbolize(ef, &frames, libpf.FrameMapping{})
-		require.ErrorIs(t, err, interpreter.ErrMismatchInterpreterType)
-	})
 }

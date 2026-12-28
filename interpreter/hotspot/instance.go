@@ -932,11 +932,6 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 		return interpreter.ErrMismatchInterpreterType
 	}
 
-	// A process can map more than one libjvm. Let the next instance try.
-	if vmd := d.d.Get(); vmd == nil || vmd.err != nil {
-		return interpreter.ErrMismatchInterpreterType
-	}
-
 	// Extract the HotSpot frame bitfields from the file and line variables
 	ptr := libpf.Address(ef.Variable(0))
 	subtype := uint32(ef.Variable(1)>>60) & 0xf
