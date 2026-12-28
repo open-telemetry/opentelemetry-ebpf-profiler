@@ -93,7 +93,7 @@ func TestBatchOperations(t *testing.T) {
 }
 
 // TestUpdateExeIDToStackDeltas verifies that the combined stack delta update
-// writes the meta entry, the page descriptors and the stack deltas, and that
+// writes the stack delta map layout of support/ebpf/types.h, and that
 // deletion removes the outer map reference.
 func TestUpdateExeIDToStackDeltas(t *testing.T) {
 	restoreRlimit, err := rlimit.MaximizeMemlock()
@@ -143,22 +143,28 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 		{AddrLow: 0x0000, UnwindInfo: 13},
 		{AddrLow: 0x0000, UnwindInfo: 14},
 	}
+	// The unwind info values of the deltas are not interpreted here: only
+	// the layout of the rules in the inner map is verified.
+	rules := []ebpfapi.StackDeltaRule{
+		{Param: 16, AuxParam: -16},
+		{Param: 0x1000, AuxParam: -48, Merge: 1},
+	}
 	pageDescs := []ebpfapi.StackDeltaPageDesc{
-		// FirstPair is the absolute pair index in the inner map, which holds
-		// the meta entry and the page descriptors before the pairs. FallbackInfo covers
+		// FirstPair is the absolute pair index in the inner map. FallbackInfo covers
 		// the addresses below the page's first own delta; for the first
 		// page it is STACK_DELTA_INVALID, as there is no delta covering
 		// them.
-		{FirstPair: 7, NumPairs: 1, FallbackInfo: support.DeltaCommandFlag},
-		{FirstPair: 8, NumPairs: 1, FallbackInfo: 10},
-		{FirstPair: 9, NumPairs: 1, FallbackInfo: 11},
-		{FirstPair: 10, NumPairs: 1, FallbackInfo: 12},
-		{FirstPair: 11, NumPairs: 1, FallbackInfo: 13},
-		{FirstPair: 12, NumPairs: 0, FallbackInfo: 14},
+		{FirstPair: 9, NumPairs: 1, FallbackInfo: support.DeltaCommandFlag},
+		{FirstPair: 10, NumPairs: 1, FallbackInfo: 10},
+		{FirstPair: 11, NumPairs: 1, FallbackInfo: 11},
+		{FirstPair: 12, NumPairs: 1, FallbackInfo: 12},
+		{FirstPair: 13, NumPairs: 1, FallbackInfo: 13},
+		{FirstPair: 14, NumPairs: 0, FallbackInfo: 14},
 	}
 
 	fileID := host.FileID(0x1234)
-	numEntries, err := impl.UpdateExeIDToStackDeltas(fileID, deltas, pageDescs, firstPage)
+	numEntries, err := impl.UpdateExeIDToStackDeltas(fileID, deltas, pageDescs,
+		rules, firstPage)
 	require.NoError(t, err)
 	require.NotZero(t, numEntries)
 
@@ -181,7 +187,6 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 	}()
 	assert.Equal(t, numEntries, innerMap.MaxEntries())
 
-	// The meta entry is the first entry, followed by the page descriptors.
 	var meta support.StackDeltaMeta
 	metaKey := uint32(0)
 	require.NoError(t, innerMap.Lookup(unsafe.Pointer(&metaKey), unsafe.Pointer(&meta)))
@@ -190,7 +195,7 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 
 	for index := 0; index < len(deltas); index += 2 {
 		var got support.StackDeltaPair
-		key := uint32(1 + len(pageDescs) + index/2)
+		key := uint32(1 + len(pageDescs) + len(rules) + index/2)
 		require.NoErrorf(t, innerMap.Lookup(unsafe.Pointer(&key), unsafe.Pointer(&got)),
 			"stack delta pair %d", index/2)
 		assert.Equal(t, deltas[index].AddrLow, got.First.AddrLow, "stack delta %d", index)
@@ -206,6 +211,14 @@ func TestUpdateExeIDToStackDeltas(t *testing.T) {
 		require.NoErrorf(t, innerMap.Lookup(unsafe.Pointer(&key), unsafe.Pointer(&got)),
 			"page descriptor %d", index)
 		assert.Equal(t, want, got, "page descriptor %d", index)
+	}
+
+	for index, want := range rules {
+		var got ebpfapi.StackDeltaRule
+		key := uint32(1 + len(pageDescs) + index)
+		require.NoErrorf(t, innerMap.Lookup(unsafe.Pointer(&key), unsafe.Pointer(&got)),
+			"rule %d", index)
+		assert.Equal(t, want, got, "rule %d", index)
 	}
 
 	require.NoError(t, impl.DeleteExeIDToStackDeltas(fileID))
@@ -249,7 +262,7 @@ func TestUpdateExeIDToStackDeltasFull(t *testing.T) {
 	insert := func(fileID host.FileID) error {
 		_, err := impl.UpdateExeIDToStackDeltas(fileID,
 			[]ebpfapi.StackDelta{{AddrLow: 0x10, UnwindInfo: 10}},
-			[]ebpfapi.StackDeltaPageDesc{{FirstPair: 2, NumPairs: 1}}, 1)
+			[]ebpfapi.StackDeltaPageDesc{{FirstPair: 2, NumPairs: 1}}, nil, 1)
 		return err
 	}
 	updateErrors := func() int64 {

@@ -987,6 +987,7 @@
     "id": 132
   },
   {
+    "obsolete": true,
     "description": "Current size of the unwind info array",
     "type": "gauge",
     "name": "UnwindInfoArraySize",
@@ -1432,6 +1433,7 @@
     "id": 194
   },
   {
+    "obsolete": true,
     "description": "Number of times updating an element in unwindInfoArray failed",
     "type": "counter",
     "name": "UnwindInfoArrayUpdate",
@@ -1839,7 +1841,7 @@
     "id": 249
   },
   {
-    "description": "Number of times an unwind_info_array index was invalid",
+    "description": "Number of times a stack delta rule index was invalid",
     "type": "counter",
     "name": "UnwindNativeErrBadUnwindInfoIndex",
     "field": "bpf.native.errors.bad_unwind_info_index",

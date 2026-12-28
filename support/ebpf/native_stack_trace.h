@@ -20,8 +20,43 @@
   #define MACHINE_OPCODE_SZ_LOG2 1
 #endif
 
-// Get the stack offset of the given instruction.
-static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, u32 *unwindInfo)
+// unwind_extend_rule converts the StackDeltaRule to StackDeltaExtRule, resolving
+// the merged stack delta if any.
+static EBPF_INLINE void
+unwind_extend_rule(const StackDeltaRule *rule, int addrDiff, StackDeltaExtRule *ext)
+{
+  ext->flags      = 0;
+  ext->baseReg    = (rule->flags & STACK_DELTA_RULE_BASE_FP) ? UNWIND_REG_FP : UNWIND_REG_SP;
+  ext->param      = rule->param;
+  ext->auxBaseReg = UNWIND_REG_CFA;
+  ext->auxParam   = rule->auxParam;
+#if defined(__x86_64__)
+  if (rule->merge && addrDiff >= (rule->merge & ~STACK_DELTA_MERGE_NEGATIVE)) {
+    ext->param += (rule->merge & STACK_DELTA_MERGE_NEGATIVE) ? -8 : 8;
+  }
+  if (!rule->auxParam) {
+    // FP is unchanged
+    ext->auxBaseReg = UNWIND_REG_INVALID;
+  }
+#elif defined(__aarch64__)
+  if (addrDiff < 4 * (int)rule->merge) {
+    // The PC is at the merged function entry instructions.
+    ext->baseReg    = UNWIND_REG_SP;
+    ext->param      = 0;
+    ext->auxBaseReg = UNWIND_REG_LR;
+    ext->auxParam   = 0;
+  } else if (rule->flags & STACK_DELTA_RULE_RA_LR) {
+    ext->auxBaseReg = UNWIND_REG_LR;
+  } else if (rule->flags & STACK_DELTA_RULE_FRAME) {
+    ext->flags = UNWIND_FLAG_FRAME;
+  }
+#endif
+}
+
+// Get the stack delta of the given instruction. Unless it is a command, its
+// unwind info is resolved to 'ext'.
+static EBPF_INLINE ErrorCode
+get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
 {
   u64 exe_id = state->text_section_id;
   u64 offset = state->text_section_offset - (u64)state->return_address;
@@ -49,6 +84,7 @@ static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, 
   // firstPage, rejecting both ranges with a single comparison.
   u64 firstPage = meta->firstPage;
   u64 page      = offset >> STACK_DELTA_PAGE_BITS;
+  u32 ruleBase  = 1 + meta->numPages;
   if (page - firstPage >= meta->numPages) {
     goto stack_delta_invalid;
   }
@@ -117,7 +153,6 @@ static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, 
     }
   }
 
-  *addrDiff   = deltaOffset;
   *unwindInfo = info;
 
   if (info == STACK_DELTA_INVALID) {
@@ -128,6 +163,27 @@ static EBPF_INLINE ErrorCode get_stack_delta(UnwindState *state, int *addrDiff, 
   if (info == STACK_DELTA_STOP) {
     increment_metric(metricID_UnwindNativeStackDeltaStop);
   }
+  if (info & STACK_DELTA_COMMAND_FLAG) {
+    return ERR_OK;
+  }
+  u32 ruleIdx          = ruleBase + (info & ~STACK_DELTA_INDEX_EXTENDED_FLAG);
+  StackDeltaRule *rule = bpf_map_lookup_elem(inner_map, &ruleIdx);
+  if (!rule) {
+  err_bad_index:
+    increment_metric(metricID_UnwindNativeErrBadUnwindInfoIndex);
+    return ERR_NATIVE_BAD_UNWIND_INFO_INDEX;
+  }
+  if (info & STACK_DELTA_INDEX_EXTENDED_FLAG) {
+    ruleIdx++;
+    StackDeltaRule *rule2 = bpf_map_lookup_elem(inner_map, &ruleIdx);
+    if (!rule2) {
+      goto err_bad_index;
+    }
+    __builtin_memcpy(ext, rule, sizeof(*rule));
+    __builtin_memcpy((char *)ext + sizeof(*rule), rule2, sizeof(*rule2));
+    return ERR_OK;
+  }
+  unwind_extend_rule(rule, deltaOffset, ext);
   return ERR_OK;
 }
 
@@ -191,7 +247,7 @@ unwind_calc_register_with_deref(UnwindState *state, u8 baseReg, s32 param, bool 
 // thread spawn function, signal handlers, ...).
 //
 // delegate_command selects the flavor: NULL unwinds every command, non-NULL reports
-// STACK_DELTA_NATIVE_COMMAND_BIT commands through the flag instead, leaving state and
+// STACK_DELTA_COMMAND_NATIVE_FLAG commands through the flag instead, leaving state and
 // trace untouched so the caller can hand the frame to the fully capable flavor.
 #if defined(__x86_64__)
 static EBPF_INLINE ErrorCode
@@ -201,19 +257,19 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
 
   UnwindState *state = &record->state;
   u32 unwindInfo     = 0;
-  int addrDiff       = 0;
   u64 cfa            = 0;
+  StackDeltaExtRule info;
 
   // The relevant executable is compiled with frame pointer omission, so
   // stack deltas need to be retrieved from the relevant map.
-  ErrorCode error = get_stack_delta(state, &addrDiff, &unwindInfo);
+  ErrorCode error = get_stack_delta(state, &unwindInfo, &info);
   if (error) {
     return error;
   }
 
   if (unwindInfo & STACK_DELTA_COMMAND_FLAG) {
     u32 command = unwindInfo & ~STACK_DELTA_COMMAND_FLAG;
-    if (command & STACK_DELTA_NATIVE_COMMAND_BIT) {
+    if (command & STACK_DELTA_COMMAND_NATIVE_FLAG) {
       // Implemented by the native unwinder only. Callers that cannot afford the
       // implementation inlined into them report the frame instead, which also keeps
       // the bodies below out of their program.
@@ -276,28 +332,13 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
     default: return ERR_UNREACHABLE;
     }
   } else {
-    UnwindInfo *info = bpf_map_lookup_elem(&unwind_info_array, &unwindInfo);
-    if (!info) {
-      increment_metric(metricID_UnwindNativeErrBadUnwindInfoIndex);
-      return ERR_NATIVE_BAD_UNWIND_INFO_INDEX;
-    }
-
-    s32 param = info->param;
-    if (info->mergeOpcode) {
-      DEBUG_PRINT("AddrDiff %d, merged delta %#02x", addrDiff, info->mergeOpcode);
-      if (addrDiff >= (info->mergeOpcode & ~MERGEOPCODE_NEGATIVE)) {
-        param += (info->mergeOpcode & MERGEOPCODE_NEGATIVE) ? -8 : 8;
-        DEBUG_PRINT("Merged delta match: cfaDelta=%d", unwindInfo);
-      }
-    }
-
     // Resolve the frame's CFA (previous PC is fixed to CFA) address, and
     // the previous FP address if any.
-    bool deref = (info->flags & UNWIND_FLAG_DEREF_CFA) != 0;
-    u8 baseReg = info->baseReg & 0xf;
-    u8 raReg   = info->baseReg >> 4;
-    state->cfa = cfa = unwind_calc_register_with_deref(state, baseReg, param, deref);
-    u64 aux          = unwind_calc_register(state, info->auxBaseReg, info->auxParam);
+    bool deref = (info.flags & UNWIND_FLAG_DEREF_CFA) != 0;
+    u8 baseReg = info.baseReg & 0xf;
+    u8 raReg   = info.baseReg >> 4;
+    state->cfa = cfa = unwind_calc_register_with_deref(state, baseReg, info.param, deref);
+    u64 aux          = unwind_calc_register(state, info.auxBaseReg, info.auxParam);
 
     if (aux) {
       bpf_probe_read_user(&state->fp, sizeof(state->fp), (void *)aux);
@@ -333,18 +374,18 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
 
   UnwindState *state = &record->state;
   u32 unwindInfo     = 0;
-  int addrDiff       = 0;
+  StackDeltaExtRule info;
 
   // The relevant executable is compiled with frame pointer omission, so
   // stack deltas need to be retrieved from the relevant map.
-  ErrorCode error = get_stack_delta(state, &addrDiff, &unwindInfo);
+  ErrorCode error = get_stack_delta(state, &unwindInfo, &info);
   if (error) {
     return error;
   }
 
   if (unwindInfo & STACK_DELTA_COMMAND_FLAG) {
     u32 command = unwindInfo & ~STACK_DELTA_COMMAND_FLAG;
-    if (command & STACK_DELTA_NATIVE_COMMAND_BIT) {
+    if (command & STACK_DELTA_COMMAND_NATIVE_FLAG) {
       // Implemented by the native unwinder only. Callers that cannot afford the
       // implementation inlined into them report the frame instead, which also keeps
       // the bodies below out of their program.
@@ -410,30 +451,14 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
     }
   }
 
-  UnwindInfo *info = bpf_map_lookup_elem(&unwind_info_array, &unwindInfo);
-  if (!info) {
-    increment_metric(metricID_UnwindNativeErrBadUnwindInfoIndex);
-    DEBUG_PRINT("Giving up due to invalid unwind info array index");
-    return ERR_NATIVE_BAD_UNWIND_INFO_INDEX;
-  }
-
-  s32 param = info->param;
-  if (info->mergeOpcode) {
-    DEBUG_PRINT("AddrDiff %d, merged delta %#02x", addrDiff, info->mergeOpcode);
-    if (addrDiff >= (info->mergeOpcode & ~MERGEOPCODE_NEGATIVE)) {
-      param += (info->mergeOpcode & MERGEOPCODE_NEGATIVE) ? -8 : 8;
-      DEBUG_PRINT("Merged delta match: cfaDelta=%d", unwindInfo);
-    }
-  }
-
   // Resolve the frame CFA (previous PC is fixed to CFA) address
-  state->cfa = unwind_calc_register(state, info->baseReg, param);
+  state->cfa = unwind_calc_register(state, info.baseReg, info.param);
 
   // Resolve Return Address, it is either the value of link register or
   // stack address where RA is stored
-  u64 ra = unwind_calc_register(state, info->auxBaseReg, info->auxParam);
+  u64 ra = unwind_calc_register(state, info.auxBaseReg, info.auxParam);
   if (!ra) {
-    if (info->auxBaseReg == UNWIND_REG_LR) {
+    if (info.auxBaseReg == UNWIND_REG_LR) {
       increment_metric(metricID_UnwindNativeLr0);
     } else {
     err_native_pc_read:
@@ -444,7 +469,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
     return ERR_NATIVE_PC_READ;
   }
 
-  if (info->auxBaseReg == UNWIND_REG_LR) {
+  if (info.auxBaseReg == UNWIND_REG_LR) {
     // Allow LR unwinding only if it's known to be valid: either because
     // it's the topmost user-mode frame, or recovered by signal trampoline.
     if (state->lr_invalid) {
@@ -458,7 +483,7 @@ unwind_one_frame(PerCPURecord *record, bool *stop, bool *delegate_command)
     long err;
     u64 fpra[2];
     fpra[0] = state->fp;
-    if (info->flags & UNWIND_FLAG_FRAME) {
+    if (info.flags & UNWIND_FLAG_FRAME) {
       err = bpf_probe_read_user(fpra, sizeof(fpra), (void *)(ra - 8));
     } else {
       err = bpf_probe_read_user(&fpra[1], sizeof(fpra[0]), (void *)ra);

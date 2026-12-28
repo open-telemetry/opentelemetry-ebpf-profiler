@@ -262,7 +262,9 @@ func loadNodeTCRecord(t *testing.T) *nodeTCRecord {
 
 	restoreRlimit, err := rlimit.MaximizeMemlock()
 	require.NoError(t, err)
-	defer restoreRlimit()
+	// The first Program.Run loads a probe program. Kernels before 5.11
+	// charge it to RLIMIT_MEMLOCK.
+	t.Cleanup(restoreRlimit)
 
 	var objs struct {
 		Prog    *cebpf.Program `ebpf:"raw_tracepoint_integration__node_tc_record"`

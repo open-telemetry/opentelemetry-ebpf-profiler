@@ -8,12 +8,12 @@
         "python3.10+0x1f4f2a",
         "python3.10+0x187eb7",
         "python3.10+0x17ebc2",
-        "find_test_no_match_two_character_bis+2 in /home/admin/stringbench.py:175",
-        "inner+1 in <timeit-src>:3",
-        "timeit+10 in /usr/lib/python3.10/timeit.py:174",
-        "best+1 in /home/admin/stringbench.py:1399",
-        "main+1 in /home/admin/stringbench.py:1410",
-        "<module>+4 in /home/admin/stringbench.py:5"
+        "find_test_no_match_two_character_bis+6 in /home/admin/stringbench.py:179",
+        "inner+4 in <timeit-src>:6",
+        "timeit+14 in /usr/lib/python3.10/timeit.py:178",
+        "best+3 in /home/admin/stringbench.py:1401",
+        "main+48 in /home/admin/stringbench.py:1457",
+        "<module>+1481 in /home/admin/stringbench.py:1482"
       ]
     }
   ],

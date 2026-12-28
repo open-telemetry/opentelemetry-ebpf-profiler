@@ -235,24 +235,54 @@ func TestReportTraceEventDerivesValuesEagerly(t *testing.T) {
 	}
 }
 
+// A rejected event must leave the tree as it was. It must not add a resource,
+// replace resource attributes or add an empty profile type.
 func TestReportTraceEventRejectsWrongValueCount(t *testing.T) {
-	reporter := createTestBaseReporter(t, nil)
+	width := 2
 	profileType := &samples.TypeMetadata{
 		SampleTypes: []samples.SampleType{
 			{Type: "space", Unit: "bytes"},
 			{Type: "objects", Unit: "count"},
 		},
-		AppendValues: func(dst []int64, meta *samples.TraceEventMeta) []int64 {
-			return append(dst, int64(meta.ContextValues[0]))
+		ReportValues: true,
+		AppendValues: func(dst []int64, _ *samples.TraceEventMeta) []int64 {
+			for range width {
+				dst = append(dst, 7)
+			}
+			return dst
 		},
 	}
-	meta := &samples.TraceEventMeta{
-		ProfileType:   profileType,
-		ContextValues: []uint64{42},
+	otherType := *profileType
+
+	reporter := createTestBaseReporter(t, nil)
+	trace := singleNativeFrameTrace()
+	accepted := baseMetaWithResourceAttrs(serviceAttrs("svc"))
+	accepted.ProfileType = profileType
+	require.NoError(t, reporter.ReportTraceEvent(trace, accepted))
+
+	width = 1
+	newResource := *accepted
+	newResource.PID++
+	knownSample := *accepted
+	knownSample.ResourceAttrs = serviceAttrs("other")
+	newProfileType := knownSample
+	newProfileType.ProfileType = &otherType
+	for _, meta := range []*samples.TraceEventMeta{&newResource, &knownSample, &newProfileType} {
+		err := reporter.ReportTraceEvent(trace, meta)
+		require.ErrorContains(t, err, "appended 1 values, expected 2")
 	}
 
-	err := reporter.ReportTraceEvent(singleNativeFrameTrace(), meta)
-	require.ErrorContains(t, err, "appended 1 values, expected 2")
+	treePtr := reporter.traceEvents.RLock()
+	defer reporter.traceEvents.RUnlock(&treePtr)
+	assert.NotContains(t, *treePtr, newResource.ResourceKey())
+	rtp := (*treePtr)[accepted.ResourceKey()]
+	assert.Equal(t, accepted.ResourceAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
+	assert.Len(t, rtp.Events, 1)
+	require.Len(t, rtp.Events[profileType], 1)
+	for _, events := range rtp.Events[profileType] {
+		assert.Len(t, events.Timestamps, 1)
+		assert.Equal(t, []int64{7, 7}, events.Values)
+	}
 }
 
 func TestReportTraceEventWithoutContextValues(t *testing.T) {

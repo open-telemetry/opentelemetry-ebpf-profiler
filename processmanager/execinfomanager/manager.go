@@ -67,7 +67,6 @@ type ExecutableInfo struct {
 // The manager is responsible for managing entries in the following BPF maps:
 //
 // - exe_id_to_stack_deltas
-// - unwind_info_array
 // - interpreter_offsets
 //
 // All of these maps can be read by anyone, but are written to exclusively by this manager.
@@ -104,7 +103,6 @@ func NewExecutableInfoManager(
 			interpreterLoaders: loaders,
 			executables:        map[host.FileID]*entry{},
 			unusedExecutables:  map[host.FileID]time.Time{},
-			unwindInfoIndex:    map[sdtypes.UnwindInfo]uint16{},
 			ebpf:               ebpf,
 		}),
 		deferredFileIDs: deferredFileIDs,
@@ -274,7 +272,6 @@ func (mgr *ExecutableInfoManager) NumInterpreterLoaders() int {
 func (mgr *ExecutableInfoManager) UpdateMetricSummary(summary metrics.Summary) {
 	state := mgr.state.RLock()
 	summary[metrics.IDNumExeIDLoadedToEBPF] = metrics.MetricValue(len(state.executables))
-	summary[metrics.IDUnwindInfoArraySize] = metrics.MetricValue(len(state.unwindInfoIndex))
 	var innerBytes uint64
 	for _, info := range state.executables {
 		innerBytes += uint64(stackDeltaPairSize) * uint64(info.numEntries)
@@ -304,11 +301,6 @@ type executableInfoManagerState struct {
 	// unusedExecutables is an additional mapping from file ID to the time when their reference
 	// counter reached zero.
 	unusedExecutables map[host.FileID]time.Time
-
-	// unwindInfoIndex maps each unique UnwindInfo to its array index within the corresponding
-	// BPF map. This serves for de-duplication purposes. Elements are never removed. Entries are
-	// synchronized with the unwind_info_array eBPF map.
-	unwindInfoIndex map[sdtypes.UnwindInfo]uint16
 }
 
 // detectAndLoadInterpData attempts to detect the given executable as an interpreter. If detection
@@ -369,14 +361,19 @@ func (state *executableInfoManagerState) loadDeltas(
 		return 0, nil
 	}
 
-	// Index the unwind-info. The page descriptors are built in the same loop:
+	// Encode the unwind-info. The page descriptors are built in the same loop:
 	// each descriptor covers one 64kB page and points to the range of the
 	// page's own delta pairs. Pages without own deltas get an empty range
-	// that resolves via the descriptor's fallback unwind info: the covering
-	// delta's info with its merge opcode adjustment resolved. Merges never
-	// cross page boundaries, so one info covers the whole fallback range.
+	// that resolves via the descriptor's fallback unwind info: the unwind
+	// info in effect at the end of the covering delta. Merges never cross
+	// page boundaries, so one info covers the whole fallback range.
 	var fallbackInfo sdtypes.UnwindInfo
 	var firstPage, lastPage, lastAddr uint64
+	encoder := sdtypes.NativeEncoder()
+	rules := ruleTable{
+		ruleIndex: map[sdtypes.StackDeltaRule]uint16{},
+		extIndex:  map[sdtypes.UnwindInfo]uint16{},
+	}
 	ebpfDeltas := make([]pmebpf.StackDelta, 0, numDeltas)
 	pageDescs := make([]pmebpf.StackDeltaPageDesc, 0,
 		int(intervals.Blocks[len(intervals.Blocks)-1].End>>support.StackDeltaPageBits-
@@ -390,17 +387,14 @@ func (state *executableInfoManagerState) loadDeltas(
 		last := &pageDescs[len(pageDescs)-1]
 		last.NumPairs = uint16(uint32(len(ebpfDeltas))/2 - last.FirstPair)
 	}
-	addDelta := func(addr uint64, info support.UnwindInfo) error {
+	// endInfo is the unwind info in effect after the delta: it differs from the
+	// delta's unwind info only for merged deltas.
+	addDelta := func(addr uint64, unwindInfo uint16, endInfo sdtypes.UnwindInfo, merged bool) error {
 		if addr < lastAddr {
 			return nil
 		}
-		unwindInfoIndex, err := state.getUnwindInfoIndex(info)
-		if err != nil {
-			return err
-		}
-		if numDeltas := len(ebpfDeltas); numDeltas > 0 &&
-			fallbackInfo.MergeOpcode == 0 &&
-			ebpfDeltas[numDeltas-1].UnwindInfo == unwindInfoIndex {
+		if numDeltas := len(ebpfDeltas); numDeltas > 0 && !merged &&
+			ebpfDeltas[numDeltas-1].UnwindInfo == unwindInfo {
 			// Deduplicate consecutive deltas with identical unwind info.
 			return nil
 		}
@@ -413,61 +407,35 @@ func (state *executableInfoManagerState) loadDeltas(
 				FirstPair:    0,
 				FallbackInfo: uint16(support.DeltaCommandFlag | support.UnwindCommandInvalid),
 			})
-		} else {
-			if page != lastPage {
-				closePage()
-				// Resolve the covering delta's pending merge opcode.
-				if fallbackInfo.MergeOpcode != 0 {
-					if fallbackInfo.MergeOpcode&support.MergeOpcodeNegative != 0 {
-						fallbackInfo.Param -= 8
-					} else {
-						fallbackInfo.Param += 8
-					}
-					fallbackInfo.MergeOpcode = 0
-				}
-				fallbackIndex, err := state.getUnwindInfoIndex(fallbackInfo)
-				if err != nil {
-					return err
-				}
-				for p := lastPage + 1; p <= page; p++ {
-					pageDescs = append(pageDescs, pmebpf.StackDeltaPageDesc{
-						FirstPair:    uint32(len(ebpfDeltas)) / 2,
-						FallbackInfo: fallbackIndex,
-					})
-				}
+		} else if page != lastPage {
+			closePage()
+			rule, isRule := encoder.Rule(fallbackInfo)
+			fallbackIndex, err := rules.encodeUnwindInfo(fallbackInfo, rule, isRule)
+			if err != nil {
+				return err
+			}
+			for p := lastPage + 1; p <= page; p++ {
+				pageDescs = append(pageDescs, pmebpf.StackDeltaPageDesc{
+					FirstPair:    uint32(len(ebpfDeltas)) / 2,
+					FallbackInfo: fallbackIndex,
+				})
 			}
 		}
 		lastPage = page
 		lastAddr = addr
 		ebpfDeltas = append(ebpfDeltas, pmebpf.StackDelta{
 			AddrLow:    uint16(addr),
-			UnwindInfo: unwindInfoIndex,
+			UnwindInfo: unwindInfo,
 		})
-		fallbackInfo = info
+		fallbackInfo = endInfo
 		return nil
 	}
 
-	var unwindInfo sdtypes.UnwindInfo
 	for blockIndex, block := range intervals.Blocks {
-		for deltaIndex, delta := range block.Deltas {
-			if unwindInfo.MergeOpcode != 0 {
-				// This delta was merged in the previous iteration.
-				unwindInfo.MergeOpcode = 0
-				continue
-			}
-			unwindInfo = delta.Info
-			if deltaIndex+1 < len(block.Deltas) {
-				// Do not merge deltas across 64kB page boundaries: the
-				// fallback info of a page must stay a single unwind info.
-				addr := block.Start + uint64(delta.Offset)
-				nextAddr := block.Start + uint64(block.Deltas[deltaIndex+1].Offset)
-				if addr>>support.StackDeltaPageBits == nextAddr>>support.StackDeltaPageBits {
-					unwindInfo.MergeOpcode = calculateMergeOpcode(delta, block.Deltas[deltaIndex+1])
-				}
-			}
-
-			addr := block.Start + uint64(delta.Offset)
-			if unwindInfo.Flags&support.UnwindFlagCommand != 0 && unwindInfo.Param == support.UnwindCommandSignal {
+		err := encoder.ForEachDelta(block, func(delta sdtypes.MergedDelta) error {
+			addr := delta.Addr
+			if delta.Info.Flags&support.UnwindFlagCommand != 0 &&
+				delta.Info.Param == support.UnwindCommandSignal {
 				// EBPF code does a -1 fixup for return addresses.
 				// To match the signal handler function injected into
 				// stack, the signal handler stack delta must start one
@@ -476,34 +444,43 @@ func (state *executableInfoManagerState) loadDeltas(
 				// nothing conflicts.
 				addr--
 			}
-
-			// Uses the new 'unwindInfo' with potentially updated MergeOpcode
-			// here. In the end, it's only the unwindInfoIndex being different for
-			// merged deltas.
-			if err := addDelta(addr, unwindInfo); err != nil {
-				return 0, err
+			if addr < lastAddr {
+				// Skip before encoding to not add unused rules.
+				return nil
 			}
+			unwindInfo, err := rules.encodeUnwindInfo(delta.Info, delta.Rule,
+				delta.IsRule)
+			if err != nil {
+				return err
+			}
+			return addDelta(addr, unwindInfo, delta.EndInfo, delta.Rule.Merge != 0)
+		})
+		if err != nil {
+			return 0, err
 		}
 		// Check if blocks are far apart or last block
-		if blockIndex+1 == len(intervals.Blocks) || block.End+sdtypes.MinimumGap < intervals.Blocks[blockIndex+1].Start {
-			if err := addDelta(block.End, sdtypes.UnwindInfoInvalid); err != nil {
+		if blockIndex+1 == len(intervals.Blocks) ||
+			block.End+sdtypes.MinimumGap < intervals.Blocks[blockIndex+1].Start {
+			invalid := uint16(support.DeltaCommandFlag | support.UnwindCommandInvalid)
+			if err := addDelta(block.End, invalid, sdtypes.UnwindInfoInvalid, false); err != nil {
 				return 0, err
 			}
 		}
 	}
 
 	// Close the last page. FirstPair values stay relative to the start of
-	// the pair region, which the inner map holds after the page descriptors.
+	// the pair region.
 	closePage()
 
-	// The meta entry and the page descriptors precede the pair region in the
-	// inner map: offset the FirstPair values by their count to index the pairs.
+	// Make the FirstPair values absolute: see the stack delta map layout in
+	// support/ebpf/types.h.
 	for index := range pageDescs {
-		pageDescs[index].FirstPair += uint32(1 + len(pageDescs))
+		pageDescs[index].FirstPair += uint32(1 + len(pageDescs) + len(rules.entries))
 	}
 
 	// Update data to eBPF
-	numEntries, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, ebpfDeltas, pageDescs, firstPage)
+	numEntries, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, ebpfDeltas, pageDescs,
+		rules.entries, firstPage)
 	if err != nil {
 		return 0,
 			fmt.Errorf("failed UpdateExeIDToStackDeltas for FileID %x: %v", fileID, err)
@@ -512,50 +489,37 @@ func (state *executableInfoManagerState) loadDeltas(
 	return numEntries, nil
 }
 
-// calculateMergeOpcode calculates the merge opcode byte given two consecutive StackDeltas.
-// Zero means no merging happened. Only small differences for address and the CFA delta
-// are considered, in order to limit the amount of unique combinations generated.
-func calculateMergeOpcode(delta, nextDelta sdtypes.StackDelta) uint8 {
-	if delta.Info.Flags&support.UnwindFlagCommand != 0 {
-		return 0
-	}
-	addrDiff := nextDelta.Offset - delta.Offset
-	if addrDiff < 1 || addrDiff > 2 {
-		return 0
-	}
-	if nextDelta.Info.BaseReg != delta.Info.BaseReg ||
-		nextDelta.Info.AuxBaseReg != delta.Info.AuxBaseReg ||
-		nextDelta.Info.AuxParam != delta.Info.AuxParam {
-		return 0
-	}
-	paramDiff := nextDelta.Info.Param - delta.Info.Param
-	switch paramDiff {
-	case 8:
-		return uint8(addrDiff)
-	case -8:
-		return uint8(addrDiff) | support.MergeOpcodeNegative
-	}
-	return 0
+// ruleTable collects the StackDeltaRule entries of a stack delta map.
+type ruleTable struct {
+	entries   []sdtypes.StackDeltaRule
+	ruleIndex map[sdtypes.StackDeltaRule]uint16
+	extIndex  map[sdtypes.UnwindInfo]uint16
 }
 
-// getUnwindInfoIndex maps the given UnwindInfo to its eBPF array index. This can be direct
-// encoding, or index to the unwind info array (new index is created if needed).
-// See STACK_DELTA_COMMAND_FLAG for further explanation of the directly encoded unwind infos.
-func (state *executableInfoManagerState) getUnwindInfoIndex(
-	info sdtypes.UnwindInfo,
+// encodeUnwindInfo maps the given UnwindInfo to the unwind info value of a stack delta,
+// adding its rule to the table if needed. See STACK_DELTA_COMMAND_FLAG for the encoding.
+func (t *ruleTable) encodeUnwindInfo(info sdtypes.UnwindInfo, rule sdtypes.StackDeltaRule,
+	isRule bool,
 ) (uint16, error) {
 	if info.Flags&support.UnwindFlagCommand != 0 {
 		return uint16(info.Param) | support.DeltaCommandFlag, nil
 	}
-
-	if index, ok := state.unwindInfoIndex[info]; ok {
-		return index, nil
+	var index uint16
+	var ok bool
+	if isRule {
+		if index, ok = t.ruleIndex[rule]; !ok {
+			index = uint16(len(t.entries))
+			t.ruleIndex[rule] = index
+			t.entries = append(t.entries, rule)
+		}
+	} else if index, ok = t.extIndex[info]; !ok {
+		index = uint16(len(t.entries)) | support.DeltaIndexExtendedFlag
+		t.extIndex[info] = index
+		t.entries = sdtypes.AppendExtRule(t.entries, info)
 	}
-	index := uint16(len(state.unwindInfoIndex))
-	if err := state.ebpf.UpdateUnwindInfo(index, info); err != nil {
-		return 0, fmt.Errorf("failed to insert unwind info #%d: %v", index, err)
+	if len(t.entries) > support.DeltaIndexExtendedFlag {
+		return 0, fmt.Errorf("too many stack delta rules (%d)", len(t.entries))
 	}
-	state.unwindInfoIndex[info] = index
 	return index, nil
 }
 

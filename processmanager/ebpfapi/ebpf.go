@@ -11,7 +11,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
-	"go.opentelemetry.io/ebpf-profiler/nativeunwind/stackdeltatypes"
 	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
@@ -24,15 +23,14 @@ type EbpfHandler interface {
 	// RemoveReportedPID removes a PID from the reported_pids eBPF map.
 	RemoveReportedPID(pid libpf.PID)
 
-	// UpdateUnwindInfo writes UnwindInfo to given unwind info array index
-	UpdateUnwindInfo(index uint16, info stackdeltatypes.UnwindInfo) error
-
 	// UpdateExeIDToStackDeltas defines a function that updates the eBPF maps for
-	// host.FileID with the given stack deltas and their page descriptors. firstPage
-	// is the page number of the first entry of pageDescs. It returns the inner map size.
+	// host.FileID with the given stack deltas, their page descriptors and rules.
+	// firstPage is the page number of the first entry of pageDescs. It returns
+	// the inner map size.
 	// Each successful call must be paired with a call to DeleteExeIDToStackDeltas.
 	UpdateExeIDToStackDeltas(fileID host.FileID, deltas []StackDelta,
-		pageDescs []StackDeltaPageDesc, firstPage uint64) (uint32, error)
+		pageDescs []StackDeltaPageDesc, rules []StackDeltaRule,
+		firstPage uint64) (uint32, error)
 
 	// DeleteExeIDToStackDeltas defines a function that removes the entries from the outer eBPF
 	// map exe_id_to_stack_deltas and its associated inner map entries.
