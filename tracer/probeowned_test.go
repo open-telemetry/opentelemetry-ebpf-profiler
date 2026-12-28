@@ -12,7 +12,6 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
-// The tracer leaves the maps tagged with PROBE_OWNED to the probes.
 func TestProbeOwnedMaps(t *testing.T) {
 	coll, err := support.LoadCollectionSpec()
 	require.NoError(t, err)
