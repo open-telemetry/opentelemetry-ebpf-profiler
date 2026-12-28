@@ -75,23 +75,46 @@ func TestParseIntrospectionEntryLimit(t *testing.T) {
 }
 
 func TestValidateVMStructSizes(t *testing.T) {
-	// A fully zero vmStructs is valid.
-	vmd := &hotspotVMData{}
-	require.NoError(t, vmd.validateVMStructSizes())
+	validVMData := func() *hotspotVMData {
+		vmd := &hotspotVMData{}
+		vmd.vmStructs.PcDesc.Sizeof = 8
+		vmd.vmStructs.PcDesc.PcOffset = 0
+		vmd.vmStructs.PcDesc.ScopeDecodeOffset = 4
+		return vmd
+	}
+
+	// A minimal valid vmStructs is accepted.
+	require.NoError(t, validVMData().validateVMStructSizes())
 
 	// Oversized class size must be rejected.
-	vmd = &hotspotVMData{}
+	vmd := validVMData()
 	vmd.vmStructs.ConstMethod.Sizeof = 1 << 20
 	require.Error(t, vmd.validateVMStructSizes())
 
 	// Field offset beyond the class size must be rejected.
-	vmd = &hotspotVMData{}
+	vmd = validVMData()
 	vmd.vmStructs.ConstMethod.Sizeof = 100
 	vmd.vmStructs.ConstMethod.Flags = 200
 	require.Error(t, vmd.validateVMStructSizes())
 
 	// Oversized Symbol.Sizeof must be rejected.
-	vmd = &hotspotVMData{}
+	vmd = validVMData()
 	vmd.vmStructs.Symbol.Sizeof = 64
 	require.Error(t, vmd.validateVMStructSizes())
+
+	// Invalid PcDesc stride/field offsets must be rejected.
+	for _, tc := range []struct {
+		stride, pcOff, scopeOff uint
+	}{
+		{0, 0, 0},
+		{3, 0, 0},
+		{8, 6, 0},
+		{8, 0, 6},
+	} {
+		vmd = validVMData()
+		vmd.vmStructs.PcDesc.Sizeof = tc.stride
+		vmd.vmStructs.PcDesc.PcOffset = tc.pcOff
+		vmd.vmStructs.PcDesc.ScopeDecodeOffset = tc.scopeOff
+		require.Error(t, vmd.validateVMStructSizes())
+	}
 }

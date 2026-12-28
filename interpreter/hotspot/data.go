@@ -664,6 +664,14 @@ func (vmd *hotspotVMData) validateVMStructSizes() error {
 		return fmt.Errorf("JVM Symbol.Sizeof value %d", vms.Symbol.Sizeof)
 	}
 
+	const pcDescFieldSize = 4 // byte width of _pc_offset and _scope_decode_offset (uint32)
+	if vms.PcDesc.Sizeof < pcDescFieldSize ||
+		vms.PcDesc.PcOffset > vms.PcDesc.Sizeof-pcDescFieldSize ||
+		vms.PcDesc.ScopeDecodeOffset > vms.PcDesc.Sizeof-pcDescFieldSize {
+		return fmt.Errorf("invalid JVM PcDesc layout (sizeof=%d, pcOffset=%d, scopeDecodeOffset=%d)",
+			vms.PcDesc.Sizeof, vms.PcDesc.PcOffset, vms.PcDesc.ScopeDecodeOffset)
+	}
+
 	// Verify that all struct fields are within limits
 	structs := reflect.ValueOf(&vmd.vmStructs).Elem()
 	for i := 0; i < structs.NumField(); i++ {

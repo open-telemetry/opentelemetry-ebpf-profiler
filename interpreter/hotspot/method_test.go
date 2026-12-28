@@ -33,22 +33,6 @@ func newPcDescTestInstance(t *testing.T, stride, pcOff, scopeOff uint) *hotspotI
 }
 
 func TestHotSpotJITInfoSymbolizePcDescBounds(t *testing.T) {
-	t.Run("invalid_layout_returns_error", func(t *testing.T) {
-		for _, tc := range []struct {
-			stride, pcOff, scopeOff uint
-		}{
-			{0, 0, 4},
-			{8, 6, 0},
-			{8, 0, 6},
-		} {
-			ii := newPcDescTestInstance(t, tc.stride, tc.pcOff, tc.scopeOff)
-			var frames libpf.Frames
-			ji := &hotspotJITInfo{method: &hotspotMethod{methodName: libpf.Intern("fallback")}, scopesPcs: make([]byte, 8)}
-			require.Error(t, ji.symbolize(10, ii, &frames))
-			assert.Empty(t, frames)
-		}
-	})
-
 	t.Run("trailing_partial_bytes_do_not_clobber_sentinel", func(t *testing.T) {
 		ii := newPcDescTestInstance(t, 8, 0, 4)
 		ii.addrToMethod.Add(0x100, &hotspotMethod{methodName: libpf.Intern("entry"), bytecodeSize: 16, lineTable: []byte{0}})
