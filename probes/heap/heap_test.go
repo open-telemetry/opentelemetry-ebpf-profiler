@@ -328,3 +328,26 @@ func TestDetachClearsTracker(t *testing.T) {
 	assert.Equal(t, 0, hp.tracker.LiveCount())
 	assert.Empty(t, hp.ProduceSnapshots())
 }
+
+func TestRequeueOrphanPIDs(t *testing.T) {
+	hp := newTestProbe(t)
+	hp.attachments[2] = map[attachmentKey]*attachment{{}: {}}
+	hp.orphanPIDs = map[libpf.PID]uint8{4: maxOrphanSweepRetries}
+
+	hp.requeueOrphanPIDs(map[libpf.PID]uint8{
+		1: 3, // decremented and requeued
+		2: 3, // skipped: PID reused and re-attached
+		3: 1, // skipped: retries exhausted
+		4: 2, // skipped: newer exit already queued fresh budget
+	})
+
+	assert.Equal(t, map[libpf.PID]uint8{
+		1: 2,
+		4: maxOrphanSweepRetries,
+	}, hp.orphanPIDs)
+
+	hp.unloaded = true
+	hp.orphanPIDs = nil
+	hp.requeueOrphanPIDs(map[libpf.PID]uint8{5: 3})
+	assert.Empty(t, hp.orphanPIDs)
+}

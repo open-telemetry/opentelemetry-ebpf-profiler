@@ -29,13 +29,6 @@ type Resource struct {
 	Attrs   attribute.Set
 }
 
-// allocKey uniquely identifies a live allocation: the process and the
-// pointer returned to the application.
-type allocKey struct {
-	PID libpf.PID
-	Ptr uint64
-}
-
 // allocEntry stores the metadata for one live allocation needed to
 // produce inuse profiles and correlate with free events.
 type allocEntry struct {
@@ -65,7 +58,7 @@ type InuseEntry struct {
 //     entry in live until the pointer is reused or the process exits.
 type Tracker struct {
 	mu     sync.Mutex
-	live   map[allocKey]allocEntry
+	live   map[libpf.PID]map[uint64]allocEntry
 	frames map[libpf.TraceHash]libpf.Frames
 
 	// PIDs with the free probe attached, mapped to their latest Resource
@@ -76,7 +69,7 @@ type Tracker struct {
 // NewTracker creates a Tracker for live-heap correlation.
 func NewTracker() *Tracker {
 	return &Tracker{
-		live:         make(map[allocKey]allocEntry, 4096),
+		live:         make(map[libpf.PID]map[uint64]allocEntry),
 		frames:       make(map[libpf.TraceHash]libpf.Frames, 1024),
 		liveHeapPIDs: make(map[libpf.PID]Resource),
 	}
@@ -116,8 +109,12 @@ func (t *Tracker) HandleAlloc(pid libpf.PID, ptr uint64, traceHash libpf.TraceHa
 		t.liveHeapPIDs[pid] = res
 	}
 
-	key := allocKey{PID: pid, Ptr: ptr}
-	t.live[key] = allocEntry{
+	pidLive := t.live[pid]
+	if pidLive == nil {
+		pidLive = make(map[uint64]allocEntry)
+		t.live[pid] = pidLive
+	}
+	pidLive[ptr] = allocEntry{
 		TraceHash: traceHash,
 		Weight:    weight,
 		Objects:   allocObjectsValue(weight, rawSize),
@@ -133,43 +130,49 @@ func (t *Tracker) HandleFree(pid libpf.PID, ptr uint64) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	key := allocKey{PID: pid, Ptr: ptr}
-	_, ok := t.live[key]
+	pidLive := t.live[pid]
+	_, ok := pidLive[ptr]
 	if ok {
-		delete(t.live, key)
+		delete(pidLive, ptr)
+		if len(pidLive) == 0 {
+			delete(t.live, pid)
+		}
 	}
 	return ok
 }
 
 // HandleProcessExit purges all state for pid and returns its removed pointers
-// for eBPF map cleanup.
-func (t *Tracker) HandleProcessExit(pid libpf.PID) []uint64 {
+// for eBPF map cleanup, along with whether pid was tracked for live-heap profiling.
+func (t *Tracker) HandleProcessExit(pid libpf.PID) ([]uint64, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	_, wasSupported := t.liveHeapPIDs[pid]
 	delete(t.liveHeapPIDs, pid)
 
-	var ptrs []uint64
-	for key := range t.live {
-		if key.PID == pid {
-			ptrs = append(ptrs, key.Ptr)
-			delete(t.live, key)
-		}
+	pidLive := t.live[pid]
+	if len(pidLive) == 0 {
+		delete(t.live, pid)
+		return nil, wasSupported
+	}
+	delete(t.live, pid)
+
+	ptrs := make([]uint64, 0, len(pidLive))
+	for ptr := range pidLive {
+		ptrs = append(ptrs, ptr)
 	}
 
-	if len(ptrs) > 0 {
-		t.pruneFrameCache()
-	}
-
-	return ptrs
+	return ptrs, true
 }
 
 // pruneFrameCache drops cached frames no longer referenced by any live entry.
 // Caller must hold t.mu.
 func (t *Tracker) pruneFrameCache() {
 	referenced := make(map[libpf.TraceHash]struct{}, len(t.frames))
-	for _, entry := range t.live {
-		referenced[entry.TraceHash] = struct{}{}
+	for _, pidLive := range t.live {
+		for _, entry := range pidLive {
+			referenced[entry.TraceHash] = struct{}{}
+		}
 	}
 	for hash := range t.frames {
 		if _, ok := referenced[hash]; !ok {
@@ -190,20 +193,23 @@ func (t *Tracker) Snapshot() []InuseEntry {
 	defer t.mu.Unlock()
 
 	agg := make(map[pidTraceKey]*InuseEntry, 256)
-	for key, entry := range t.live {
-		ak := pidTraceKey{PID: key.PID, TraceHash: entry.TraceHash}
-		v, ok := agg[ak]
-		if !ok {
-			v = &InuseEntry{
-				TraceHash: entry.TraceHash,
-				Frames:    t.frames[entry.TraceHash],
-				PID:       key.PID,
-				Resource:  t.liveHeapPIDs[key.PID],
+	for pid, pidLive := range t.live {
+		res := t.liveHeapPIDs[pid]
+		for _, entry := range pidLive {
+			ak := pidTraceKey{PID: pid, TraceHash: entry.TraceHash}
+			v, ok := agg[ak]
+			if !ok {
+				v = &InuseEntry{
+					TraceHash: entry.TraceHash,
+					Frames:    t.frames[entry.TraceHash],
+					PID:       pid,
+					Resource:  res,
+				}
+				agg[ak] = v
 			}
-			agg[ak] = v
+			v.Space += entry.Weight
+			v.Objects += entry.Objects
 		}
-		v.Space += entry.Weight
-		v.Objects += entry.Objects
 	}
 
 	result := make([]InuseEntry, 0, len(agg))
@@ -219,5 +225,9 @@ func (t *Tracker) Snapshot() []InuseEntry {
 func (t *Tracker) LiveCount() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.live)
+	n := 0
+	for _, pidLive := range t.live {
+		n += len(pidLive)
+	}
+	return n
 }

@@ -140,9 +140,15 @@ func TestTracker_HandleProcessExit(t *testing.T) {
 	tr.HandleAlloc(1, 0xb, h, 100, 100, testFrames(), Resource{})
 	tr.HandleAlloc(2, 0xc, h, 100, 100, testFrames(), Resource{})
 
-	ptrs := tr.HandleProcessExit(1)
+	ptrs, tracked := tr.HandleProcessExit(1)
+	assert.True(t, tracked)
 	assert.ElementsMatch(t, []uint64{0xa, 0xb}, ptrs, "returns the exited PID's live ptrs")
 	assert.Equal(t, 1, tr.LiveCount(), "other PIDs are untouched")
+
+	// Untracked PID exits are a no-op.
+	ptrs, tracked = tr.HandleProcessExit(999)
+	assert.False(t, tracked)
+	assert.Empty(t, ptrs)
 
 	// Exit clears the PID's live-heap support, so later allocs are ignored.
 	tr.HandleAlloc(1, 0xd, h, 100, 100, testFrames(), Resource{})

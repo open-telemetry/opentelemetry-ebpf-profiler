@@ -77,8 +77,9 @@ type Probe struct {
 	attachments map[libpf.PID]map[attachmentKey]*attachment
 	// orphanPIDs tracks exited PIDs whose eBPF alloc count exceeded the
 	// pointers known to the userspace tracker (e.g. due to dropped alloc
-	// traces). Cleared in a single amortized sweep in ProduceSnapshots.
-	orphanPIDs map[libpf.PID]struct{}
+	// traces), mapped to remaining sweep attempts. Cleared in a single
+	// amortized sweep in ProduceSnapshots.
+	orphanPIDs map[libpf.PID]uint8
 
 	// liveMapMu guards the live-heap eBPF map handles below against Unload
 	// closing them while Attach, Detach, or orphan sweeping is in flight.
@@ -593,9 +594,12 @@ func (hp *Probe) Detach(pid libpf.PID) {
 	hp.mu.Unlock()
 
 	// Purge userspace live-heap state and collect pointers for eBPF cleanup.
-	var ptrs []uint64
-	if hp.tracker != nil {
-		ptrs = hp.tracker.HandleProcessExit(pid)
+	if hp.tracker == nil {
+		return
+	}
+	ptrs, tracked := hp.tracker.HandleProcessExit(pid)
+	if !tracked {
+		return
 	}
 
 	var expected, deleted uint32
@@ -631,9 +635,9 @@ func (hp *Probe) Detach(pid libpf.PID) {
 		hp.mu.Lock()
 		if !hp.unloaded {
 			if hp.orphanPIDs == nil {
-				hp.orphanPIDs = make(map[libpf.PID]struct{})
+				hp.orphanPIDs = make(map[libpf.PID]uint8)
 			}
-			hp.orphanPIDs[pid] = struct{}{}
+			hp.orphanPIDs[pid] = maxOrphanSweepRetries
 		}
 		hp.mu.Unlock()
 	}
@@ -783,6 +787,10 @@ func (hp *Probe) ProduceSnapshots() []samples.SnapshotProfile {
 	}}
 }
 
+// maxOrphanSweepRetries bounds how many reporting intervals an exited PID is
+// retried if heap_alloc_live iteration fails.
+const maxOrphanSweepRetries = 3
+
 // sweepOrphanEntries removes heap_alloc_live entries left behind by exited
 // PIDs whose alloc traces were dropped before reaching userspace. Amortized
 // into a single pass per reporting interval, and a no-op when no drops occurred.
@@ -797,8 +805,8 @@ func (hp *Probe) sweepOrphanEntries() {
 	hp.mu.Unlock()
 
 	hp.liveMapMu.RLock()
-	defer hp.liveMapMu.RUnlock()
 	if hp.heapAllocLive == nil {
+		hp.liveMapMu.RUnlock()
 		return
 	}
 
@@ -811,8 +819,9 @@ func (hp *Probe) sweepOrphanEntries() {
 			stale = append(stale, key)
 		}
 	}
-	if err := iter.Err(); err != nil {
-		log.Warnf("heap probe: iterate heap_alloc_live for orphan cleanup: %v", err)
+	iterErr := iter.Err()
+	if iterErr != nil {
+		log.Warnf("heap probe: iterate heap_alloc_live for orphan cleanup: %v", iterErr)
 	}
 	for _, key := range stale {
 		if err := hp.heapAllocLive.Delete(key); err != nil &&
@@ -820,6 +829,39 @@ func (hp *Probe) sweepOrphanEntries() {
 			log.Warnf("heap probe: delete orphan heap_alloc_live for PID %d ptr %#x: %v",
 				key.PID, key.Ptr, err)
 		}
+	}
+	hp.liveMapMu.RUnlock()
+
+	if iterErr != nil {
+		hp.requeueOrphanPIDs(pids)
+	}
+}
+
+// requeueOrphanPIDs puts PIDs from a failed orphan sweep back into orphanPIDs
+// with one fewer remaining attempt, skipping PIDs that exhausted retries or
+// were re-attached while the sweep was in flight.
+func (hp *Probe) requeueOrphanPIDs(pids map[libpf.PID]uint8) {
+	hp.mu.Lock()
+	defer hp.mu.Unlock()
+	if hp.unloaded {
+		return
+	}
+	for pid, remaining := range pids {
+		if remaining <= 1 {
+			log.Warnf("heap probe: giving up orphan cleanup for PID %d after %d attempts",
+				pid, maxOrphanSweepRetries)
+			continue
+		}
+		if len(hp.attachments[pid]) > 0 {
+			continue
+		}
+		if _, alreadyQueued := hp.orphanPIDs[pid]; alreadyQueued {
+			continue
+		}
+		if hp.orphanPIDs == nil {
+			hp.orphanPIDs = make(map[libpf.PID]uint8)
+		}
+		hp.orphanPIDs[pid] = remaining - 1
 	}
 }
 

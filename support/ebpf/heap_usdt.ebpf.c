@@ -152,6 +152,10 @@ int uprobe_heap_alloc(struct pt_regs *ctx)
 SEC("uprobe/heap_free")
 int uprobe_heap_free(struct pt_regs *ctx)
 {
+  if (origin_id_heap_free == 0) {
+    return 0;
+  }
+
   u32 pid = 0;
   u32 tid = 0;
   if (!get_pid_tgid(&pid, &tid)) {
@@ -172,7 +176,19 @@ int uprobe_heap_free(struct pt_regs *ctx)
 
   u64 weighted_bytes = val->weighted_bytes;
 
+  // Reserve ring-buffer space before committing the delete so a full ring
+  // buffer leaves eBPF and userspace in sync (both retain the entry until
+  // ptr reuse or exit), and bypass PerCPURecord contention on preempted uprobes.
+  const u16 values_sz = sizeof(u64[2]);
+  const u64 send_size = __builtin_offsetof(struct Trace, variable_data) + values_sz;
+  Trace *trace        = bpf_ringbuf_reserve(&trace_events, send_size, 0);
+  if (!trace) {
+    increment_metric(metricID_BPFRingbufOutputErr);
+    return 0;
+  }
+
   if (bpf_map_delete_elem(&heap_alloc_live, &key) < 0) {
+    bpf_ringbuf_discard(trace, 0);
     return 0;
   }
 
@@ -187,22 +203,22 @@ int uprobe_heap_free(struct pt_regs *ctx)
     (unsigned long long)ptr,
     (unsigned long long)weighted_bytes);
 
-  // Emit a stackless free event (weight, ptr). If dropped (e.g. ringbuf full,
-  // BPFRingbufOutputErr), userspace retains the entry until ptr reuse or exit.
-  PerCPURecord *record __free(record) =
-    prepare_trace(origin_id_heap_free, pid, tid, 0, bpf_ktime_get_boot_ns());
-  if (!record) {
-    return 0;
+  __builtin_memset(trace, 0, __builtin_offsetof(struct Trace, variable_data));
+  trace->origin = origin_id_heap_free;
+  trace->pid    = pid;
+  trace->tid    = tid;
+  trace->ktime  = bpf_ktime_get_boot_ns();
+  trace->cpu_id = bpf_get_smp_processor_id();
+  if (bpf_get_current_comm(&trace->comm, sizeof(trace->comm)) < 0) {
+    increment_metric(metricID_ErrBPFCurrentComm);
   }
-  Trace *trace = &record->trace;
+  trace->context_value_end = values_sz;
+  trace->variable_data_end = values_sz;
 
-  u64 *values = push_context_values(trace, 2);
-  if (!values) {
-    return 0;
-  }
-  values[0] = weighted_bytes;
-  values[1] = ptr;
+  u64 *values = (void *)trace->variable_data;
+  values[0]   = weighted_bytes;
+  values[1]   = ptr;
 
-  record_send(record);
+  bpf_ringbuf_submit(trace, BPF_RB_NO_WAKEUP);
   return 0;
 }
