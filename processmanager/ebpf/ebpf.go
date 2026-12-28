@@ -29,6 +29,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/rlimit"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -60,6 +61,7 @@ type ebpfMapsImpl struct {
 	ExeIDToStackDeltas   *cebpf.Map `name:"exe_id_to_stack_deltas"`
 	PidPageToMappingInfo *cebpf.Map `name:"pid_page_to_mapping_info"`
 	ReportedPIDs         *cebpf.Map `name:"reported_pids"`
+	PidExecTimes         *cebpf.Map `name:"pid_exec_times"`
 
 	// Template used to create the inner maps of ExeIDToStackDeltas
 	stackdeltaInnerMapTemplate *cebpf.MapSpec
@@ -404,6 +406,16 @@ func (impl *ebpfMapsImpl) SupportsLPMTrieBatchOperations() bool {
 func (impl *ebpfMapsImpl) RemoveReportedPID(pid libpf.PID) {
 	key := uint32(pid)
 	_ = impl.ReportedPIDs.Delete(unsafe.Pointer(&key))
+}
+
+// TakeExecTime reads and deletes the recorded exec time for pid from pid_exec_times.
+func (impl *ebpfMapsImpl) TakeExecTime(pid libpf.PID) (times.KTime, bool) {
+	key := uint32(pid)
+	var ts uint64
+	if err := impl.PidExecTimes.LookupAndDelete(unsafe.Pointer(&key), unsafe.Pointer(&ts)); err != nil {
+		return 0, false
+	}
+	return times.KTime(ts), true
 }
 
 // Compile-time assertions mirroring the ones in support/ebpf/types.h.

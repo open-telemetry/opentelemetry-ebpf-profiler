@@ -75,6 +75,8 @@ type testEbpfHandler struct {
 		fileID uint64
 		bias   uint64
 	}
+
+	execTimes map[libpf.PID]times.KTime
 }
 
 func (h *testEbpfHandler) UpdateInterpreterOffsets(uint16, host.FileID, []util.Range) error {
@@ -104,6 +106,17 @@ func (h *testEbpfHandler) DeletePidInterpreterMapping(libpf.PID, lpm.Prefix) err
 }
 
 func (h *testEbpfHandler) RemoveReportedPID(libpf.PID) {}
+
+func (h *testEbpfHandler) TakeExecTime(pid libpf.PID) (times.KTime, bool) {
+	if h.execTimes == nil {
+		return 0, false
+	}
+	t, ok := h.execTimes[pid]
+	if ok {
+		delete(h.execTimes, pid)
+	}
+	return t, ok
+}
 
 func (h *testEbpfHandler) UpdateExeIDToStackDeltas(
 	host.FileID, []pmebpf.StackDelta, []pmebpf.StackDeltaPageDesc,
@@ -579,7 +592,7 @@ func TestSynchronizeProcessRunEnrichers(t *testing.T) {
 	// Process first seen: gather and enrich metadata.
 	pm.SynchronizeProcess(&testProcess{pid: pid, exe: libpf.Intern("foobar")})
 	require.Equal(1, enricherCalls)
-	meta, _ := pm.metaForPID(pid)
+	meta, _, _ := pm.metaForPID(pid, times.GetKTime())
 	require.Equal("foobar", meta.ExtraMeta[key])
 
 	// Unchanged executable: don't refetch metadata, don't enrich.
@@ -589,6 +602,6 @@ func TestSynchronizeProcessRunEnrichers(t *testing.T) {
 	// Executable changed: refetch metadata and enrich.
 	pm.SynchronizeProcess(&testProcess{pid: pid, exe: libpf.Intern("foobarbaz")})
 	require.Equal(2, enricherCalls)
-	meta, _ = pm.metaForPID(pid)
+	meta, _, _ = pm.metaForPID(pid, times.GetKTime())
 	require.Equal("foobarbaz", meta.ExtraMeta[key])
 }

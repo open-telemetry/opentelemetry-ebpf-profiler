@@ -92,6 +92,15 @@ struct pid_events_t {
   __uint(max_entries, 65536);
 } pid_events SEC(".maps");
 
+// pid_exec_times records the CLOCK_BOOTTIME timestamp of recent execs keyed by PID.
+// Userspace reads and deletes the entry when resynchronizing the process.
+struct pid_exec_times_t {
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __type(key, u32);
+  __type(value, u64);
+  __uint(max_entries, 65536);
+} pid_exec_times SEC(".maps");
+
 // The native unwinder needs to be able to determine how each mapping should be unwound.
 //
 // This map contains data to help the native unwinder translate from a virtual address in a given

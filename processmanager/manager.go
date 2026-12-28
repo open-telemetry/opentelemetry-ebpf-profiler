@@ -77,6 +77,8 @@ type Config struct {
 	// Origins assigns origin IDs and their metadata and hooks; nil creates
 	// an empty registry.
 	Origins *OriginRegistry
+	// ExecEventsEnabled enables exec detection via eBPF exec time events.
+	ExecEventsEnabled bool
 }
 
 // New creates a new ProcessManager which is responsible for keeping track of loading
@@ -138,6 +140,7 @@ func New(cfg Config) (*ProcessManager, error) {
 		eim:                      em,
 		exitEvents:               make(map[libpf.PID]times.KTime),
 		pidToProcessInfo:         make(map[libpf.PID]*processInfo),
+		pidsWithPrev:             make(map[libpf.PID]libpf.Void),
 		ebpf:                     cfg.EbpfHandler,
 		elfInfoCache:             elfInfoCache,
 		frameCache:               frameCache,
@@ -163,6 +166,8 @@ func New(cfg Config) (*ProcessManager, error) {
 	})
 
 	collectInterpreterMetrics(lifecycleCtx, pm, cfg.MonitorInterval)
+
+	pm.execEventsEnabled.Store(cfg.ExecEventsEnabled)
 
 	// HandleTrace is a drop point: submitted traces are processed on a
 	// dedicated worker goroutine.
@@ -246,6 +251,12 @@ func collectInterpreterMetrics(ctx context.Context, pm *ProcessManager,
 	})
 }
 
+// SetExecEventsEnabled toggles whether ProcessManager uses kernel exec events
+// instead of executable path comparisons to detect exec.
+func (pm *ProcessManager) SetExecEventsEnabled(enabled bool) {
+	pm.execEventsEnabled.Store(enabled)
+}
+
 // Close stops the background goroutines started by New and drains the trace
 // operations queue. All producers (HandleTrace, BatchSubmitted) must be stopped
 // beforehand; Close may be called multiple times in succession.
@@ -257,11 +268,11 @@ func (pm *ProcessManager) Close() {
 	pm.workersWG.Wait()
 }
 
-func (pm *ProcessManager) symbolizeFrame(pid libpf.PID, data []uint64, frames *libpf.Frames, mapping libpf.FrameMapping) error {
+func (pm *ProcessManager) symbolizeFrame(pid libpf.PID, ktime times.KTime, data []uint64, frames *libpf.Frames, mapping libpf.FrameMapping) error {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 
-	interpreters := pm.pidToProcessInfo[pid].attachedInterpreters()
+	interpreters := pm.processInfoForTrace(pid, ktime).attachedInterpreters()
 	if len(interpreters) == 0 {
 		return errPIDGone
 	}
@@ -316,7 +327,7 @@ func (pm *ProcessManager) appendKernelFrames(addrs []uint64, dst *libpf.Frames) 
 
 // convertFrame converts one host Frame to one or more libpf.Frames. It returns true
 // if the converted frame data should be cached.
-func (pm *ProcessManager) convertFrame(pid libpf.PID, ef libpf.EbpfFrame, dst *libpf.Frames) bool {
+func (pm *ProcessManager) convertFrame(pid libpf.PID, ktime times.KTime, ef libpf.EbpfFrame, dst *libpf.Frames) bool {
 	switch ef.Type().Interpreter() {
 	case libpf.UnknownInterp, libpf.Kernel:
 		log.Errorf("Unexpected frame type 0x%02X (neither error nor usermode frame)",
@@ -326,11 +337,11 @@ func (pm *ProcessManager) convertFrame(pid libpf.PID, ef libpf.EbpfFrame, dst *l
 		address := libpf.Address(ef.Data())
 
 		// Locate mapping info for the frame.
-		mapping := pm.findMappingForTrace(pid, fileID, address)
+		mapping := pm.findMappingForTrace(pid, ktime, fileID, address)
 
 		// Attempt symbolization of native frames. It is best effort and
 		// provides non-symbolized frames if no native symbolizer is active.
-		if err := pm.symbolizeFrame(pid, ef, dst, mapping); err == nil {
+		if err := pm.symbolizeFrame(pid, ktime, ef, dst, mapping); err == nil {
 			return true
 		}
 
@@ -358,7 +369,7 @@ func (pm *ProcessManager) convertFrame(pid libpf.PID, ef libpf.EbpfFrame, dst *l
 		})
 		return mapping.Valid()
 	default:
-		err := pm.symbolizeFrame(pid, ef, dst, libpf.FrameMapping{})
+		err := pm.symbolizeFrame(pid, ktime, ef, dst, libpf.FrameMapping{})
 		if err == nil {
 			return true
 		}
@@ -477,7 +488,8 @@ func (pm *ProcessManager) processTrace(e *traceEvent) {
 // Not re-entrant: frameCache is not synced.
 func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
 	profileType *samples.TypeMetadata) (*libpf.Trace, *samples.TraceEventMeta) {
-	procMeta, resourceAttrs := pm.metaForPID(e.PID)
+	ktime := times.KTime(e.KTime)
+	procMeta, resourceAttrs, gen := pm.metaForPID(e.PID, ktime)
 	meta := &samples.TraceEventMeta{
 		Timestamp:      libpf.UnixTime64(times.KTime(e.KTime).UnixNano()),
 		Comm:           e.Comm,
@@ -526,6 +538,7 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
 		key := frameCacheKey{}
 		if frame.Flags().PIDSpecific() {
 			key.pid = pid
+			key.gen = gen
 		}
 		copy(key.data[:], frame)
 		if cached, ok := pm.frameCache.Get(key); ok {
@@ -534,7 +547,7 @@ func (pm *ProcessManager) handleDecodedTrace(e *traceEvent,
 			trace.Frames = append(trace.Frames, cached...)
 		} else {
 			// Slow path: convert trace.
-			if pm.convertFrame(pid, frame, &trace.Frames) {
+			if pm.convertFrame(pid, ktime, frame, &trace.Frames) {
 				cacheMiss++
 				pm.frameCache.Add(key, slices.Clone(trace.Frames[oldLen:len(trace.Frames)]))
 			}

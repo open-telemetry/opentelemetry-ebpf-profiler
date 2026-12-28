@@ -41,6 +41,8 @@ type elfInfo struct {
 type frameCacheKey struct {
 	// pid is the PID of the process if the frame had FRAME_FLAG_PID_SPECIFIC set
 	pid libpf.PID
+	// gen is the processInfo generation if the frame had FRAME_FLAG_PID_SPECIFIC set
+	gen uint64
 	// data is the frame data: frame header and the two first variable fields
 	data [3]uint64
 }
@@ -77,6 +79,17 @@ type ProcessManager struct {
 
 	// exitEvents records the pid exit time and is a list of pending exit events to be handled.
 	exitEvents map[libpf.PID]times.KTime
+
+	// execEventsEnabled reports whether kernel exec events are attached and active.
+	execEventsEnabled atomic.Bool
+
+	// nextImageGen assigns a unique generation to each installed processInfo.
+	// Protected by mu.
+	nextImageGen uint64
+
+	// pidsWithPrev tracks PIDs whose processInfo retains replaced images in prev.
+	// Protected by mu.
+	pidsWithPrev map[libpf.PID]libpf.Void
 
 	// ebpf contains the interface to manipulate ebpf maps
 	ebpf pmebpf.EbpfHandler
@@ -135,7 +148,7 @@ type ProcessManager struct {
 	probeAttachers []ProbeAttacher
 
 	// attachedProbes tracks which ProbeAttacher have been successfully attached to each PID.
-	// Using a set ensures each attacher is Detach-called exactly once per PID
+	// Using a set ensures each attacher is detached once per process image
 	// regardless of how many matching mappings triggered Attach. Protected by mu.
 	attachedProbes map[libpf.PID]map[ProbeAttacher]libpf.Void
 
@@ -209,6 +222,14 @@ func mappingIdentity(m *process.RawMapping) uint64 {
 // processInfo contains information about the executable mappings,
 // Thread Specific Data and attached interpreters of a process.
 type processInfo struct {
+	// generation uniquely identifies this process image within ProcessManager.
+	generation uint64
+	// execTime is when this image replaced prev via exec; zero for the initial image.
+	execTime times.KTime
+	// prev links to the previous image replaced by exec until processedUntil passes execTime.
+	prev *processInfo
+	// executable is the last observed executable path before metadata enrichment.
+	executable libpf.String
 	// process metadata, updated on executable changes
 	meta process.Meta
 	// processContext is the resolved OTel process-context snapshot.

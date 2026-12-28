@@ -893,6 +893,11 @@ func perfUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 			Enable:           true,
 		},
 		ProgLoaderHelper{
+			Name:             "tracepoint__sched_process_exec",
+			NoTailCallTarget: true,
+			Enable:           true,
+		},
+		ProgLoaderHelper{
 			Name:             "tracepoint__sys_exit_prctl",
 			NoTailCallTarget: true,
 			Enable:           true,

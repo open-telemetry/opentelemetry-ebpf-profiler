@@ -64,7 +64,7 @@ const (
 )
 
 const (
-	MetricIDBeginCumulative = 0x77
+	MetricIDBeginCumulative = 0x78
 )
 
 const (
@@ -608,4 +608,5 @@ var MetricsTranslation = []metrics.MetricID{
 	0x74: metrics.IDNestedEventDrop,
 	0x75: metrics.IDUnwindThreadContextNodeErrRead,
 	0x76: metrics.IDUnwindThreadContextNodeErrInvalid,
+	0x77: metrics.IDNumProcExec,
 }

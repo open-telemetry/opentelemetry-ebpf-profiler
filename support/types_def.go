@@ -380,4 +380,5 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_NestedEventDrop:                            metrics.IDNestedEventDrop,
 	C.metricID_UnwindThreadContextNodeErrRead:             metrics.IDUnwindThreadContextNodeErrRead,
 	C.metricID_UnwindThreadContextNodeErrInvalid:          metrics.IDUnwindThreadContextNodeErrInvalid,
+	C.metricID_NumProcExec:                                metrics.IDNumProcExec,
 }
