@@ -652,8 +652,8 @@ func (d *hotspotData) newVMData(rm remotememory.RemoteMemory, bias libpf.Address
 	return vmd, nil
 }
 
-// validateVMStructSizes verifies that all struct sizes used for allocation are
-// bounded. The sizes originate in the target JVM's introspection tables which are
+// validateVMStructSizes verifies that all struct sizes and layout bounds are
+// valid. The sizes originate in the target JVM's introspection tables which are
 // attacker-influenceable, so every unexpected value must be rejected up front.
 func (vmd *hotspotVMData) validateVMStructSizes() error {
 	vms := &vmd.vmStructs
@@ -690,6 +690,12 @@ func (vmd *hotspotVMData) validateVMStructSizes() error {
 					field.Uint(), maxOffset)
 			}
 		}
+	}
+
+	// _pc_offset and _scope_decode_offset are 4-byte ints read via npsr.Uint32.
+	pcDesc := &vms.PcDesc
+	if max(pcDesc.PcOffset, pcDesc.ScopeDecodeOffset)+4 > pcDesc.Sizeof {
+		return fmt.Errorf("invalid PcDesc layout %+v", *pcDesc)
 	}
 	return nil
 }

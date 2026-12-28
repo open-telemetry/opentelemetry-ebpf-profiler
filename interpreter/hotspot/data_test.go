@@ -75,23 +75,58 @@ func TestParseIntrospectionEntryLimit(t *testing.T) {
 }
 
 func TestValidateVMStructSizes(t *testing.T) {
-	// A fully zero vmStructs is valid.
-	vmd := &hotspotVMData{}
-	require.NoError(t, vmd.validateVMStructSizes())
+	validVMData := func() *hotspotVMData {
+		vmd := &hotspotVMData{}
+		vmd.vmStructs.PcDesc.Sizeof = 8
+		vmd.vmStructs.PcDesc.PcOffset = 0
+		vmd.vmStructs.PcDesc.ScopeDecodeOffset = 4
+		return vmd
+	}
+
+	// Valid boundary layouts are accepted.
+	for _, tc := range []struct {
+		stride, pcOff, scopeOff uint
+	}{
+		{8, 0, 4},
+		{8, 4, 0},
+		{4, 0, 0},
+	} {
+		vmd := validVMData()
+		vmd.vmStructs.PcDesc.Sizeof = tc.stride
+		vmd.vmStructs.PcDesc.PcOffset = tc.pcOff
+		vmd.vmStructs.PcDesc.ScopeDecodeOffset = tc.scopeOff
+		require.NoError(t, vmd.validateVMStructSizes(), "layout=%+v", tc)
+	}
 
 	// Oversized class size must be rejected.
-	vmd = &hotspotVMData{}
+	vmd := validVMData()
 	vmd.vmStructs.ConstMethod.Sizeof = 1 << 20
-	require.Error(t, vmd.validateVMStructSizes())
+	require.ErrorContains(t, vmd.validateVMStructSizes(), "ConstMethod.Sizeof")
 
 	// Field offset beyond the class size must be rejected.
-	vmd = &hotspotVMData{}
+	vmd = validVMData()
 	vmd.vmStructs.ConstMethod.Sizeof = 100
 	vmd.vmStructs.ConstMethod.Flags = 200
-	require.Error(t, vmd.validateVMStructSizes())
+	require.ErrorContains(t, vmd.validateVMStructSizes(), "ConstMethod.Flags")
 
 	// Oversized Symbol.Sizeof must be rejected.
-	vmd = &hotspotVMData{}
+	vmd = validVMData()
 	vmd.vmStructs.Symbol.Sizeof = 64
-	require.Error(t, vmd.validateVMStructSizes())
+	require.ErrorContains(t, vmd.validateVMStructSizes(), "Symbol.Sizeof")
+
+	// Invalid PcDesc stride/field offsets must be rejected.
+	for _, tc := range []struct {
+		stride, pcOff, scopeOff uint
+	}{
+		{0, 0, 0},
+		{3, 0, 0},
+		{8, 5, 0},
+		{8, 0, 5},
+	} {
+		vmd = validVMData()
+		vmd.vmStructs.PcDesc.Sizeof = tc.stride
+		vmd.vmStructs.PcDesc.PcOffset = tc.pcOff
+		vmd.vmStructs.PcDesc.ScopeDecodeOffset = tc.scopeOff
+		require.ErrorContains(t, vmd.validateVMStructSizes(), "invalid PcDesc layout", "layout=%+v", tc)
+	}
 }
