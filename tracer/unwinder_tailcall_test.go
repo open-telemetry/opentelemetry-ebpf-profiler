@@ -1,0 +1,41 @@
+// Copyright The OpenTelemetry Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package tracer
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/cilium/ebpf/asm"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.opentelemetry.io/ebpf-profiler/support"
+)
+
+// TestUnwindersHaveTailCall verifies that every unwinder contains a tail call.
+// Kernels 6.13 to 7.4 run kprobe-typed programs without one on a per-CPU private
+// stack, which is not safe for uprobes as they can be preempted: another run of the
+// program on the same CPU overwrites the stack of the preempted one.
+func TestUnwindersHaveTailCall(t *testing.T) {
+	coll, err := support.LoadCollectionSpec()
+	require.NoError(t, err)
+
+	unwinders := 0
+	for name, prog := range coll.Programs {
+		if !strings.HasPrefix(prog.SectionName, "multi/") {
+			continue
+		}
+		unwinders++
+		hasTailCall := false
+		for _, ins := range prog.Instructions {
+			if ins.IsBuiltinCall() && asm.BuiltinFunc(ins.Constant) == asm.FnTailCall {
+				hasTailCall = true
+				break
+			}
+		}
+		assert.Truef(t, hasTailCall, "%s has no tail call", name)
+	}
+	require.NotZero(t, unwinders)
+}
