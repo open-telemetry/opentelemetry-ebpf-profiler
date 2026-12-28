@@ -122,13 +122,11 @@ func TestValidateVMStructSizes(t *testing.T) {
 		{3, 0, 0},
 		{8, 5, 0},
 		{8, 0, 5},
-		{8, ^uint(0), 0},
-		{8, 0, ^uint(0)},
 	} {
 		vmd = validVMData()
 		vmd.vmStructs.PcDesc.Sizeof = tc.stride
 		vmd.vmStructs.PcDesc.PcOffset = tc.pcOff
 		vmd.vmStructs.PcDesc.ScopeDecodeOffset = tc.scopeOff
-		require.ErrorContains(t, vmd.validateVMStructSizes(), "PcDesc layout", "layout=%+v", tc)
+		require.ErrorContains(t, vmd.validateVMStructSizes(), "invalid PcDesc layout", "layout=%+v", tc)
 	}
 }

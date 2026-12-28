@@ -932,12 +932,9 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 		return interpreter.ErrMismatchInterpreterType
 	}
 
-	vmd := d.d.Get()
-	if vmd == nil {
-		return errors.New("hotspot VM data not initialized")
-	}
-	if vmd.err != nil {
-		return vmd.err
+	// A process can map more than one libjvm. Let the next instance try.
+	if vmd := d.d.Get(); vmd == nil || vmd.err != nil {
+		return interpreter.ErrMismatchInterpreterType
 	}
 
 	// Extract the HotSpot frame bitfields from the file and line variables

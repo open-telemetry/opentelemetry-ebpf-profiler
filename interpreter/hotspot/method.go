@@ -93,8 +93,7 @@ func (ji *hotspotJITInfo) symbolize(ripDelta int32, ii *hotspotInstance,
 	bestPCDelta := int32(-2)
 	scopeOff := uint32(0)
 	vms := &ii.d.Get().vmStructs
-	stride := vms.PcDesc.Sizeof
-	for i := uint(0); stride > 0 && stride <= uint(len(ji.scopesPcs))-i; i += stride {
+	for i := uint(0); i < uint(len(ji.scopesPcs)); i += vms.PcDesc.Sizeof {
 		pcDelta := int32(npsr.Uint32(ji.scopesPcs, i+vms.PcDesc.PcOffset))
 		if pcDelta >= bestPCDelta && pcDelta <= ripDelta {
 			bestPCDelta = pcDelta

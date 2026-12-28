@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.opentelemetry.io/ebpf-profiler/interpreter"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 )
@@ -340,11 +341,11 @@ func TestHotspotSymbolizeRejectsInvalidVMData(t *testing.T) {
 
 		var frames libpf.Frames
 		err = inst.Symbolize(ef, &frames, libpf.FrameMapping{})
-		require.ErrorContains(t, err, "not initialized")
+		require.ErrorIs(t, err, interpreter.ErrMismatchInterpreterType)
 	})
 
 	t.Run("failed_validation", func(t *testing.T) {
-		wantErr := errors.New("invalid JVM PcDesc layout (sizeof=0, pcOffset=0, scopeDecodeOffset=0)")
+		wantErr := errors.New("invalid PcDesc layout")
 		d := &hotspotData{}
 		_, err := d.GetOrInit(func() (hotspotVMData, error) {
 			return hotspotVMData{err: wantErr}, nil
@@ -356,6 +357,6 @@ func TestHotspotSymbolizeRejectsInvalidVMData(t *testing.T) {
 
 		var frames libpf.Frames
 		err = inst.Symbolize(ef, &frames, libpf.FrameMapping{})
-		require.ErrorIs(t, err, wantErr)
+		require.ErrorIs(t, err, interpreter.ErrMismatchInterpreterType)
 	})
 }
