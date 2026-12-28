@@ -330,7 +330,7 @@ func TestSyncStubMappingsFrameDuringScan(t *testing.T) {
 }
 
 func TestHotspotSymbolizeRejectsInvalidVMData(t *testing.T) {
-	ef := libpf.EbpfFrame(libpf.NewEbpfFrame(libpf.HotSpotFrame, 0, 2, 0))
+	ef := libpf.EbpfFrame(libpf.NewEbpfFrame(libpf.HotSpotFrame, 0, 3, 0))
 	rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(make([]byte, 64))}
 
 	t.Run("uninitialized", func(t *testing.T) {

@@ -123,6 +123,7 @@ func TestValidateVMStructSizes(t *testing.T) {
 		{8, 5, 0},
 		{8, 0, 5},
 		{8, ^uint(0), 0},
+		{8, 0, ^uint(0)},
 	} {
 		vmd = validVMData()
 		vmd.vmStructs.PcDesc.Sizeof = tc.stride
