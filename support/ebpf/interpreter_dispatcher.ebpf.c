@@ -506,11 +506,13 @@ static EBPF_INLINE void maybe_add_golang_labels(PerCPURecord *record)
 SEC("multi/unwind_stop")
 static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
 {
+#ifndef TESTING_COREDUMP
   // Never taken, as the index is out of range. Kernels 6.13 to 7.4 run kprobe
   // programs without a tail call on a per-CPU private stack, which a kprobe would
   // corrupt when it runs on top of a preempted uprobe. Fixed by Linux commit
   // 0eaeda0d2075 ("bpf: Disable private stacks for untagged kprobe programs").
   bpf_tail_call(ctx, &perf_progs, NUM_TRACER_PROGS);
+#endif
 
   PerCPURecord *record __free(record) = record_get(ctx);
   if (!record)
