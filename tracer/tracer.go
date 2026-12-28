@@ -978,8 +978,7 @@ func probeUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 			return nil, err
 		}
 
-		// perf_event programs can only tail call perf_event programs, so they keep the
-		// perf unwinders and their records.
+		// Skip rewriting tail call maps for external perf_event based probes.
 		if progSpec.Type != cebpf.PerfEvent {
 			// Replace the prog array for the tail calls.
 			insns := progArrayReferences(perfTailCallMapFD, progSpec.Instructions)
