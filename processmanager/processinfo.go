@@ -613,18 +613,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 // process executed another binary while its mappings were read.
 const maxExecRestarts = 3
 
-// isExec reports whether exe differs from the executable recorded for info.
-// Exec of the same path is invisible without an exec event.
-func isExec(info *processInfo, exe libpf.String) bool {
-	return info != nil && info.executable != libpf.NullString &&
-		exe != libpf.NullString && info.executable != exe
-}
-
-// exeChanged re-reads the executable and reports whether it changed from exe.
-func exeChanged(pr process.Process, exe libpf.String) bool {
-	exeNow, _ := pr.GetExe()
-	return isExec(&processInfo{executable: exe}, exeNow)
-}
+var errExecDetected = errors.New("exec detected")
 
 // replaceProcessImage handles an exec as exit plus PID reuse: it detaches the old
 // image and registers a processInfo for the new one in a single critical section,
@@ -643,7 +632,7 @@ func (pm *ProcessManager) replaceProcessImage(pid libpf.PID, old *processInfo,
 }
 
 // synchronizeProcess performs one synchronization pass. It returns false when
-// the executable changed while the mappings were read; the caller starts over.
+// an exec occurred while the mappings were read; the caller starts over.
 func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 	pid := pr.PID()
 	exe, _ := pr.GetExe()
@@ -651,19 +640,11 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 	// Abort early if the process is waiting for exit cleanup
 	pm.mu.RLock()
 	_, exiting := pm.exitEvents[pid]
-	old := pm.pidToProcessInfo[pid]
 	pm.mu.RUnlock()
 	if exiting {
 		log.Debugf("PID %v waiting for cleanup, aborting SynchronizeProcess", pid)
 		pm.ebpf.RemoveReportedPID(pid)
 		return true
-	}
-
-	// A changed executable path signals exec. Detach the old image before
-	// processing mappings that can write to the same per-PID BPF entries.
-	// The new metadata is gathered first, outside the lock.
-	if isExec(old, exe) {
-		pm.replaceProcessImage(pid, old, pr.GetProcessMeta(pm.metaEnrichers))
 	}
 
 	info := pm.getOrCreateProcessInfo(pid, pr)
@@ -673,9 +654,7 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 
 	pm.mu.Lock()
 	updateProcessMeta := exe != libpf.NullString && exe != info.meta.Executable
-	if exe != libpf.NullString {
-		info.executable = exe
-	}
+	storedAuxvHash := info.auxvHash
 
 	// Get existing info
 	internalEnvVars := info.meta.InternalEnvVariables
@@ -716,8 +695,9 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 	// are available for the merge. 0 means absent.
 	var contextMappingAddr uint64
 
-	// exeRechecked and execRaced track the exec check before the first new mapping.
-	exeRechecked, execRaced := false, false
+	// execChecked tracks the primary exec check before the first new mapping.
+	execChecked, execDetected := false, false
+	var passAuxvHash uint64
 
 	// This callback processes each memory mapping, keeping only executable
 	// file-backed mappings and executable/prctl-named anonymous or DLL mappings
@@ -753,13 +733,18 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 				}
 			}
 			newMapping := false
-			if !fm.Valid() && !exeRechecked {
-				// Check for an exec once, before this pass attaches anything:
-				// two instances writing one proc data entry cannot both delete it.
-				exeRechecked = true
-				if exeChanged(pr, exe) {
-					execRaced = true
-					return false
+			if !fm.Valid() && !execChecked {
+				// Check exec once after maps is opened to detect whether the mappings
+				// correspond to what is stored. If they do not, abort: if the same
+				// interpreter is attached at a new location while the previous one is
+				// still attached, the cleanup does not work.
+				execChecked = true
+				if auxvHash, auxvErr := pr.GetAuxvHash(); auxvErr == nil && auxvHash != 0 {
+					if storedAuxvHash != 0 && auxvHash != storedAuxvHash {
+						execDetected = true
+						return false
+					}
+					passAuxvHash = auxvHash
 				}
 			}
 			if !fm.Valid() {
@@ -798,17 +783,17 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 	elapsed := time.Since(start)
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
-	// An exec after GetExe returned the old path means the mappings, and the
-	// interpreters attached for them, may belong to the new image while info
-	// still describes the old one. Detaching the old image's instances below
-	// could then delete proc data the new image wrote. Discard this read,
-	// detach everything attached so far and start over.
-	if execRaced || (err == nil && exeChanged(pr, exe)) {
-		for _, m := range mpAdd {
-			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
+	refAuxvHash := passAuxvHash
+	if refAuxvHash == 0 {
+		refAuxvHash = storedAuxvHash
+	}
+	if execDetected {
+		err = errExecDetected
+	} else if err == nil && len(mpAdd)+len(mpRemove) > 0 && refAuxvHash != 0 {
+		if auxvHash, auxvErr := pr.GetAuxvHash(); auxvErr == nil && auxvHash != 0 &&
+			auxvHash != refAuxvHash {
+			err = errExecDetected
 		}
-		pm.replaceProcessImage(pid, info, pr.GetProcessMeta(pm.metaEnrichers))
-		return false
 	}
 
 	if errors.Is(err, process.ErrCallbackStopped) {
@@ -834,6 +819,9 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
 		}
 		switch {
+		case errors.Is(err, errExecDetected):
+			pm.replaceProcessImage(pid, info, pr.GetProcessMeta(pm.metaEnrichers))
+			return false
 		case os.IsPermission(err):
 			// Ignore the synchronization completely in case of permission
 			// error. This implies the process is still alive, but we cannot
@@ -916,6 +904,9 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 			info.meta = meta
 		}
 		info.processContext = newProcessContextInfo
+		if storedAuxvHash == 0 && passAuxvHash != 0 {
+			info.auxvHash = passAuxvHash
+		}
 	}
 	interpreters = info.attachedInterpreters()
 	pm.mu.Unlock()

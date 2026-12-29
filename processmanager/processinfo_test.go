@@ -146,6 +146,7 @@ func (h *testEbpfHandler) SupportsLPMTrieBatchOperations() bool {
 type testProcess struct {
 	pid      libpf.PID
 	exe      libpf.String
+	auxvHash uint64
 	mappings []process.RawMapping
 }
 
@@ -167,6 +168,10 @@ func (tp *testProcess) GetProcessMeta(enrichers []process.MetaEnricher) process.
 
 func (tp *testProcess) GetExe() (libpf.String, error) {
 	return tp.exe, nil
+}
+
+func (tp *testProcess) GetAuxvHash() (uint64, error) {
+	return tp.auxvHash, nil
 }
 
 func (tp *testProcess) IterateMappings(callback func(process.RawMapping) bool) (uint32, error) {

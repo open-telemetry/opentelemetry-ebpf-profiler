@@ -209,8 +209,8 @@ func mappingIdentity(m *process.RawMapping) uint64 {
 // processInfo contains information about the executable mappings,
 // Thread Specific Data and attached interpreters of a process.
 type processInfo struct {
-	// executable is the last observed executable path before metadata enrichment.
-	executable libpf.String
+	// auxvHash is the hash of /proc/PID/auxv for the current image; 0 means unknown.
+	auxvHash uint64
 	// process metadata, updated on executable changes
 	meta process.Meta
 	// processContext is the resolved OTel process-context snapshot.

@@ -310,3 +310,31 @@ func TestCalculateMappingFileIDNotExist(t *testing.T) {
 	})
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+func TestGetAuxvHash(t *testing.T) {
+	dir := t.TempDir()
+	pid := libpf.PID(os.Getpid())
+	sp := New(pid, pid).(*systemProcess)
+	sp.procBase = dir + "/"
+
+	_, err := sp.GetAuxvHash()
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	require.NoError(t, os.WriteFile(dir+"/auxv", nil, 0o600))
+	hEmpty, err := sp.GetAuxvHash()
+	require.NoError(t, err)
+	require.Zero(t, hEmpty)
+
+	auxv1 := []byte{0x03, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x10, 0x40, 0, 0, 0, 0, 0}
+	require.NoError(t, os.WriteFile(dir+"/auxv", auxv1, 0o600))
+	h1, err := sp.GetAuxvHash()
+	require.NoError(t, err)
+	require.NotZero(t, h1)
+
+	auxv2 := []byte{0x03, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x20, 0x40, 0, 0, 0, 0, 0}
+	require.NoError(t, os.WriteFile(dir+"/auxv", auxv2, 0o600))
+	h2, err := sp.GetAuxvHash()
+	require.NoError(t, err)
+	require.NotZero(t, h2)
+	require.NotEqual(t, h1, h2)
+}
