@@ -111,7 +111,7 @@ type pythonData struct {
 		PyCodeObject struct {
 			// Sizeof is PyCode_Type.tp_basicsize read from target memory; the
 			// maxValue tag bounds it to prevent forged-size allocation bombs.
-			Sizeof         uint `maxValue:"4096"`
+			Sizeof         uint `maxValue:"255"`
 			ArgCount       uint `name:"co_argcount"`
 			KwOnlyArgCount uint `name:"co_kwonlyargcount"`
 			Flags          uint `name:"co_flags"`
