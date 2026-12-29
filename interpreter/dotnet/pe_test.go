@@ -5,8 +5,11 @@ package dotnet
 
 import (
 	"bytes"
+	"debug/pe"
 	"encoding/binary"
 	"io"
+	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -157,84 +160,198 @@ func tablesStream(rows map[int]uint32, data []uint16) []byte {
 	return buf.Bytes()
 }
 
-// TestParseTables checks that a stream which ends at the last table row is parsed in full.
-func TestParseTables(t *testing.T) {
-	stream := tablesStream(
-		map[int]uint32{tableModule: 1, tableTypeDef: 2, tableMethodDef: 3, tableModuleRef: 100},
-		[]uint16{
-			// Module: Generation, Name, Mvid, EncID, EncBaseID
-			0, 0, 0, 0, 0,
-			// TypeDef: Flags (4 bytes), TypeName, TypeNamespace, Extends, FieldList, MethodList
-			0, 0, 10, 20, 0, 0, 1,
-			0, 0, 11, 21, 0, 0, 3,
-			// MethodDef: RVA (4 bytes), ImplFlags, Flags, Name, Signature, ParamList
-			0, 0, 0, 0, 30, 0, 0,
-			0, 0, 0, 0, 31, 0, 0,
-			0, 0, 0, 0, 32, 0, 0,
-			// ModuleRef: Name. The 100 rows have the minimum size of 2 bytes.
-			139: 0,
-		})
-	pp := &peParser{
-		info:         &peInfo{},
-		dotnetTables: io.NewSectionReader(bytes.NewReader(stream), 0, int64(len(stream))),
-	}
-
-	require.NoError(t, pp.parseTables())
-	assert.Equal(t, []peTypeSpec{
-		{typeNameIdx: 10, namespaceIdx: 20, methodIdx: 1},
-		{typeNameIdx: 11, namespaceIdx: 21, methodIdx: 3},
-	}, pp.info.typeSpecs)
-	assert.Equal(t, []peMethodSpec{
-		{methodNameIdx: 30},
-		{methodNameIdx: 31},
-		{methodNameIdx: 32},
-	}, pp.info.methodSpecs)
+// metadataStream is a stream of an ECMA-335 II.24.2.1 metadata root.
+type metadataStream struct {
+	name string
+	data []byte
 }
 
-// TestParseTablesInvalidRowCount checks that a row count the file has no data for is
-// rejected before it is used to allocate memory.
-func TestParseTablesInvalidRowCount(t *testing.T) {
+// paddedName returns the name of a stream, padded with zeroes to a multiple of 4 bytes.
+func paddedName(name string) []byte {
+	return append([]byte(name), make([]byte, 4-len(name)%4)...)
+}
+
+// newTestPE returns a PE file with a CLI header and the given metadata streams. The file ends
+// with the last stream.
+func newTestPE(streams ...metadataStream) []byte {
+	encode := func(values ...any) []byte {
+		var buf bytes.Buffer
+		for _, value := range values {
+			_ = binary.Write(&buf, binary.LittleEndian, value)
+		}
+		return buf.Bytes()
+	}
+
+	// ECMA-335 II.24.2.1 metadata root, II.24.2.2 stream headers, and the streams
+	metadata := encode(MetadataRoot{Signature: 0x424A5342}, uint16(0), uint16(len(streams)))
+	offset := len(metadata)
+	for _, stream := range streams {
+		offset += binary.Size(StreamHeader{}) + len(paddedName(stream.name))
+	}
+	for _, stream := range streams {
+		header := StreamHeader{Offset: uint32(offset), Size: uint32(len(stream.data))}
+		metadata = append(metadata, encode(header, paddedName(stream.name))...)
+		offset += len(stream.data)
+	}
+	for _, stream := range streams {
+		metadata = append(metadata, stream.data...)
+	}
+
+	// ECMA-335 II.25.2 PE headers, with one section that has the CLI header and the metadata
+	cliSize, metadataSize := uint32(binary.Size(CLIHeader{})), uint32(len(metadata))
+	headers := encode(
+		[0x3c]byte{'M', 'Z'},
+		uint32(0x40), // Offset of the PE signature
+		[]byte("PE\x00\x00"),
+		pe.FileHeader{Machine: pe.IMAGE_FILE_MACHINE_I386, NumberOfSections: 1},
+		uint16(0x10b), // PE32
+		OptionalHeader32{NumberOfRvaAndSizes: 16},
+		[16]pe.DataDirectory{14: {Size: cliSize}},
+		pe.SectionHeader32{VirtualSize: cliSize + metadataSize, PointerToRawData: 4096},
+	)
+	// The parser reads 4096 bytes for the headers.
+	headers = append(headers, make([]byte, 4096-len(headers))...)
+	cliHeader := encode(CLIHeader{
+		MetaData: pe.DataDirectory{VirtualAddress: cliSize, Size: metadataSize},
+	})
+	return slices.Concat(headers, cliHeader, metadata)
+}
+
+// TestParsePE checks that a file is parsed only if it has all the data that its headers announce.
+func TestParsePE(t *testing.T) {
+	// setSize changes the size in the header of a stream. It is stored before the name.
+	setSize := func(name string, size uint32) func([]byte) []byte {
+		return func(file []byte) []byte {
+			offset := bytes.Index(file, paddedName(name)) - 4
+			binary.LittleEndian.PutUint32(file[offset:], size)
+			return file
+		}
+	}
+
 	testCases := map[string]struct {
-		table int
-		rows  uint32
-		// streamSize is the size in the stream header, if it is not the size of the data.
-		streamSize int64
-		err        string
+		modify func(file []byte) []byte
+		err    string
 	}{
-		"more rows than a token can address": {
-			table: tableTypeDef,
-			rows:  1 << 24,
-			err:   "metadata table 2 has too many rows (16777216)",
+		"complete file": {modify: func(file []byte) []byte { return file }},
+		"truncated file": {
+			modify: func(file []byte) []byte { return file[:len(file)-1] },
+			err:    "past the end of the file",
 		},
-		"TypeDef rows without data": {
-			table: tableTypeDef,
-			rows:  1 << 22,
-			err:   "not enough data for 4194305 metadata table rows",
+		"stream past the end": {
+			modify: setSize("#Strings", 11),
+			err:    `metadata stream "#Strings" is not within the metadata`,
 		},
-		"MethodDef rows without data": {
-			table: tableMethodDef,
-			rows:  1 << 22,
-			err:   "not enough data for 4194305 metadata table rows",
+		"huge stream": {
+			modify: setSize("#Strings", math.MaxUint32),
+			err:    `metadata stream "#Strings" is not within the metadata`,
 		},
-		"stream size larger than the file": {
-			table:      tableTypeDef,
-			rows:       1 << 22,
-			streamSize: 1 << 30,
-			err:        "not enough data for 4194305 metadata table rows",
+		"stream too small for the tables": {
+			modify: setSize("#~", 133),
+			err:    "metadata tables need 134 bytes, but their stream has 133",
 		},
 	}
 
 	for name, test := range testCases {
 		t.Run(name, func(t *testing.T) {
-			stream := tablesStream(
-				map[int]uint32{tableModule: 1, test.table: test.rows}, make([]uint16, 32))
-			streamSize := test.streamSize
-			if streamSize == 0 {
-				streamSize = int64(len(stream))
+			file := test.modify(newTestPE(
+				metadataStream{"#~", tablesStream(
+					map[int]uint32{tableModule: 1, tableTypeDef: 2, tableField: 1,
+						tableMethodDef: 3, tableNestedClass: 1},
+					[]uint16{
+						// Module: Generation, Name, Mvid, EncID, EncBaseID
+						0, 1, 1, 0, 0,
+						// TypeDef: Flags (4 bytes), TypeName, TypeNamespace, Extends,
+						// FieldList, MethodList
+						0, 0, 10, 20, 0, 0, 1,
+						0, 0, 11, 21, 0, 0, 3,
+						// Field: Flags, Name, Signature
+						0, 0, 0,
+						// MethodDef: RVA (4 bytes), ImplFlags, Flags, Name, Signature,
+						// ParamList
+						0, 0, 0, 0, 30, 0, 0,
+						0, 0, 0, 0, 31, 0, 0,
+						0, 0, 0, 0, 32, 0, 0,
+						// NestedClass: NestedClass, EnclosingClass
+						2, 1,
+					})},
+				metadataStream{"#GUID", make([]byte, 16)},
+				metadataStream{"#Strings", []byte("\x00test.dll\x00")},
+			))
+
+			info := &peInfo{}
+			err := info.parse(bytes.NewReader(file), int64(len(file)))
+			if test.err != "" {
+				require.ErrorContains(t, err, test.err)
+				return
 			}
+			require.NoError(t, err)
+			assert.Equal(t, "test.dll", info.simpleName.String())
+			assert.Equal(t, "00000000-0000-0000-0000-000000000000", info.guid)
+			assert.Equal(t, []peTypeSpec{
+				{typeNameIdx: 10, namespaceIdx: 20, methodIdx: 1},
+				{typeNameIdx: 11, namespaceIdx: 21, methodIdx: 3, enclosingClass: 1},
+			}, info.typeSpecs)
+			assert.Equal(t, []peMethodSpec{
+				{methodNameIdx: 30},
+				{methodNameIdx: 31},
+				{methodNameIdx: 32},
+			}, info.methodSpecs)
+		})
+	}
+}
+
+// TestParseTablesInvalidRowCount checks that a wrong row count is rejected before it is used
+// to allocate memory.
+func TestParseTablesInvalidRowCount(t *testing.T) {
+	testCases := map[string]struct {
+		table int
+		rows  uint32
+		err   string
+	}{
+		"too many TypeDef rows": {
+			table: tableTypeDef,
+			rows:  1<<21 + 1,
+			err:   "metadata table 2 has too many rows (2097153)",
+		},
+		"too many MethodDef rows": {
+			table: tableMethodDef,
+			rows:  1<<21 + 1,
+			err:   "metadata table 6 has too many rows (2097153)",
+		},
+		"too many NestedClass rows": {
+			table: tableNestedClass,
+			rows:  1<<21 + 1,
+			err:   "metadata table 29 has too many rows (2097153)",
+		},
+		"TypeDef rows without data": {
+			table: tableTypeDef,
+			rows:  30,
+			err:   "metadata tables need",
+		},
+		"MethodDef rows without data": {
+			table: tableMethodDef,
+			rows:  30,
+			err:   "metadata tables need",
+		},
+		"skipped rows without data": {
+			table: tableCustomAttribute,
+			rows:  math.MaxUint32,
+			err:   "metadata tables need",
+		},
+		"unsupported table": {
+			table: tableAssemblyOS,
+			rows:  1,
+			err:   "metadata table 22 should not be in PE",
+		},
+	}
+
+	for name, test := range testCases {
+		t.Run(name, func(t *testing.T) {
+			stream := tablesStream(map[int]uint32{tableModule: 1, test.table: test.rows},
+				make([]uint16, 32))
 			pp := &peParser{
 				info:         &peInfo{},
-				dotnetTables: io.NewSectionReader(bytes.NewReader(stream), 0, streamSize),
+				dotnetTables: io.NewSectionReader(bytes.NewReader(stream), 0, int64(len(stream))),
 			}
 
 			err := pp.parseTables()
@@ -242,5 +359,35 @@ func TestParseTablesInvalidRowCount(t *testing.T) {
 			assert.Zero(t, cap(pp.info.methodSpecs))
 			require.ErrorContains(t, err, test.err)
 		})
+	}
+}
+
+// TestGetTableSize checks that the size of a parsed table is what its parser reads.
+func TestGetTableSize(t *testing.T) {
+	parsers := map[int]func(*peParser){
+		tableModule:      (*peParser).parseModuleTable,
+		tableTypeDef:     (*peParser).parseTypeDef,
+		tableMethodDef:   (*peParser).parseMethodDef,
+		tableNestedClass: (*peParser).parseNestedClass,
+	}
+
+	for table, parse := range parsers {
+		for largeIndex := range indexCount {
+			pp := &peParser{
+				info:         &peInfo{},
+				dotnetTables: io.NewSectionReader(bytes.NewReader(make([]byte, 64)), 0, 64),
+			}
+			for i := range pp.indexSizes {
+				pp.indexSizes[i] = 2
+			}
+			pp.indexSizes[largeIndex] = 4
+			pp.tableRows[table] = 1
+
+			parse(pp)
+			size, err := pp.dotnetTables.Seek(0, io.SeekCurrent)
+			require.NoError(t, err)
+			assert.EqualValues(t, size, pp.getTableSize(table),
+				"table %x with 4 bytes for index %d", table, largeIndex)
+		}
 	}
 }

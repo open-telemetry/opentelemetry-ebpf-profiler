@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -271,9 +272,10 @@ const (
 	tableGenericParamConstraint = 0x2c
 )
 
-// maxTableRows is the maximum number of rows in a Metadata table. An ECMA-335 III.1.9
-// metadata token has 24 bits for the row number.
-const maxTableRows = 1<<24 - 1
+// maxParsedRows is the maximum number of rows in each metadata table that is parsed. It limits
+// the memory for TypeDef to 32 MiB and for MethodDef to 16 MiB. The largest assembly found,
+// Microsoft.Graph.Beta 6.13, has 533574 methods.
+const maxParsedRows = 1 << 21
 
 // peTypeSpec is the information we need to store from a TypeDef entry for symbolization
 type peTypeSpec struct {
@@ -358,7 +360,8 @@ type peParser struct {
 	io.ReaderAt
 	io.ReadSeeker
 
-	peBase int64
+	fileSize int64
+	peBase   int64
 
 	err error
 
@@ -516,9 +519,13 @@ func (pp *peParser) getRVASectionReader(dd pe.DataDirectory) (*io.SectionReader,
 	for _, s := range pp.sections {
 		if dd.VirtualAddress >= s.VirtualAddress &&
 			dd.VirtualAddress+dd.Size <= s.VirtualAddress+s.VirtualSize {
-			return io.NewSectionReader(pp.ReaderAt,
-				int64(dd.VirtualAddress)-int64(s.VirtualAddress)+int64(s.PointerToRawData),
-				int64(dd.Size)), nil
+			offset := int64(dd.VirtualAddress) - int64(s.VirtualAddress) + int64(s.PointerToRawData)
+			if end := offset + int64(dd.Size); end > pp.fileSize {
+				return nil, fmt.Errorf(
+					"data at file offset %#x-%#x is past the end of the file (%#x)",
+					offset, end, pp.fileSize)
+			}
+			return io.NewSectionReader(pp.ReaderAt, offset, int64(dd.Size)), nil
 		}
 	}
 	return nil, fmt.Errorf("unable to find section for data at %#x-%#x",
@@ -671,6 +678,9 @@ func (pp *peParser) parseCLI() error {
 				name = nameBuf[:j+n]
 				break
 			}
+		}
+		if int64(hdr.Offset)+int64(hdr.Size) > r.Size() {
+			return fmt.Errorf("metadata stream %q is not within the metadata", name)
 		}
 		switch pfunsafe.ToString(name) {
 		case "#Strings":
@@ -957,7 +967,6 @@ func (pp *peParser) parseTables() error {
 	if err := binary.Read(r, binary.LittleEndian, &tablesHeader); err != nil {
 		return err
 	}
-	totalRows := int64(0)
 	for i := range 64 {
 		if tablesHeader.Valid&(1<<i) == 0 {
 			continue
@@ -965,25 +974,16 @@ func (pp *peParser) parseTables() error {
 		if err := binary.Read(r, binary.LittleEndian, &pp.tableRows[i]); err != nil {
 			return err
 		}
-		if pp.tableRows[i] > maxTableRows {
-			return fmt.Errorf("metadata table %x has too many rows (%d)", i, pp.tableRows[i])
-		}
-		totalRows += int64(pp.tableRows[i])
 	}
 	if pp.tableRows[tableModule] != 1 {
 		return fmt.Errorf("number of Modules (%d) is unexpected", pp.tableRows[0])
 	}
 
-	// The row counts are used to preallocate memory. Check first that the file has data
-	// for all the rows, which are at least 2 bytes each. Read the last byte instead of
-	// using the stream size, as that is not verified to be within the file.
-	tablesStart, err := r.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return err
-	}
-	var lastByte [1]byte
-	if _, err = r.ReadAt(lastByte[:], tablesStart+2*totalRows-1); err != nil {
-		return fmt.Errorf("not enough data for %d metadata table rows: %w", totalRows, err)
+	for _, table := range []int{tableTypeDef, tableMethodDef, tableNestedClass} {
+		if pp.tableRows[table] > maxParsedRows {
+			return fmt.Errorf("metadata table %x has too many rows (%d)",
+				table, pp.tableRows[table])
+		}
 	}
 
 	stringsCache, err := freelru.NewSynced[uint32, libpf.String](
@@ -1033,214 +1033,39 @@ func (pp *peParser) parseTables() error {
 	pp.indexSizes[indexProperty] = pp.getIndexSize(0, []uint{tableProperty})
 	pp.indexSizes[indexModuleRef] = pp.getIndexSize(0, []uint{tableModuleRef})
 
+	// Verify that the stream has all the rows up to NestedClass before any of them is parsed.
+	requiredSize, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	for tableIndex := range pp.tableRows {
+		requiredSize += int64(pp.getTableSize(tableIndex))
+	}
+	if pp.err != nil {
+		return pp.err
+	}
+	if requiredSize > r.Size() {
+		return fmt.Errorf("metadata tables need %d bytes, but their stream has %d",
+			requiredSize, r.Size())
+	}
+
 	// Each table is follows in sequence. Parse the ones we need.
 	for tableIndex, rowCount := range pp.tableRows {
 		if rowCount == 0 {
 			continue
 		}
 
-		var rowSize int
 		switch tableIndex {
 		case tableModule:
 			pp.parseModuleTable()
-		case tableTypeRef:
-			// an ECMA-335 II.22.38 TypeRef table
-			// ResolutionScope  a ResolutionScope (§II.24.2.6) coded index
-			// TypeName         an index into the String heap
-			// TypeNamespace    an index into the String heap
-			rowSize = 2*pp.indexSizes[indexString] + pp.indexSizes[indexResolutionScope]
 		case tableTypeDef:
 			pp.parseTypeDef()
-		case tableFieldPtr:
-			// Undocumented in ECMA.
-			rowSize = pp.indexSizes[indexField]
-		case tableField:
-			// an ECMA-335 II.22.15 Field table
-			// Flags      a 2-byte bitmask of type FieldAttributes, §II.23.1.5
-			// Name       an index into the String heap
-			// Signature  an index into the Blob heap
-			rowSize = 2 + pp.indexSizes[indexString] + pp.indexSizes[indexBlob]
 		case tableMethodDef:
 			pp.parseMethodDef()
-		case tableParam:
-			// an ECMA-335 II.22.33 Param table
-			// Flags     a 2-byte bitmask of type ParamAttributes, §II.23.1.13
-			// Sequence  a 2-byte constant
-			// Name      an index into the String heap
-			rowSize = 2 + 2 + pp.indexSizes[indexString]
-		case tableInterfaceImpl:
-			// an ECMA-335 II.22.23 InterfaceImpl table
-			// Class      an index into the TypeDef table
-			// Interface  a TypeDefOrRef (§II.24.2.6) coded index
-			rowSize = pp.indexSizes[indexTypeDef] + pp.indexSizes[indexTypeDefOrRef]
-		case tableMemberRef:
-			// an ECMA-335 II.22.25 MemberRef table
-			// Class      a MemberRefParent (§II.24.2.6) coded index
-			// Name       an index into the String heap
-			// Signature  an index into the Blob heap
-			rowSize = pp.indexSizes[indexMemberRefParent] + pp.indexSizes[indexString] +
-				pp.indexSizes[indexBlob]
-		case tableConstant:
-			// an ECMA-335 II.22.9 Constant table
-			// Type     a 1-byte constant, followed by a 1-byte padding zero
-			// Padding  a 1-byte padding zero
-			// Parent   a HasConstant (§II.24.2.6) coded index
-			// Value    an index into the Blob heap
-			rowSize = 2 + pp.indexSizes[indexHasConstant] + pp.indexSizes[indexBlob]
-		case tableCustomAttribute:
-			// an ECMA-335 II.22.34 CustomAttribute table
-			// Parent  an associated HasCustomAttribute (§II.24.2.6) coded index
-			// Type    a CustomAttributeType (§II.24.2.6) coded index
-			// Value   an index into the Blob heap
-			rowSize = pp.indexSizes[indexHasCustomAttribute] +
-				pp.indexSizes[indexCustomAttributeType] +
-				pp.indexSizes[indexBlob]
-		case tableFieldMarshal:
-			// an ECMA-335 II.22.17 FieldMarshal table
-			// Parent      a HasFieldMarshal (§II.24.2.6) coded index
-			// NativeType  an index into the Blob heap
-			rowSize = pp.indexSizes[indexHasFieldMarshal] + pp.indexSizes[indexBlob]
-		case tableDeclSecurity:
-			// an ECMA-335 II.22.11 DeclSecurity table
-			// Action         a 2-byte value
-			// Parent         a HasDeclSecurity (§II.24.2.6) coded index
-			// PermissionSet  an index into the Blob heap
-			rowSize = 2 + pp.indexSizes[indexHasDeclSecurity] + pp.indexSizes[indexBlob]
-		case tableClassLayout:
-			// an ECMA-335 II.22.8 ClassLayout table
-			// PackingSize  a 2-byte constant
-			// ClassSize    a 4-byte constant
-			// Parent       an index into the TypeDef table
-			rowSize = 6 + pp.indexSizes[indexTypeDef]
-		case tableFieldLayout:
-			// an ECMA-335 II.22.16 FieldLayout table
-			// Offset  a 4-byte constant
-			// FIeld   an index into the Field table
-			rowSize = 4 + pp.indexSizes[indexField]
-		case tableStandAloneSig:
-			// an ECMA-335 II.22.36 StandAloneSig table
-			// Offset  an index into the Blob heap
-			rowSize = pp.indexSizes[indexBlob]
-		case tableEventMap:
-			// an ECMA-335 II.22.12 EventMap table
-			// Parent     an index into the TypeDef table
-			// EventList  an index into the Event table
-			rowSize = pp.indexSizes[indexTypeDef] + pp.indexSizes[indexEvent]
-		case tableEvent:
-			// an ECMA-335 II.22.13 Event table
-			// EventFlags  a 2-byte bitmask of type EventAttributes, §II.23.1.4
-			// Name        an index into the String heap
-			// EventType   a TypeDefOrRef (§II.24.2.6) coded index
-			rowSize = 2 + pp.indexSizes[indexString] + pp.indexSizes[indexTypeDefOrRef]
-		case tablePropertyMap:
-			// an ECMA-335 II.22.35 PropertyMap table
-			// Parent        an index into the TypeDef table
-			// PropertyList  an index into the Property table
-			rowSize = pp.indexSizes[indexTypeDef] + pp.indexSizes[indexProperty]
-		case tableProperty:
-			// an ECMA-335 II.22.34 Property table
-			// Flags  a 2-byte bitmask of type PropertyAttributes, §II.23.1.14
-			// Name   an index into the String heap
-			// Type   an index into the Blob heap
-			rowSize = 2 + pp.indexSizes[indexString] + pp.indexSizes[indexBlob]
-		case tableMethodSemantics:
-			// an ECMA-335 II.22.18 MethodSemantics table
-			// Semantics    a 2-byte bitmask of type MethodSemanticsAttributes, §II.23.1.12
-			// Method       an index into the MethodDef table
-			// Association  a HasSemantics (§II.24.2.6) coded index
-			rowSize = 2 + pp.indexSizes[indexMethodDef] + pp.indexSizes[indexHasSemantics]
-		case tableMethodImpl:
-			// an ECMA-335 II.22.27 MethodImpl table
-			// Class              an index into the TypeDef table
-			// MethodBody         a MethodDefOrRef (§II.24.2.6) coded index
-			// MethodDeclaration  a MethodDefOrRef (§II.24.2.6) coded index
-			rowSize = pp.indexSizes[indexTypeDef] + 2*pp.indexSizes[indexMethodDefOrRef]
-		case tableModuleRef:
-			// an ECMA-335 II.22.31 ModuleRef table
-			// Name  an index into the String heap
-			rowSize = pp.indexSizes[indexString]
-		case tableTypeSpec:
-			// an ECMA-335 II.22.39 TypeSpec table
-			// Signature  an index into the Blob heap
-			rowSize = pp.indexSizes[indexBlob]
-		case tableImplMap:
-			// an ECMA-335 II.22.22 ImplMap table
-			// MappingFlags     a 2-byte bitmask of type PInvokeAttributes, §23.1.8
-			// MemberForwarded  a MemberForwarded (§II.24.2.6) coded index
-			// ImportName       an index into the String heap
-			// ImportScope      an index into the ModuleRef table
-			rowSize = 2 + pp.indexSizes[indexMemberForwarded] + pp.indexSizes[indexString] +
-				pp.indexSizes[indexModuleRef]
-		case tableFieldRVA:
-			// an ECMA-335 II.22.18 FieldRVA table
-			// RVA    4-byte constant
-			// Field  an index into Field table
-			rowSize = 4 + pp.indexSizes[indexField]
-		case tableAssembly:
-			// an ECMA-335 II.22.2 Assembly table
-			// HashAlgId       a 4-byte constant of type AssemblyHashAlgorithm, §II.23.1.1
-			// MajorVersion    a 2-byte constant
-			// MinorVersion    a 2-byte constant
-			// BuildNumber     a 2-byte constant
-			// RevisionNumber  a 2-byte constant
-			// Flags           a 4-byte bitmask of type AssemblyFlags, §II.23.1.2
-			// PublicKey       an index into the Blob heap
-			// Name            an index into the String heap
-			// Culture         an index into the String heap
-			rowSize = 16 + pp.indexSizes[indexBlob] + 2*pp.indexSizes[indexString]
-		case tableAssemblyProcessor, tableAssemblyOS,
-			tableAssemblyRefProcessor, tableAssemblyRefOS:
-			// an ECMA-335 II.22.4 AssemblyProcessor table
-			// an ECMA-335 II.22.3 AssemblyOS table
-			// an ECMA-335 II.22.7 AssemblyRefProcessor table
-			// an ECMA-335 II.22.6 AssemblyRefOS table
-			// should not be emitted into any PE file
-			return fmt.Errorf("metadata table %x should not be in PE", tableIndex)
-		case tableAssemblyRef:
-			// an ECMA-335 II.22.5 AssemblyRef table
-			// MajorVersion      a 2-byte constant
-			// MinorVersion      a 2-byte constant
-			// BuildNumber       a 2-byte constant
-			// RevisionNumber    a 2-byte constant
-			// Flags             a 4-byte bitmask of type AssemblyFlags, §II.23.1.2
-			// PublicKeyOrToken  an index into the Blob heap (public key or author token)
-			// Name              an index into the String heap
-			// Culture           an index into the String heap
-			// HashValue         an index into the Blob heap
-			rowSize = 12 + 2*pp.indexSizes[indexBlob] + 2*pp.indexSizes[indexString]
-		case tableFile:
-			// an ECMA-335 II.22.19 File table
-			// Flags      a 4-byte bitmask of type FileAttributes, §II.23.1.6
-			// Name       an index into the String heap
-			// HashValue  an index into the Blob heap
-			rowSize = 4 + pp.indexSizes[indexBlob] + pp.indexSizes[indexString]
-		case tableExportedType:
-			// an ECMA-335 II.22.14 ExportedType table
-			// Flags           a 4-byte bitmask of type TypeAttributes, §II.23.1.15
-			// TypeDefId       a 4-byte index into a TypeDef table
-			// TypeName        an index into the String heap
-			// TypeNamespace   an index into the String heap
-			// Implementation  an Implementation (§II.24.2.6) coded index
-			rowSize = 8 + 2*pp.indexSizes[indexString] + pp.indexSizes[indexImplementation]
-		case tableManifestResource:
-			// an ECMA-335 II.22.24 ManifestResource table
-			// Offset          a 4-byte constant
-			// Flags           a 4-byte bitmask of type ManifestResourceAttributes, §II.23.1.9
-			// Name            an index into the String heap
-			// Implementation  an Implementation (§II.24.2.6) coded index
-			rowSize = 8 + pp.indexSizes[indexString] + pp.indexSizes[indexImplementation]
 		case tableNestedClass:
 			pp.parseNestedClass()
 		default:
-			// Support up to NestedClass which is the last table we care
-			if tableIndex > tableNestedClass {
-				break
-			}
-			return fmt.Errorf("metadata table %x not implemented", tableIndex)
-		}
-
-		if rowSize != 0 {
-			pp.skipDotnetBytes(rowSize * int(rowCount))
+			pp.skipDotnetBytes(pp.getTableSize(tableIndex))
 		}
 
 		if pp.err != nil {
@@ -1249,6 +1074,222 @@ func (pp *peParser) parseTables() error {
 	}
 
 	return nil
+}
+
+// getTableSize returns the size of a metadata table in bytes. It is zero for the tables after
+// NestedClass. An unsupported table sets pp.err.
+func (pp *peParser) getTableSize(tableIndex int) int {
+	rowCount := pp.tableRows[tableIndex]
+	if rowCount == 0 {
+		return 0
+	}
+
+	var rowSize int
+	switch tableIndex {
+	case tableModule:
+		// see parseModuleTable
+		rowSize = 2 + pp.indexSizes[indexString] + 3*pp.indexSizes[indexGUID]
+	case tableTypeRef:
+		// an ECMA-335 II.22.38 TypeRef table
+		// ResolutionScope  a ResolutionScope (§II.24.2.6) coded index
+		// TypeName         an index into the String heap
+		// TypeNamespace    an index into the String heap
+		rowSize = 2*pp.indexSizes[indexString] + pp.indexSizes[indexResolutionScope]
+	case tableTypeDef:
+		// see parseTypeDef
+		rowSize = 4 + 2*pp.indexSizes[indexString] + pp.indexSizes[indexTypeDefOrRef] +
+			pp.indexSizes[indexField] + pp.indexSizes[indexMethodDef]
+	case tableFieldPtr:
+		// Undocumented in ECMA.
+		rowSize = pp.indexSizes[indexField]
+	case tableField:
+		// an ECMA-335 II.22.15 Field table
+		// Flags      a 2-byte bitmask of type FieldAttributes, §II.23.1.5
+		// Name       an index into the String heap
+		// Signature  an index into the Blob heap
+		rowSize = 2 + pp.indexSizes[indexString] + pp.indexSizes[indexBlob]
+	case tableMethodDef:
+		// see parseMethodDef
+		rowSize = 4 + 2 + 2 + pp.indexSizes[indexString] + pp.indexSizes[indexBlob] +
+			pp.indexSizes[indexParam]
+	case tableParam:
+		// an ECMA-335 II.22.33 Param table
+		// Flags     a 2-byte bitmask of type ParamAttributes, §II.23.1.13
+		// Sequence  a 2-byte constant
+		// Name      an index into the String heap
+		rowSize = 2 + 2 + pp.indexSizes[indexString]
+	case tableInterfaceImpl:
+		// an ECMA-335 II.22.23 InterfaceImpl table
+		// Class      an index into the TypeDef table
+		// Interface  a TypeDefOrRef (§II.24.2.6) coded index
+		rowSize = pp.indexSizes[indexTypeDef] + pp.indexSizes[indexTypeDefOrRef]
+	case tableMemberRef:
+		// an ECMA-335 II.22.25 MemberRef table
+		// Class      a MemberRefParent (§II.24.2.6) coded index
+		// Name       an index into the String heap
+		// Signature  an index into the Blob heap
+		rowSize = pp.indexSizes[indexMemberRefParent] + pp.indexSizes[indexString] +
+			pp.indexSizes[indexBlob]
+	case tableConstant:
+		// an ECMA-335 II.22.9 Constant table
+		// Type     a 1-byte constant, followed by a 1-byte padding zero
+		// Padding  a 1-byte padding zero
+		// Parent   a HasConstant (§II.24.2.6) coded index
+		// Value    an index into the Blob heap
+		rowSize = 2 + pp.indexSizes[indexHasConstant] + pp.indexSizes[indexBlob]
+	case tableCustomAttribute:
+		// an ECMA-335 II.22.34 CustomAttribute table
+		// Parent  an associated HasCustomAttribute (§II.24.2.6) coded index
+		// Type    a CustomAttributeType (§II.24.2.6) coded index
+		// Value   an index into the Blob heap
+		rowSize = pp.indexSizes[indexHasCustomAttribute] +
+			pp.indexSizes[indexCustomAttributeType] +
+			pp.indexSizes[indexBlob]
+	case tableFieldMarshal:
+		// an ECMA-335 II.22.17 FieldMarshal table
+		// Parent      a HasFieldMarshal (§II.24.2.6) coded index
+		// NativeType  an index into the Blob heap
+		rowSize = pp.indexSizes[indexHasFieldMarshal] + pp.indexSizes[indexBlob]
+	case tableDeclSecurity:
+		// an ECMA-335 II.22.11 DeclSecurity table
+		// Action         a 2-byte value
+		// Parent         a HasDeclSecurity (§II.24.2.6) coded index
+		// PermissionSet  an index into the Blob heap
+		rowSize = 2 + pp.indexSizes[indexHasDeclSecurity] + pp.indexSizes[indexBlob]
+	case tableClassLayout:
+		// an ECMA-335 II.22.8 ClassLayout table
+		// PackingSize  a 2-byte constant
+		// ClassSize    a 4-byte constant
+		// Parent       an index into the TypeDef table
+		rowSize = 6 + pp.indexSizes[indexTypeDef]
+	case tableFieldLayout:
+		// an ECMA-335 II.22.16 FieldLayout table
+		// Offset  a 4-byte constant
+		// FIeld   an index into the Field table
+		rowSize = 4 + pp.indexSizes[indexField]
+	case tableStandAloneSig:
+		// an ECMA-335 II.22.36 StandAloneSig table
+		// Offset  an index into the Blob heap
+		rowSize = pp.indexSizes[indexBlob]
+	case tableEventMap:
+		// an ECMA-335 II.22.12 EventMap table
+		// Parent     an index into the TypeDef table
+		// EventList  an index into the Event table
+		rowSize = pp.indexSizes[indexTypeDef] + pp.indexSizes[indexEvent]
+	case tableEvent:
+		// an ECMA-335 II.22.13 Event table
+		// EventFlags  a 2-byte bitmask of type EventAttributes, §II.23.1.4
+		// Name        an index into the String heap
+		// EventType   a TypeDefOrRef (§II.24.2.6) coded index
+		rowSize = 2 + pp.indexSizes[indexString] + pp.indexSizes[indexTypeDefOrRef]
+	case tablePropertyMap:
+		// an ECMA-335 II.22.35 PropertyMap table
+		// Parent        an index into the TypeDef table
+		// PropertyList  an index into the Property table
+		rowSize = pp.indexSizes[indexTypeDef] + pp.indexSizes[indexProperty]
+	case tableProperty:
+		// an ECMA-335 II.22.34 Property table
+		// Flags  a 2-byte bitmask of type PropertyAttributes, §II.23.1.14
+		// Name   an index into the String heap
+		// Type   an index into the Blob heap
+		rowSize = 2 + pp.indexSizes[indexString] + pp.indexSizes[indexBlob]
+	case tableMethodSemantics:
+		// an ECMA-335 II.22.18 MethodSemantics table
+		// Semantics    a 2-byte bitmask of type MethodSemanticsAttributes, §II.23.1.12
+		// Method       an index into the MethodDef table
+		// Association  a HasSemantics (§II.24.2.6) coded index
+		rowSize = 2 + pp.indexSizes[indexMethodDef] + pp.indexSizes[indexHasSemantics]
+	case tableMethodImpl:
+		// an ECMA-335 II.22.27 MethodImpl table
+		// Class              an index into the TypeDef table
+		// MethodBody         a MethodDefOrRef (§II.24.2.6) coded index
+		// MethodDeclaration  a MethodDefOrRef (§II.24.2.6) coded index
+		rowSize = pp.indexSizes[indexTypeDef] + 2*pp.indexSizes[indexMethodDefOrRef]
+	case tableModuleRef:
+		// an ECMA-335 II.22.31 ModuleRef table
+		// Name  an index into the String heap
+		rowSize = pp.indexSizes[indexString]
+	case tableTypeSpec:
+		// an ECMA-335 II.22.39 TypeSpec table
+		// Signature  an index into the Blob heap
+		rowSize = pp.indexSizes[indexBlob]
+	case tableImplMap:
+		// an ECMA-335 II.22.22 ImplMap table
+		// MappingFlags     a 2-byte bitmask of type PInvokeAttributes, §23.1.8
+		// MemberForwarded  a MemberForwarded (§II.24.2.6) coded index
+		// ImportName       an index into the String heap
+		// ImportScope      an index into the ModuleRef table
+		rowSize = 2 + pp.indexSizes[indexMemberForwarded] + pp.indexSizes[indexString] +
+			pp.indexSizes[indexModuleRef]
+	case tableFieldRVA:
+		// an ECMA-335 II.22.18 FieldRVA table
+		// RVA    4-byte constant
+		// Field  an index into Field table
+		rowSize = 4 + pp.indexSizes[indexField]
+	case tableAssembly:
+		// an ECMA-335 II.22.2 Assembly table
+		// HashAlgId       a 4-byte constant of type AssemblyHashAlgorithm, §II.23.1.1
+		// MajorVersion    a 2-byte constant
+		// MinorVersion    a 2-byte constant
+		// BuildNumber     a 2-byte constant
+		// RevisionNumber  a 2-byte constant
+		// Flags           a 4-byte bitmask of type AssemblyFlags, §II.23.1.2
+		// PublicKey       an index into the Blob heap
+		// Name            an index into the String heap
+		// Culture         an index into the String heap
+		rowSize = 16 + pp.indexSizes[indexBlob] + 2*pp.indexSizes[indexString]
+	case tableAssemblyProcessor, tableAssemblyOS,
+		tableAssemblyRefProcessor, tableAssemblyRefOS:
+		// an ECMA-335 II.22.4 AssemblyProcessor table
+		// an ECMA-335 II.22.3 AssemblyOS table
+		// an ECMA-335 II.22.7 AssemblyRefProcessor table
+		// an ECMA-335 II.22.6 AssemblyRefOS table
+		// should not be emitted into any PE file
+		pp.err = fmt.Errorf("metadata table %x should not be in PE", tableIndex)
+	case tableAssemblyRef:
+		// an ECMA-335 II.22.5 AssemblyRef table
+		// MajorVersion      a 2-byte constant
+		// MinorVersion      a 2-byte constant
+		// BuildNumber       a 2-byte constant
+		// RevisionNumber    a 2-byte constant
+		// Flags             a 4-byte bitmask of type AssemblyFlags, §II.23.1.2
+		// PublicKeyOrToken  an index into the Blob heap (public key or author token)
+		// Name              an index into the String heap
+		// Culture           an index into the String heap
+		// HashValue         an index into the Blob heap
+		rowSize = 12 + 2*pp.indexSizes[indexBlob] + 2*pp.indexSizes[indexString]
+	case tableFile:
+		// an ECMA-335 II.22.19 File table
+		// Flags      a 4-byte bitmask of type FileAttributes, §II.23.1.6
+		// Name       an index into the String heap
+		// HashValue  an index into the Blob heap
+		rowSize = 4 + pp.indexSizes[indexBlob] + pp.indexSizes[indexString]
+	case tableExportedType:
+		// an ECMA-335 II.22.14 ExportedType table
+		// Flags           a 4-byte bitmask of type TypeAttributes, §II.23.1.15
+		// TypeDefId       a 4-byte index into a TypeDef table
+		// TypeName        an index into the String heap
+		// TypeNamespace   an index into the String heap
+		// Implementation  an Implementation (§II.24.2.6) coded index
+		rowSize = 8 + 2*pp.indexSizes[indexString] + pp.indexSizes[indexImplementation]
+	case tableManifestResource:
+		// an ECMA-335 II.22.24 ManifestResource table
+		// Offset          a 4-byte constant
+		// Flags           a 4-byte bitmask of type ManifestResourceAttributes, §II.23.1.9
+		// Name            an index into the String heap
+		// Implementation  an Implementation (§II.24.2.6) coded index
+		rowSize = 8 + pp.indexSizes[indexString] + pp.indexSizes[indexImplementation]
+	case tableNestedClass:
+		// see parseNestedClass
+		rowSize = 2 * pp.indexSizes[indexTypeDef]
+	default:
+		// Support up to NestedClass which is the last table we care
+		if tableIndex > tableNestedClass {
+			break
+		}
+		pp.err = fmt.Errorf("metadata table %x not implemented", tableIndex)
+	}
+	return rowSize * int(rowCount)
 }
 
 func (pp *peParser) release() {
@@ -1332,9 +1373,10 @@ func (pi *peInfo) resolveR2RMethodName(pcRVA uint32,
 	return pi.resolveMethodName(uint32(idx+1), rm, stringsHeapAddr)
 }
 
-func (pi *peInfo) parse(r io.ReaderAt) error {
+func (pi *peInfo) parse(r io.ReaderAt, size int64) error {
 	pp := peParser{
 		ReaderAt: r,
+		fileSize: size,
 		info:     pi,
 	}
 	defer pp.release()
@@ -1438,8 +1480,13 @@ func (pc *peCache) Get(pr process.Process, mapping *process.RawMapping) *peInfo 
 	}
 	pc.peInfoCacheMiss.Add(1)
 
+	// The size of a file inside a coredump is not known. Parse it without that limit.
+	fileSize := int64(math.MaxInt64)
+	if stat, err := f.Stat(); err == nil {
+		fileSize = stat.Size()
+	}
 	info := &peInfo{hash: key}
-	info.err = info.parse(file)
+	info.err = info.parse(file, fileSize)
 	if info.err != nil {
 		pc.peInfoErrCache.Add(odk, peErrEntry{info.err, lastModified})
 		return info
