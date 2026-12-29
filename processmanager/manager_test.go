@@ -31,42 +31,44 @@ import (
 
 type nopEbpf struct{ interpreter.EbpfHandler }
 
-type pythonTLBCSymbolizer struct{ interpreter.Instance }
 
-func (pythonTLBCSymbolizer) ReleaseResources() error { return nil }
-
-func (pythonTLBCSymbolizer) Symbolize(
-	frame libpf.EbpfFrame, dst *libpf.Frames, _ libpf.FrameMapping,
-) error {
-	dst.Append(&libpf.Frame{
-		Type:       libpf.PythonFrame,
-		SourceLine: libpf.SourceLineno(frame.Variable(2)),
-	})
-	return nil
-}
-
-func TestPythonTLBCFramesDoNotShareCachedLines(t *testing.T) {
+func TestFrameCacheKeyIncludesAllFrameWords(t *testing.T) {
 	cache, err := lru.New[frameCacheKey, libpf.Frames](16, hashFrameCacheKey)
 	require.NoError(t, err)
 	const pid libpf.PID = 123
 	pm := &ProcessManager{
 		frameCache:    cache,
 		traceReporter: &traceCapture{},
-		pidToProcessInfo: map[libpf.PID]*processInfo{
-			pid: {interpreters: &[]attachedInterpreter{{instance: pythonTLBCSymbolizer{}}}},
-		},
 	}
 
-	// Keep the frame header, code object and checksum the same across samples.
-	for _, line := range []uint64{14, 15, 14} {
+	// Only the last word differs between the frames.
+	newFrame := func(lastWord uint64) libpf.EbpfFrame {
 		frame := libpf.NewEbpfFrame(libpf.PythonFrame, support.FrameFlagPidSpecific, 4, 1)
-		frame[1], frame[2], frame[3] = 0x1000, 0xffffffff00000012, line
-		trace, _ := pm.handleDecodedTrace(&traceEvent{PID: pid, NumFrames: 1, FrameData: frame}, nil)
+		frame[1], frame[2], frame[3] = 0x1000, 0xffffffff00000012, lastWord
+		return frame
+	}
+
+	lines := []uint64{14, 15}
+	for _, line := range lines {
+		var frames libpf.Frames
+		frames.Append(&libpf.Frame{
+			Type:       libpf.PythonFrame,
+			SourceLine: libpf.SourceLineno(line),
+		})
+		cache.Add(frameCacheKey{pid: pid, data: [4]uint64(newFrame(line))}, frames)
+	}
+
+	for _, line := range lines {
+		trace, _ := pm.handleDecodedTrace(&traceEvent{
+			PID:       pid,
+			NumFrames: 1,
+			FrameData: newFrame(line),
+		}, nil)
 		require.Len(t, trace.Frames, 1)
 		assert.Equal(t, libpf.SourceLineno(line), trace.Frames[0].Value().SourceLine)
 	}
-	assert.Equal(t, uint64(2), pm.frameCacheMiss.Load())
-	assert.Equal(t, uint64(1), pm.frameCacheHit.Load())
+	assert.Equal(t, uint64(0), pm.frameCacheMiss.Load())
+	assert.Equal(t, uint64(2), pm.frameCacheHit.Load())
 }
 
 func (nopEbpf) UpdateProcData(libpf.InterpreterType, libpf.PID, unsafe.Pointer) error {
