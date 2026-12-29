@@ -22,8 +22,9 @@ import (
 )
 
 var (
-	errSystemAnalysisNotHandled = errors.New("system analysis request was not handled")
-	errSystemAnalysisFailed     = errors.New("system analysis helper failed")
+	errSystemAnalysisNotHandled = errors.New("system analysis request was not handled " +
+		"(in a nested PID namespace, enable PID namespace translation)")
+	errSystemAnalysisFailed = errors.New("system analysis helper failed")
 )
 
 const (

@@ -93,6 +93,20 @@ of the recently released Alpha OTel Profiles [signal](https://github.com/open-te
 The agent loads the eBPF program and its maps, starts unwinding and reports
 captured traces to the backend.
 
+### Settings some hosts need
+
+- **`kernel.kptr_restrict=2`** hides kernel addresses from every process, including
+  privileged ones, and the profiler stops with `unable to read kallsyms addresses`. Set it
+  to `1`, which shows them only to processes with `CAP_SYSLOG`.
+- **Nested PID namespace**: if the profiler does not run in the host's initial PID
+  namespace, it stops with `system analysis request was not handled`. Set
+  `pid_namespace_translation_mode: auto` in the receiver's configuration. Only processes
+  visible in the profiler's PID namespace are then profiled.
+
+New [Talos Linux](https://www.talos.dev/) 1.14 clusters need both: Talos sets
+`kernel.kptr_restrict=2`, and its workload isolation, on by default there, runs pods in a
+nested PID namespace, even with `hostPID: true`.
+
 ## Open Source Backends
 
 As the OTel Profiles signal is still in development, mature production-ready
