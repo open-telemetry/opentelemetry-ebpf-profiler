@@ -31,7 +31,6 @@ import (
 
 type nopEbpf struct{ interpreter.EbpfHandler }
 
-
 func TestFrameCacheKeyIncludesAllFrameWords(t *testing.T) {
 	cache, err := lru.New[frameCacheKey, libpf.Frames](16, hashFrameCacheKey)
 	require.NoError(t, err)
