@@ -778,7 +778,7 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 	noPrealloc := probeNoPrealloc()
 
 	for mapName, mapSpec := range coll.Maps {
-		if mapName == "sched_times" || mapName == "usdt_specs" || mapName == "ext_probe_value" {
+		if slices.Contains(mapSpec.Tags, support.ProbeOwnedTag) {
 			// Probe-owned maps are created by their consuming probes on demand.
 			continue
 		}
@@ -979,7 +979,7 @@ func probeUnwinderJobs(coll *cebpf.CollectionSpec, tailcallMap *cebpf.Map,
 		}
 
 		// Skip rewriting tail call maps for external perf_event based probes.
-		if unwindProg.Name != "perf_event__external" {
+		if progSpec.Type != cebpf.PerfEvent {
 			// Replace the prog array for the tail calls.
 			insns := progArrayReferences(perfTailCallMapFD, progSpec.Instructions)
 			for _, ins := range insns {

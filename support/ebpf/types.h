@@ -4,6 +4,10 @@
 #include "errors.h"
 #include "kernel.h"
 
+// PROBE_OWNED_TAG is the btf_decl_tag of maps that the tracer does not create,
+// see PROBE_OWNED in bpfdefs.h.
+#define PROBE_OWNED_TAG "probe_owned"
+
 // ID values used as index to maps/metrics array.
 // If you add enums below please update the following places too:
 //  - The actual metric knob in:
