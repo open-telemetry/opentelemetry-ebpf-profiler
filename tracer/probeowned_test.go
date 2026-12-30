@@ -22,5 +22,8 @@ func TestProbeOwnedMaps(t *testing.T) {
 			owned = append(owned, name)
 		}
 	}
-	require.Subset(t, owned, []string{"sched_times", "usdt_specs", "ext_probe_value"})
+	require.Subset(t, owned, []string{
+		"sched_times", "usdt_specs", "ext_probe_value",
+		"heap_alloc_live", "heap_pid_alloc_count",
+	})
 }

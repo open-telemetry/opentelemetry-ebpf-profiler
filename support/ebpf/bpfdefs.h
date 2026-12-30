@@ -45,6 +45,12 @@ u64 bpf_ktime_get_boot_ns(void);
 int bpf_get_current_comm(void *, int);
 long bpf_perf_event_output(void *, void *, u64, void *, u64);
 long bpf_ringbuf_output(void *, void *, u64, u64);
+static inline void *bpf_ringbuf_reserve(UNUSED void *ringbuf, UNUSED u64 size, UNUSED u64 flags)
+{
+  return NULL;
+}
+static inline void bpf_ringbuf_submit(UNUSED void *data, UNUSED u64 flags) {}
+static inline void bpf_ringbuf_discard(UNUSED void *data, UNUSED u64 flags) {}
 static inline struct task_struct *bpf_get_current_task_btf(void)
 {
   return NULL;
@@ -162,7 +168,11 @@ static int (*bpf_perf_event_output)(void *ctx, void *map, u64 flags, void *data,
   (void *)BPF_FUNC_perf_event_output;
 static long (*bpf_ringbuf_output)(void *ringbuf, void *data, u64 size, u64 flags) = (void *)
   BPF_FUNC_ringbuf_output;
-static u32 (*bpf_get_smp_processor_id)(void) = (void *)BPF_FUNC_get_smp_processor_id;
+static void *(*bpf_ringbuf_reserve)(void *ringbuf, u64 size, u64 flags) = (void *)
+  BPF_FUNC_ringbuf_reserve;
+static void (*bpf_ringbuf_submit)(void *data, u64 flags)  = (void *)BPF_FUNC_ringbuf_submit;
+static void (*bpf_ringbuf_discard)(void *data, u64 flags) = (void *)BPF_FUNC_ringbuf_discard;
+static u32 (*bpf_get_smp_processor_id)(void)              = (void *)BPF_FUNC_get_smp_processor_id;
 static long (*bpf_get_stack)(void *ctx, void *buf, u32 size, u64 flags) = (void *)
   BPF_FUNC_get_stack;
 static u64 (*bpf_get_prandom_u32)(void) = (void *)BPF_FUNC_get_prandom_u32;
