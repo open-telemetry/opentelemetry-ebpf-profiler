@@ -334,6 +334,22 @@ func (hp *Probe) Match(_ process.Process, _ *process.RawMapping) bool {
 	return true
 }
 
+type attachCandidate struct {
+	key     attachmentKey
+	point   usdt.AttachmentPoint
+	prog    *cebpf.Program
+	specKey support.USDTSpecKey
+	spec    support.USDTSpec
+}
+
+type attachResult uint8
+
+const (
+	attachFailed attachResult = iota
+	attachOK
+	attachUnloaded
+)
+
 // Attach implements processmanager.ProbeAttacher.
 func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 	fileID libpf.FileID, elfRef *pfelf.Reference,
@@ -352,64 +368,8 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 			pid, mapping.Path, err)
 	}
 
-	// Filter to our provider and probe names, and to sites contained in this
-	// mapping. Discovery returns every site in the backing ELF, while runtime
-	// addresses are specific to each process mapping.
-	type candidate struct {
-		key     attachmentKey
-		point   usdt.AttachmentPoint
-		prog    *cebpf.Program
-		specKey support.USDTSpecKey
-		spec    support.USDTSpec
-	}
-	candidates := make([]candidate, 0, len(points))
-	for _, point := range points {
-		if point.Provider != heapProbeProvider {
-			continue
-		}
-		prog, ok := hp.programs[point.Name]
-		if !ok {
-			continue
-		}
-		// USDT notes identify sites by file offset, while the spec map is keyed by
-		// the runtime PC. Ignore sites that belong to another mapping of this ELF.
-		virtualAddress, contained := probeVirtualAddress(mapping, point.Location)
-		if !contained {
-			continue
-		}
-		parse := parseAllocSpec
-		if point.Name == "free" {
-			parse = parseFreeSpec
-		}
-		spec, err := parse(point)
-		if err != nil {
-			log.Warnf("heap probe: invalid arguments for %s:%s at offset %#x: %v",
-				point.Provider, point.Name, point.Location, err)
-			continue
-		}
-		key := attachmentKeyFor(mapping, point.Name, point.Location)
-		// ProcessManager PIDs originate from the translated pid_events path,
-		// matching get_pid_tgid_leader() in the firing BPF program.
-		specKey := support.USDTSpecKey{
-			Pid:     uint32(pid),
-			Address: virtualAddress,
-		}
-		// This pre-check avoids reopening an already registered site in the common
-		// case. The locked check in the attachment loop remains authoritative.
-		hp.mu.Lock()
-		attached := hp.attachments[pid][key]
-		registered := false
-		if attached != nil {
-			_, registered = attached.specKeys[specKey]
-		}
-		hp.mu.Unlock()
-		if !registered {
-			candidates = append(candidates, candidate{
-				key: key, point: point, prog: prog, specKey: specKey, spec: spec,
-			})
-		}
-	}
-	if len(candidates) == 0 {
+	freeCandidates, allocCandidates, freeFailed := hp.collectAttachCandidates(pid, mapping, points)
+	if len(freeCandidates) == 0 && len(allocCandidates) == 0 {
 		return nil
 	}
 
@@ -431,43 +391,133 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 		return fmt.Errorf("open mapping %s as executable: %w", mapping.Path, err)
 	}
 
-	// Reserve each site and register its argument layout before attaching the
-	// uprobe. Multiple mappings of the same file share one PID-scoped link but
-	// each runtime address gets its own specification.
-	attachedFree := false
-	for _, candidate := range candidates {
-		hp.mu.Lock()
-		if hp.unloaded {
-			hp.mu.Unlock()
-			return nil
-		}
-		attached := hp.attachments[pid][candidate.key]
-		if attached != nil {
-			if attached.detaching {
-				hp.mu.Unlock()
-				log.Warnf("heap probe: skip mapping for detaching %s:%s PID %d at address %#x",
-					candidate.point.Provider, candidate.point.Name, pid,
-					candidate.specKey.Address)
-				continue
-			}
-			if _, exists := attached.specKeys[candidate.specKey]; exists {
-				hp.mu.Unlock()
-				continue
-			}
-			if err := hp.usdtSpecs.Put(candidate.specKey, candidate.spec); err != nil {
-				hp.mu.Unlock()
-				metrics.Add(metrics.IDUSDTSpecsUpdate, 1)
-				log.Warnf("heap probe: register arguments for %s:%s PID %d at address %#x: %v",
-					candidate.point.Provider, candidate.point.Name, pid,
-					candidate.specKey.Address, err)
-				continue
-			}
-			attached.specKeys[candidate.specKey] = libpf.Void{}
-			hp.mu.Unlock()
-			// In some cases, e.g. with dlmopen, a library may be mapped in multiple
-			// times. A PID-scoped uprobe is registered by inode and file offset, so
-			// the existing link fires for every mapping of that site in this process.
+	hp.attachCandidates(pid, freeCandidates, allocCandidates, freeFailed,
+		func(c attachCandidate) attachResult {
+			return hp.attachSite(ex, pid, c)
+		})
+	return nil
+}
+
+// collectAttachCandidates filters discovered USDT points to this probe's
+// provider/programs and mapping range, parses argument specs, and drops sites
+// already registered for pid. Free sites are returned separately so Attach can
+// install every free probe before any alloc probe goes live.
+func (hp *Probe) collectAttachCandidates(pid libpf.PID, mapping *process.RawMapping,
+	points []usdt.AttachmentPoint,
+) (freeCandidates, allocCandidates []attachCandidate, freeFailed bool) {
+	for _, point := range points {
+		if point.Provider != heapProbeProvider {
 			continue
+		}
+		prog, ok := hp.programs[point.Name]
+		if !ok {
+			continue
+		}
+		// USDT notes identify sites by file offset, while the spec map is keyed by
+		// the runtime PC. Ignore sites that belong to another mapping of this ELF.
+		virtualAddress, contained := probeVirtualAddress(mapping, point.Location)
+		if !contained {
+			continue
+		}
+		isFree := point.Name == "free"
+		parse := parseAllocSpec
+		if isFree {
+			parse = parseFreeSpec
+		}
+		spec, err := parse(point)
+		if err != nil {
+			if isFree {
+				freeFailed = true
+			}
+			log.Warnf("heap probe: invalid arguments for %s:%s at offset %#x: %v",
+				point.Provider, point.Name, point.Location, err)
+			continue
+		}
+		key := attachmentKeyFor(mapping, point.Name, point.Location)
+		// ProcessManager PIDs originate from the translated pid_events path,
+		// matching get_pid_tgid_leader() in the firing BPF program.
+		specKey := support.USDTSpecKey{
+			Pid:     uint32(pid),
+			Address: virtualAddress,
+		}
+		// This pre-check avoids reopening an already registered site in the common
+		// case. The locked check in attachSite remains authoritative.
+		hp.mu.Lock()
+		attached := hp.attachments[pid][key]
+		registered := false
+		if attached != nil {
+			_, registered = attached.specKeys[specKey]
+		}
+		hp.mu.Unlock()
+		if registered {
+			continue
+		}
+		c := attachCandidate{
+			key: key, point: point, prog: prog, specKey: specKey, spec: spec,
+		}
+		if isFree {
+			freeCandidates = append(freeCandidates, c)
+		} else {
+			allocCandidates = append(allocCandidates, c)
+		}
+	}
+	return freeCandidates, allocCandidates, freeFailed
+}
+
+// attachCandidates installs all free probes before any alloc probe so that if
+// live-heap tracking is already active for pid (e.g. from another library),
+// alloc cannot record pointers before the matching free probe is installed.
+// Live tracking is only enabled when every free site in this mapping succeeded.
+func (hp *Probe) attachCandidates(pid libpf.PID,
+	freeCandidates, allocCandidates []attachCandidate, freeFailed bool,
+	attach func(attachCandidate) attachResult,
+) {
+	attachedFree := false
+	for _, c := range freeCandidates {
+		switch attach(c) {
+		case attachUnloaded:
+			return
+		case attachOK:
+			attachedFree = true
+		case attachFailed:
+			freeFailed = true
+		}
+	}
+
+	for _, c := range allocCandidates {
+		if attach(c) == attachUnloaded {
+			return
+		}
+	}
+
+	if attachedFree && !freeFailed && hp.cfg.LiveHeapProfiling {
+		hp.enableHeapLivePID(pid)
+	}
+}
+
+// attachSite reserves a single USDT site, registers its argument layout, and
+// attaches the PID-scoped uprobe. Multiple mappings of the same file share one
+// link while each runtime address gets its own specification.
+func (hp *Probe) attachSite(ex *link.Executable, pid libpf.PID,
+	candidate attachCandidate,
+) attachResult {
+	hp.mu.Lock()
+	if hp.unloaded {
+		hp.mu.Unlock()
+		return attachUnloaded
+	}
+	attached := hp.attachments[pid][candidate.key]
+	if attached != nil {
+		if attached.detaching {
+			hp.mu.Unlock()
+			log.Warnf("heap probe: skip mapping for detaching %s:%s PID %d at address %#x",
+				candidate.point.Provider, candidate.point.Name, pid,
+				candidate.specKey.Address)
+			return attachFailed
+		}
+		if _, exists := attached.specKeys[candidate.specKey]; exists {
+			hp.mu.Unlock()
+			return attachOK
 		}
 		if err := hp.usdtSpecs.Put(candidate.specKey, candidate.spec); err != nil {
 			hp.mu.Unlock()
@@ -475,67 +525,80 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 			log.Warnf("heap probe: register arguments for %s:%s PID %d at address %#x: %v",
 				candidate.point.Provider, candidate.point.Name, pid,
 				candidate.specKey.Address, err)
-			continue
+			return attachFailed
 		}
-		if hp.attachments[pid] == nil {
-			hp.attachments[pid] = make(map[attachmentKey]*attachment)
-		}
-		pending := &attachment{specKeys: map[support.USDTSpecKey]libpf.Void{
-			candidate.specKey: {},
-		}}
-		hp.attachments[pid][candidate.key] = pending
+		attached.specKeys[candidate.specKey] = libpf.Void{}
 		hp.mu.Unlock()
+		// In some cases, e.g. with dlmopen, a library may be mapped in multiple
+		// times. A PID-scoped uprobe is registered by inode and file offset, so
+		// the existing link fires for every mapping of that site in this process.
+		return attachOK
+	}
+	if err := hp.usdtSpecs.Put(candidate.specKey, candidate.spec); err != nil {
+		hp.mu.Unlock()
+		metrics.Add(metrics.IDUSDTSpecsUpdate, 1)
+		log.Warnf("heap probe: register arguments for %s:%s PID %d at address %#x: %v",
+			candidate.point.Provider, candidate.point.Name, pid,
+			candidate.specKey.Address, err)
+		return attachFailed
+	}
+	if hp.attachments[pid] == nil {
+		hp.attachments[pid] = make(map[attachmentKey]*attachment)
+	}
+	pending := &attachment{specKeys: map[support.USDTSpecKey]libpf.Void{
+		candidate.specKey: {},
+	}}
+	hp.attachments[pid][candidate.key] = pending
+	hp.mu.Unlock()
 
-		lnk, err := ex.Uprobe("", candidate.prog, &link.UprobeOptions{
-			PID:          int(pid),
-			Address:      candidate.point.Location,
-			RefCtrOffset: candidate.point.SemaphoreOffset,
-		})
-		if err != nil {
-			hp.mu.Lock()
-			if hp.attachments[pid][candidate.key] == pending {
-				// A matching reservation means neither Detach nor Unload has removed
-				// the attachment state or taken ownership of the spec map.
-				delete(hp.attachments[pid], candidate.key)
-				if len(hp.attachments[pid]) == 0 {
-					delete(hp.attachments, pid)
-				}
-				for specKey := range pending.specKeys {
-					if deleteErr := hp.usdtSpecs.Delete(specKey); deleteErr != nil &&
-						!errors.Is(deleteErr, cebpf.ErrKeyNotExist) {
-						log.Warnf("heap probe: roll back arguments for PID %d at address %#x: %v",
-							pid, specKey.Address, deleteErr)
-					}
-				}
-			}
-			hp.mu.Unlock()
-			log.Warnf("heap probe: attach %s:%s for PID %d at offset %#x: %v",
-				candidate.point.Provider, candidate.point.Name, pid,
-				candidate.point.Location, err)
-			continue
-		}
-
+	lnk, err := ex.Uprobe("", candidate.prog, &link.UprobeOptions{
+		PID:          int(pid),
+		Address:      candidate.point.Location,
+		RefCtrOffset: candidate.point.SemaphoreOffset,
+	})
+	if err != nil {
 		hp.mu.Lock()
-		if hp.unloaded || pending.detaching || hp.attachments[pid][candidate.key] != pending {
-			// Detach or Unload claimed or removed the reservation while the
-			// kernel attachment was being created. Its cleanup owns the specs;
-			// only the unpublished link remains for this goroutine to close.
-			hp.mu.Unlock()
-			if closeErr := lnk.Close(); closeErr != nil {
-				log.Errorf("heap probe: close unpublished %s:%s link for PID %d: %v",
-					candidate.point.Provider, candidate.point.Name, pid, closeErr)
+		if hp.attachments[pid][candidate.key] == pending {
+			// A matching reservation means neither Detach nor Unload has removed
+			// the attachment state or taken ownership of the spec map.
+			delete(hp.attachments[pid], candidate.key)
+			if len(hp.attachments[pid]) == 0 {
+				delete(hp.attachments, pid)
 			}
-			continue
+			for specKey := range pending.specKeys {
+				if deleteErr := hp.usdtSpecs.Delete(specKey); deleteErr != nil &&
+					!errors.Is(deleteErr, cebpf.ErrKeyNotExist) {
+					log.Warnf("heap probe: roll back arguments for PID %d at address %#x: %v",
+						pid, specKey.Address, deleteErr)
+				}
+			}
 		}
-		pending.lnk = lnk
 		hp.mu.Unlock()
-		attachedFree = attachedFree || candidate.point.Name == "free"
+		log.Warnf("heap probe: attach %s:%s for PID %d at offset %#x: %v",
+			candidate.point.Provider, candidate.point.Name, pid,
+			candidate.point.Location, err)
+		return attachFailed
 	}
 
-	if attachedFree && hp.cfg.LiveHeapProfiling {
-		hp.enableHeapLivePID(pid)
+	hp.mu.Lock()
+	if hp.unloaded || pending.detaching || hp.attachments[pid][candidate.key] != pending {
+		// Detach or Unload claimed or removed the reservation while the
+		// kernel attachment was being created. Its cleanup owns the specs;
+		// only the unpublished link remains for this goroutine to close.
+		unloaded := hp.unloaded
+		hp.mu.Unlock()
+		if closeErr := lnk.Close(); closeErr != nil {
+			log.Errorf("heap probe: close unpublished %s:%s link for PID %d: %v",
+				candidate.point.Provider, candidate.point.Name, pid, closeErr)
+		}
+		if unloaded {
+			return attachUnloaded
+		}
+		return attachFailed
 	}
-	return nil
+	pending.lnk = lnk
+	hp.mu.Unlock()
+	return attachOK
 }
 
 // Detach implements processmanager.ProbeAttacher.

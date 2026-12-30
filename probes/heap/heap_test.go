@@ -4,12 +4,14 @@
 package heap
 
 import (
+	"debug/elf"
 	"math"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	cebpf "github.com/cilium/ebpf"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,6 +20,7 @@ import (
 	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/usdt"
 )
 
 func newTestProbe(t *testing.T) *Probe {
@@ -350,4 +353,140 @@ func TestRequeueOrphanPIDs(t *testing.T) {
 	hp.orphanPIDs = nil
 	hp.requeueOrphanPIDs(map[libpf.PID]uint8{5: 3})
 	assert.Empty(t, hp.orphanPIDs)
+}
+
+func TestCollectAttachCandidatesPartitionsFreeAndTracksParseFailures(t *testing.T) {
+	const pid libpf.PID = 42
+	hp := newTestProbe(t)
+	hp.programs = map[string]*cebpf.Program{
+		"alloc": nil,
+		"free":  nil,
+	}
+	mapping := &process.RawMapping{
+		Device:     1,
+		Inode:      2,
+		Vaddr:      0x10000,
+		FileOffset: 0x1000,
+		Length:     0x1000,
+	}
+
+	points := []usdt.AttachmentPoint{
+		{
+			Provider:  heapProbeProvider,
+			Name:      "alloc",
+			Location:  0x1100,
+			Arguments: "8@%rdi 8@%rsi 8@%rdx",
+			Machine:   elf.EM_X86_64,
+		},
+		{
+			Provider:  heapProbeProvider,
+			Name:      "free",
+			Location:  0x1200,
+			Arguments: "8@%rdi",
+			Machine:   elf.EM_X86_64,
+		},
+		{
+			Provider:  heapProbeProvider,
+			Name:      "alloc",
+			Location:  0x1300,
+			Arguments: "bad", // invalid alloc does not poison freeFailed
+			Machine:   elf.EM_X86_64,
+		},
+	}
+
+	freeCandidates, allocCandidates, freeFailed := hp.collectAttachCandidates(pid, mapping, points)
+	require.Len(t, freeCandidates, 1)
+	require.Len(t, allocCandidates, 1)
+	assert.Equal(t, uint64(0x1200), freeCandidates[0].point.Location)
+	assert.Equal(t, uint64(0x1100), allocCandidates[0].point.Location)
+	assert.False(t, freeFailed)
+
+	// Invalid free spec flags freeFailed so live tracking is not enabled with a
+	// missing free site.
+	points = append(points, usdt.AttachmentPoint{
+		Provider:  heapProbeProvider,
+		Name:      "free",
+		Location:  0x1400,
+		Arguments: "8@%rdi 8@%rsi", // wrong arg count for free
+		Machine:   elf.EM_X86_64,
+	})
+	freeCandidates, allocCandidates, freeFailed = hp.collectAttachCandidates(pid, mapping, points)
+	require.Len(t, freeCandidates, 1)
+	require.Len(t, allocCandidates, 1)
+	assert.True(t, freeFailed)
+}
+
+func TestAttachCandidatesOrderAndLiveTrackingGating(t *testing.T) {
+	const pid libpf.PID = 42
+	free1 := attachCandidate{point: usdt.AttachmentPoint{Name: "free", Location: 0x10}}
+	free2 := attachCandidate{point: usdt.AttachmentPoint{Name: "free", Location: 0x20}}
+	alloc1 := attachCandidate{point: usdt.AttachmentPoint{Name: "alloc", Location: 0x30}}
+
+	t.Run("attaches all free before alloc and enables live tracking", func(t *testing.T) {
+		hp := newTestProbe(t)
+		hp.cfg.LiveHeapProfiling = true
+		hp.tracker = NewTracker()
+
+		var order []uint64
+		hp.attachCandidates(pid, []attachCandidate{free1, free2}, []attachCandidate{alloc1}, false,
+			func(c attachCandidate) attachResult {
+				order = append(order, c.point.Location)
+				return attachOK
+			})
+
+		assert.Equal(t, []uint64{0x10, 0x20, 0x30}, order)
+		hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 64, 64, nil, Resource{})
+		assert.Equal(t, 1, hp.tracker.LiveCount())
+	})
+
+	t.Run("does not enable live tracking when one free site fails", func(t *testing.T) {
+		hp := newTestProbe(t)
+		hp.cfg.LiveHeapProfiling = true
+		hp.tracker = NewTracker()
+
+		hp.attachCandidates(pid, []attachCandidate{free1, free2}, []attachCandidate{alloc1}, false,
+			func(c attachCandidate) attachResult {
+				if c.point.Location == free2.point.Location {
+					return attachFailed
+				}
+				return attachOK
+			})
+
+		hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 64, 64, nil, Resource{})
+		assert.Equal(t, 0, hp.tracker.LiveCount())
+	})
+
+	t.Run("does not enable live tracking when a free note failed to parse", func(t *testing.T) {
+		hp := newTestProbe(t)
+		hp.cfg.LiveHeapProfiling = true
+		hp.tracker = NewTracker()
+
+		hp.attachCandidates(pid, []attachCandidate{free1}, []attachCandidate{alloc1}, true,
+			func(attachCandidate) attachResult {
+				return attachOK
+			})
+
+		hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 64, 64, nil, Resource{})
+		assert.Equal(t, 0, hp.tracker.LiveCount())
+	})
+
+	t.Run("stops immediately on unload without enabling live tracking", func(t *testing.T) {
+		hp := newTestProbe(t)
+		hp.cfg.LiveHeapProfiling = true
+		hp.tracker = NewTracker()
+
+		var called int
+		hp.attachCandidates(pid, []attachCandidate{free1, free2}, []attachCandidate{alloc1}, false,
+			func(c attachCandidate) attachResult {
+				called++
+				if c.point.Location == free1.point.Location {
+					return attachOK
+				}
+				return attachUnloaded
+			})
+
+		assert.Equal(t, 2, called)
+		hp.tracker.HandleAlloc(pid, 0x1000, libpf.NewTraceHash(1, 2), 64, 64, nil, Resource{})
+		assert.Equal(t, 0, hp.tracker.LiveCount())
+	})
 }
