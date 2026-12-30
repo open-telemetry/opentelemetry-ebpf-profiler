@@ -707,120 +707,110 @@ func TestGetJITInfoFull64BitConstMethodValidation(t *testing.T) {
 	require.ErrorIs(t, err, errNullConstMethod)
 }
 
-// TestSymbolizeJITInlinedMethodReuse verifies that JIT inlined scopes validate reused
-// Method* pointers via live check and cache resolved methods on hotspotJITInfo so later
-// samples remain isolated from subsequent addrToMethod overwrites.
-func TestSymbolizeJITInlinedMethodReuse(t *testing.T) {
+// TestSymbolizeJITInlinedDelayedSamplePreservesCachedCallee verifies that a delayed sample
+// visiting an inlined callee index on an already-cached nmethod preserves the cached callee
+// entry instead of overwriting it from reused live memory, and that a cold miss on a null
+// ConstMethod* still fails closed with errNullConstMethod.
+func TestSymbolizeJITInlinedDelayedSamplePreservesCachedCallee(t *testing.T) {
 	const (
 		callerMethodAddr  = libpf.Address(0x40)
 		inlinedMethodAddr = libpf.Address(0x60)
+		nullMethodAddr    = libpf.Address(0x80)
 
-		callerCM      = libpf.Address(0x100)
-		oldCalleeCM   = libpf.Address(0x140)
-		newCalleeCM   = libpf.Address(0x180)
-		otherCallerCM = libpf.Address(0x1c0)
-		otherCalleeCM = libpf.Address(0x200)
+		callerCM    = libpf.Address(0x100)
+		oldCalleeCM = libpf.Address(0x140)
+		newCalleeCM = libpf.Address(0x180)
 
-		callerCpool      = 0x240
-		oldCalleeCpool   = 0x280
-		newCalleeCpool   = 0x2c0
-		otherCallerCpool = 0x300
-		otherCalleeCpool = 0x340
+		callerCpool    = 0x240
+		oldCalleeCpool = 0x280
+		newCalleeCpool = 0x2c0
 
-		callerKlass      = 0x380
-		oldCalleeKlass   = 0x390
-		newCalleeKlass   = 0x3a0
-		otherCallerKlass = 0x3b0
-		otherCalleeKlass = 0x3c0
+		callerKlass    = 0x380
+		oldCalleeKlass = 0x390
+		newCalleeKlass = 0x3a0
 
-		callerSym      = 0x400
-		oldCalleeSym   = 0x420
-		newCalleeSym   = 0x440
-		otherCallerSym = 0x460
-		otherCalleeSym = 0x480
+		callerSym    = 0x400
+		oldCalleeSym = 0x420
+		newCalleeSym = 0x440
 	)
 	f := newHotspotMethodFixture(t)
 	f.putSym(callerSym, "Caller")
 	f.putSym(oldCalleeSym, "OldCallee")
 	f.putSym(newCalleeSym, "NewCallee")
-	f.putSym(otherCallerSym, "OtherCaller")
-	f.putSym(otherCalleeSym, "OtherCallee")
 
 	// Pre-cache OldCallee in addrToMethod[inlinedMethodAddr].
 	f.putMethod(callerMethodAddr, callerCM, callerCpool, callerKlass, callerSym)
 	f.putMethod(inlinedMethodAddr, oldCalleeCM, oldCalleeCpool, oldCalleeKlass, oldCalleeSym)
+	binary.LittleEndian.PutUint64(f.mem.base[int(nullMethodAddr)+testConstMethodOffset:], 0)
 	var frames libpf.Frames
-	err := f.ii.Symbolize(
+	require.NoError(t, f.ii.Symbolize(
 		makeHotspotFrame(inlinedMethodAddr, support.FrameHotspotInterpreter, 0, uint32(oldCalleeCM>>3)),
 		&frames,
 		libpf.FrameMapping{},
-	)
-	require.NoError(t, err)
+	))
 	assert.Equal(t, []string{"void OldCallee.m()"}, hotspotFrameNames(frames))
 
-	// Reuse inlinedMethodAddr for NewCallee and compile an nmethod that inlines it.
-	f.putMethod(inlinedMethodAddr, newCalleeCM, newCalleeCpool, newCalleeKlass, newCalleeSym)
-	metadata := make([]byte, 16)
+	// Build an nmethod with three scopes:
+	// - pcOffset 0 -> scopeOff 1: root Caller only (does not visit methodIdx=2)
+	// - pcOffset 4 -> scopeOff 4: inlined callee (methodIdx=2) -> Caller (methodIdx=1)
+	// - pcOffset 8 -> scopeOff 7: nullMethodAddr (methodIdx=3) -> Caller (methodIdx=1)
+	metadata := make([]byte, 24)
 	binary.LittleEndian.PutUint64(metadata[0:], uint64(callerMethodAddr))
 	binary.LittleEndian.PutUint64(metadata[8:], uint64(inlinedMethodAddr))
-	// Offset 1: outer (next=0, methodIdx=1, bci=1); offset 4: inner (next=1, methodIdx=2, bci=1).
-	scopesData := []byte{0, 0, 1, 1, 1, 2, 1}
-	scopesPcs := make([]byte, 16)
+	binary.LittleEndian.PutUint64(metadata[16:], uint64(nullMethodAddr))
+	scopesData := []byte{
+		0,
+		0, 1, 1, // offset 1: next=0, methodIdx=1, bci=1
+		1, 2, 1, // offset 4: next=1, methodIdx=2, bci=1
+		1, 3, 1, // offset 7: next=1, methodIdx=3, bci=1
+	}
+	scopesPcs := make([]byte, 24)
 	binary.LittleEndian.PutUint32(scopesPcs[0:], 0)
-	binary.LittleEndian.PutUint32(scopesPcs[4:], 4)
+	binary.LittleEndian.PutUint32(scopesPcs[4:], 1)
 	binary.LittleEndian.PutUint32(scopesPcs[8:], 4)
 	binary.LittleEndian.PutUint32(scopesPcs[12:], 4)
+	binary.LittleEndian.PutUint32(scopesPcs[16:], 8)
+	binary.LittleEndian.PutUint32(scopesPcs[20:], 7)
 	f.putNmethod(testNmethodAddr, 1, callerMethodAddr, metadata, scopesData, scopesPcs)
 
-	// First JIT sample must resolve NewCallee (not stale OldCallee) and Caller.
+	// Cache the nmethod via a sample that visits only Caller (methodIdx=1).
 	frames = frames[:0]
-	err = f.ii.Symbolize(
+	require.NoError(t, f.ii.Symbolize(
 		makeHotspotFrame(testNmethodAddr, support.FrameHotspotNative, 0, 1),
 		&frames,
 		libpf.FrameMapping{},
-	)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"void NewCallee.m()", "void Caller.m()"}, hotspotFrameNames(frames))
+	))
+	assert.Equal(t, []string{"void Caller.m()"}, hotspotFrameNames(frames))
 
-	// Subsequent sample at another pcDelta hits hotspotJITInfo's cached methods with 0 reads.
+	// Reuse inlinedMethodAddr for NewCallee in live memory while OldCallee remains cached.
+	f.putMethod(inlinedMethodAddr, newCalleeCM, newCalleeCpool, newCalleeKlass, newCalleeSym)
+
+	// A delayed sample hitting the cached nmethod and visiting methodIdx=2 for the first time
+	// must keep the cached OldCallee entry without remote reads or overwriting addrToMethod.
 	f.resetReads()
 	frames = frames[:0]
-	err = f.ii.Symbolize(
+	err := f.ii.Symbolize(
 		makeHotspotFrame(testNmethodAddr, support.FrameHotspotNative, 4, 1),
 		&frames,
 		libpf.FrameMapping{},
 	)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"void NewCallee.m()", "void Caller.m()"}, hotspotFrameNames(frames))
+	assert.Equal(t, []string{"void OldCallee.m()", "void Caller.m()"}, hotspotFrameNames(frames))
 	assert.Zero(t, f.mem.reads)
+	cached, ok := f.ii.addrToMethod.Get(inlinedMethodAddr)
+	require.True(t, ok)
+	assert.Equal(t, "void OldCallee.m()", cached.methodName.String())
 
-	// Reuse BOTH Method* addresses and refresh them in addrToMethod. A delayed sample for the
-	// cached nmethod (compileID=1) must remain isolated from the new generation.
-	f.putMethod(callerMethodAddr, otherCallerCM, otherCallerCpool, otherCallerKlass, otherCallerSym)
-	f.putMethod(inlinedMethodAddr, otherCalleeCM, otherCalleeCpool, otherCalleeKlass, otherCalleeSym)
-	frames = frames[:0]
-	require.NoError(t, f.ii.Symbolize(
-		makeHotspotFrame(callerMethodAddr, support.FrameHotspotInterpreter, 0, uint32(otherCallerCM>>3)),
-		&frames,
-		libpf.FrameMapping{},
-	))
-	frames = frames[:0]
-	require.NoError(t, f.ii.Symbolize(
-		makeHotspotFrame(inlinedMethodAddr, support.FrameHotspotInterpreter, 0, uint32(otherCalleeCM>>3)),
-		&frames,
-		libpf.FrameMapping{},
-	))
-
-	f.resetReads()
+	// Cold miss on a zeroed Method._constMethod still fails closed with errNullConstMethod.
 	frames = frames[:0]
 	err = f.ii.Symbolize(
-		makeHotspotFrame(testNmethodAddr, support.FrameHotspotNative, 4, 1),
+		makeHotspotFrame(testNmethodAddr, support.FrameHotspotNative, 8, 1),
 		&frames,
 		libpf.FrameMapping{},
 	)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"void NewCallee.m()", "void Caller.m()"}, hotspotFrameNames(frames))
-	assert.Zero(t, f.mem.reads)
+	require.ErrorIs(t, err, errNullConstMethod)
+	_, ok = f.ii.addrToMethod.Get(nullMethodAddr)
+	assert.False(t, ok)
 }
 
 // TestSymbolizeEvictionAndErrorHandling verifies Symbolize wiring for cold/warm interpreted

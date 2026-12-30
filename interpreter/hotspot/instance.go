@@ -314,6 +314,21 @@ func (d *hotspotInstance) getMethodLive(addr libpf.Address) (*hotspotMethod, err
 	return d.loadMethod(addr, constMethodAddr)
 }
 
+// getMethodCached returns a cached Method* entry if present, or loads it from live
+// process memory on cache miss without re-validating cached entries. Used on the JIT
+// inlined-scope hot path where eBPF does not capture a per-callee pointer check.
+func (d *hotspotInstance) getMethodCached(addr libpf.Address) (*hotspotMethod, error) {
+	if cached, ok := d.addrToMethod.Get(addr); ok {
+		return cached, nil
+	}
+	vms := &d.d.Get().vmStructs
+	constMethodAddr, err := d.rm.ReadPtr(addr + libpf.Address(vms.Method.ConstMethod))
+	if err != nil {
+		return nil, fmt.Errorf("invalid Method ptr: %w", err)
+	}
+	return d.loadMethod(addr, constMethodAddr)
+}
+
 func (d *hotspotInstance) loadMethod(addr, constMethodAddr libpf.Address) (
 	*hotspotMethod, error,
 ) {
@@ -455,8 +470,7 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 		return nil, errJITInfoEvicted
 	}
 
-	methodAddr := npsr.Ptr(nmethod, vms.Nmethod.Method)
-	method, err := d.getMethodLive(methodAddr)
+	method, err := d.getMethodLive(npsr.Ptr(nmethod, vms.Nmethod.Method))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT Method: %w", err)
 	}
@@ -508,7 +522,6 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 
 		jit = &hotspotJITInfo{
 			compileID:  compileID,
-			methodAddr: methodAddr,
 			method:     method,
 			metadata:   scopesData[:scopesDataOff],
 			scopesData: scopesData[scopesDataOff:scopesPcsOff],
@@ -597,7 +610,6 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 
 		jit = &hotspotJITInfo{
 			compileID:  compileID,
-			methodAddr: methodAddr,
 			method:     method,
 			metadata:   metadata,
 			scopesPcs:  immutableData[scopesPcsOff:scopesDataOff],
