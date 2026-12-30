@@ -62,15 +62,18 @@ func TestAttachProbesForMappingForwardsMapping(t *testing.T) {
 	require.Contains(t, pm.attachedProbes[pr.pid], attacher)
 }
 
-// TestAttachProbesForMappingSkipsNoopAndError verifies that ProcessManager
-// only records a ProbeAttacher in attachedProbes when Attach returns (true, nil).
-func TestAttachProbesForMappingSkipsNoopAndError(t *testing.T) {
+// TestAttachProbesForMappingRecordsAttached verifies that ProcessManager records
+// a ProbeAttacher in attachedProbes whenever Attach returns attached=true (even
+// alongside an error, so partial attachments are cleaned up on Detach), and skips
+// recording when attached=false.
+func TestAttachProbesForMappingRecordsAttached(t *testing.T) {
 	noopAttacher := &recordingProbeAttacher{attachResult: false}
-	errAttacher := &recordingProbeAttacher{attachResult: true, attachErr: errors.New("boom")}
+	errNoopAttacher := &recordingProbeAttacher{attachResult: false, attachErr: errors.New("boom")}
+	errPartialAttacher := &recordingProbeAttacher{attachResult: true, attachErr: errors.New("partial")}
 	attachedAttacher := &recordingProbeAttacher{attachResult: true}
 
 	pm := &ProcessManager{
-		probeAttachers: []ProbeAttacher{noopAttacher, errAttacher, attachedAttacher},
+		probeAttachers: []ProbeAttacher{noopAttacher, errNoopAttacher, errPartialAttacher, attachedAttacher},
 		attachedProbes: make(map[libpf.PID]map[ProbeAttacher]libpf.Void),
 	}
 	pr := &testProcess{pid: 456}
@@ -85,6 +88,7 @@ func TestAttachProbesForMappingSkipsNoopAndError(t *testing.T) {
 	pm.attachProbesForMapping(pr, mapping, fileID, elfRef)
 
 	require.NotContains(t, pm.attachedProbes[pr.pid], noopAttacher)
-	require.NotContains(t, pm.attachedProbes[pr.pid], errAttacher)
+	require.NotContains(t, pm.attachedProbes[pr.pid], errNoopAttacher)
+	require.Contains(t, pm.attachedProbes[pr.pid], errPartialAttacher)
 	require.Contains(t, pm.attachedProbes[pr.pid], attachedAttacher)
 }
