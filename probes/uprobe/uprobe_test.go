@@ -89,12 +89,13 @@ func TestAttachSharesLinkPerFile(t *testing.T) {
 		},
 	}
 	attach := func(pid libpf.PID, inode uint64) error {
-		return p.Attach(&fakeProcess{pid: pid}, &process.RawMapping{
+		_, err := p.Attach(&fakeProcess{pid: pid}, &process.RawMapping{
 			Vaddr:  0x2000,
 			Device: 1,
 			Inode:  inode,
 			Path:   "/usr/lib/libc.so.6",
 		}, libpf.FileID{}, nil)
+		return err
 	}
 
 	require.NoError(t, attach(pid, 2))
@@ -108,4 +109,16 @@ func TestAttachSharesLinkPerFile(t *testing.T) {
 
 	require.NoError(t, p.Unload())
 	require.NoError(t, attach(pid, 2))
+}
+
+func TestAttachSkipsNonMatchingMapping(t *testing.T) {
+	p := &probe{target: "/usr/lib/libc.so.6"}
+	attached, err := p.Attach(nil, &process.RawMapping{Path: "/usr/lib/libm.so.6"},
+		libpf.FileID{}, nil)
+	if err != nil {
+		t.Fatalf("Attach returned unexpected error: %v", err)
+	}
+	if attached {
+		t.Fatal("Attach returned attached=true for non-matching mapping")
+	}
 }

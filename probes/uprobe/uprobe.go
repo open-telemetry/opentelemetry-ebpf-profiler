@@ -143,56 +143,55 @@ func (p *probe) Load(_ context.Context, reg tracer.ProbeRegistrar, probeCtx *tra
 	return nil
 }
 
-// Match implements processmanager.ProbeAttacher.
-func (p *probe) Match(_ process.Process, mapping *process.RawMapping) bool {
-	return mapping.Path == p.target ||
-		filepath.Base(mapping.Path) == filepath.Base(p.target)
-}
-
 // Attach implements processmanager.ProbeAttacher. Opens a PID-restricted uprobe
-// for the given process and stores the link for later cleanup.
+// for the given process if the mapping matches the target binary, and stores the
+// link for later cleanup.
 func (p *probe) Attach(pr process.Process, mapping *process.RawMapping,
 	_ libpf.FileID, _ *pfelf.Reference,
-) error {
+) (bool, error) {
+	if mapping.Path != p.target &&
+		filepath.Base(mapping.Path) != filepath.Base(p.target) {
+		return false, nil
+	}
 	pid := pr.PID()
 	odfi := mapping.GetOnDiskFileIdentifier()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.unloaded {
-		return nil
+		return false, nil
 	}
 	if _, ok := p.links[pid][odfi]; ok {
-		return nil
+		return true, nil
 	}
 
 	mappingFile, err := pr.OpenMappingFile(mapping)
 	if err != nil {
-		return fmt.Errorf("%s: open mapping %s: %w", p, mapping.Path, err)
+		return false, fmt.Errorf("%s: open mapping %s: %w", p, mapping.Path, err)
 	}
 	defer mappingFile.Close()
 
 	fdFile, ok := mappingFile.(interface{ Fd() uintptr })
 	if !ok {
-		return fmt.Errorf("%s: mapping %s has no file descriptor", p, mapping.Path)
+		return false, fmt.Errorf("%s: mapping %s has no file descriptor", p, mapping.Path)
 	}
 	mappingPath := fmt.Sprintf("/proc/self/fd/%d", fdFile.Fd())
 
 	ex, err := link.OpenExecutable(mappingPath)
 	if err != nil {
-		return fmt.Errorf("%s: open mapping %s: %w", p, mapping.Path, err)
+		return false, fmt.Errorf("%s: open mapping %s: %w", p, mapping.Path, err)
 	}
 
 	lnk, err := ex.Uprobe(p.symbol, p.prog, &link.UprobeOptions{PID: int(pid)})
 	if err != nil {
-		return fmt.Errorf("%s: attach to PID %d: %w", p, pid, err)
+		return false, fmt.Errorf("%s: attach to PID %d: %w", p, pid, err)
 	}
 
 	if p.links[pid] == nil {
 		p.links[pid] = make(map[util.OnDiskFileIdentifier]link.Link)
 	}
 	p.links[pid][odfi] = lnk
-	return nil
+	return true, nil
 }
 
 // Detach implements processmanager.ProbeAttacher. Closes all uprobe links

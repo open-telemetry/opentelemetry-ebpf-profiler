@@ -233,16 +233,10 @@ func (hp *Probe) Load(_ context.Context, reg tracer.ProbeRegistrar,
 	return nil
 }
 
-// Match implements processmanager.ProbeAttacher. The heap probe matches all
-// executable mappings because USDT notes can be in any ELF binary.
-func (hp *Probe) Match(_ process.Process, _ *process.RawMapping) bool {
-	return true
-}
-
 // Attach implements processmanager.ProbeAttacher.
 func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 	fileID libpf.FileID, elfRef *pfelf.Reference,
-) error {
+) (bool, error) {
 	pid := pr.PID()
 
 	// Discover USDT attachment points in this mapping. The discoverer
@@ -251,7 +245,7 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 	points, err := hp.discoverer.Discover(elfRef, fileID)
 	if err != nil {
 		if len(points) == 0 {
-			return fmt.Errorf("discovering USDT probes: %w", err)
+			return false, fmt.Errorf("discovering USDT probes: %w", err)
 		}
 		log.Warnf("heap probe: skipped invalid USDT notes for PID %d mapping %s: %v",
 			pid, mapping.Path, err)
@@ -311,7 +305,7 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 		}
 	}
 	if len(candidates) == 0 {
-		return nil
+		return false, nil
 	}
 
 	// Open the backing file to get an fd for the uprobe. We go through
@@ -319,27 +313,28 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 	// and mount-namespace safety.
 	mappingFile, err := pr.OpenMappingFile(mapping)
 	if err != nil {
-		return fmt.Errorf("open mapping %s: %w", mapping.Path, err)
+		return false, fmt.Errorf("open mapping %s: %w", mapping.Path, err)
 	}
 	defer mappingFile.Close()
 
 	fdFile, ok := mappingFile.(interface{ Fd() uintptr })
 	if !ok {
-		return fmt.Errorf("mapping %s has no file descriptor", mapping.Path)
+		return false, fmt.Errorf("mapping %s has no file descriptor", mapping.Path)
 	}
 	ex, err := link.OpenExecutable(fmt.Sprintf("/proc/self/fd/%d", fdFile.Fd()))
 	if err != nil {
-		return fmt.Errorf("open mapping %s as executable: %w", mapping.Path, err)
+		return false, fmt.Errorf("open mapping %s as executable: %w", mapping.Path, err)
 	}
 
 	// Reserve each site and register its argument layout before attaching the
 	// uprobe. Multiple mappings of the same file share one PID-scoped link but
 	// each runtime address gets its own specification.
+	attachedAny := false
 	for _, candidate := range candidates {
 		hp.mu.Lock()
 		if hp.unloaded {
 			hp.mu.Unlock()
-			return nil
+			return attachedAny, nil
 		}
 		attached := hp.attachments[pid][candidate.key]
 		if attached != nil {
@@ -363,6 +358,7 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 				continue
 			}
 			attached.specKeys[candidate.specKey] = libpf.Void{}
+			attachedAny = true
 			hp.mu.Unlock()
 			// In some cases, e.g. with dlmopen, a library may be mapped in multiple
 			// times. A PID-scoped uprobe is registered by inode and file offset, so
@@ -428,9 +424,10 @@ func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 			continue
 		}
 		pending.lnk = lnk
+		attachedAny = true
 		hp.mu.Unlock()
 	}
-	return nil
+	return attachedAny, nil
 }
 
 // Detach implements processmanager.ProbeAttacher.
