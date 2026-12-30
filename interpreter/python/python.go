@@ -860,46 +860,48 @@ func GetLoader(_ Config) interpreter.Loader {
 }
 
 func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libpf.Address) error {
-	// Word indices in _Py_DebugOffsets.
-	var currentFrame, frame, obSize, asciiSize uint
+	// Field positions within _Py_DebugOffsets, in uint64 units.
+	var currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset uint
 	switch p.version {
 	case pythonVer(3, 13):
-		currentFrame, frame, obSize, asciiSize = 23, 28, 65, 70
+		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 23, 28, 65, 70
 	case pythonVer(3, 14):
-		currentFrame, frame, obSize, asciiSize = 26, 31, 75, 80
+		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 26, 31, 75, 80
 	case pythonVer(3, 15):
-		currentFrame, frame, obSize, asciiSize = 26, 39, 87, 92
+		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 26, 39, 87, 92
 	default:
 		return fmt.Errorf("unsupported CPython debug offsets version: %#x", p.version)
 	}
 
-	const wordSize = 8
-	header := make([]byte, (asciiSize+1)*wordSize)
+	const uint64Size = 8
+	headerSize := (asciiSizeOffset + 1) * uint64Size
+	header := make([]byte, headerSize)
 	if err := rm.Read(runtime, header); err != nil {
 		return fmt.Errorf("read CPython debug offsets: %w", err)
 	}
-	if string(header[:wordSize]) != "xdebugpy" {
+	if string(header[:uint64Size]) != "xdebugpy" {
 		return errors.New("invalid CPython debug cookie")
 	}
-	word := func(i uint) uint64 { return npsr.Uint64(header, i*wordSize) }
-	if version := word(1); version>>16 != uint64(p.version) {
+	readUint64 := func(offset uint) uint64 { return npsr.Uint64(header, offset*uint64Size) }
+	if version := readUint64(1); version>>16 != uint64(p.version) {
 		return fmt.Errorf("CPython debug offsets version %#x does not match Python %d.%d",
 			version, p.version>>8, p.version&0xff)
 	}
 
-	freeThreaded := word(2)
+	freeThreaded := readUint64(2)
 	if freeThreaded > 1 {
 		return fmt.Errorf("invalid CPython free_threaded flag: %d", freeThreaded)
 	}
 
 	// eBPF reads 128 frame bytes. f_executable may be at offset 0.
-	threadFrame := word(currentFrame)
-	previous, executable, instr, owner := word(frame+1), word(frame+2), word(frame+3), word(frame+5)
+	threadFrame := readUint64(currentFrameOffset)
+	previous, executable := readUint64(frameOffset+1), readUint64(frameOffset+2)
+	instr, owner := readUint64(frameOffset+3), readUint64(frameOffset+5)
 	if previous == 0 || previous > 120 || executable > 120 || instr == 0 || instr > 120 ||
 		owner == 0 || owner > 127 || threadFrame == 0 || threadFrame > 255 {
 		return errors.New("invalid CPython frame offsets")
 	}
-	sizeOffset, asciiBytes := word(obSize), word(asciiSize)
+	sizeOffset, asciiBytes := readUint64(obSizeOffset), readUint64(asciiSizeOffset)
 	if sizeOffset == 0 || asciiBytes == 0 {
 		return errors.New("invalid CPython object offsets")
 	}
@@ -918,8 +920,8 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 		vms.PyTypeObject.BasicSize += 16
 		vms.PyTypeObject.Members += 16
 		if p.version >= pythonVer(3, 14) {
-			// code_object follows the 8-word interpreter_frame.
-			index, array := word(frame+7), word(frame+8+10)
+			// code_object follows interpreter_frame (8 uint64 fields).
+			index, array := readUint64(frameOffset+7), readUint64(frameOffset+8+10)
 			if index == 0 || index > 124 || array == 0 || array > 255 {
 				return fmt.Errorf("invalid CPython TLBC offsets: index=%d co_tlbc=%d", index, array)
 			}
