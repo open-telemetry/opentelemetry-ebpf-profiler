@@ -14,12 +14,11 @@ project.
 ## Process selection
 
 The profiler samples every process on the host and has no option to select
-which processes are profiled. Filtering in the profiler core was discussed in
-[#1956](https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/1956)
-and [#2036](https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/2036):
-choosing which PID namespace or which definition of a container to use is a
-long-lasting decision, every filter adds maintenance cost and attack surface,
-and filtering at the reporter level doesn't avoid the unwinding and
+which processes are profiled. Filtering in the profiler core was requested and
+discussed several times ([#95], [#358], [#955], [#1009], [#1249], [#1956],
+[#2036]): choosing which PID namespace or which definition of a container to
+use is a long-lasting decision, every filter adds maintenance cost and attack
+surface, and filtering at the reporter level doesn't avoid the unwinding and
 symbolization that happen before it.
 
 A probe can do the selection instead, without changes to the profiler:
@@ -35,10 +34,21 @@ A probe can do the selection instead, without changes to the profiler:
    they change.
 
 ```yaml
+extensions:
+  cgroup_observer:
+  oncpu_selector:
+    samples_per_second: 20
+    observers: [cgroup_observer]
+    include:
+      - regexp: otel
+
 receivers:
   profiling:
     samples_per_second: 0
     probes: [oncpu_selector]
+
+service:
+  extensions: [cgroup_observer, oncpu_selector]
 ```
 
 Per-process views stay correct with a selection, while host-wide views (e.g.
@@ -52,6 +62,14 @@ cgroup observer.
 The selection is not limited to CPU sampling: any probe can check the task in
 eBPF before calling the collect trampoline, e.g. to collect off-CPU or
 allocation stacks only for the selected processes.
+
+[#95]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/95
+[#358]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/358
+[#955]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/955
+[#1009]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/1009
+[#1249]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/1249
+[#1956]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/1956
+[#2036]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/2036
 
 ## In-tree probes
 
