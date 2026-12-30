@@ -23,12 +23,14 @@ type ProbeAttacher interface {
 	Match(pr process.Process, mapping *process.RawMapping) bool
 
 	// Attach is called for each matching mapping seen for a PID.
+	// It returns true if the probe attached or updated per-PID resources that
+	// require Detach when the process exits, or false if nothing was attached.
 	// The implementation is responsible for opening and managing per-PID
 	// kernel resources (e.g. a uprobe link restricted to that PID).
 	// The mapping and ELF reference are valid only for the duration of the call.
 	// Implementations that retain the mapping must copy it and intern mapping.Path.
 	Attach(pr process.Process, mapping *process.RawMapping, fileID libpf.FileID,
-		elfRef *pfelf.Reference) error
+		elfRef *pfelf.Reference) (attached bool, err error)
 
 	// Detach is called when a matched process exits. The implementation must
 	// close all per-process resources opened in Attach.
