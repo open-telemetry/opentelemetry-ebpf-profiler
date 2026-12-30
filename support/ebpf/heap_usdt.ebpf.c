@@ -31,7 +31,7 @@ struct heap_pid_alloc_count_t {
   __uint(max_entries, 1024);
   __type(key, u32);
   __type(value, u32);
-} heap_pid_alloc_count SEC(".maps");
+} heap_pid_alloc_count SEC(".maps") PROBE_OWNED;
 
 // Live-heap correlation map: (pid, ptr) -> weighted_bytes.
 // Written by uprobe_heap_alloc for PIDs in heap_pid_alloc_count, deleted by
@@ -52,7 +52,7 @@ struct heap_alloc_live_t {
   __uint(max_entries, 16384);
   __type(key, HeapAllocKey);
   __type(value, HeapAllocVal);
-} heap_alloc_live SEC(".maps");
+} heap_alloc_live SEC(".maps") PROBE_OWNED;
 
 // heap:alloc(user, size, weighted_bytes)
 SEC("uprobe/heap_alloc")
