@@ -21,7 +21,8 @@ type ProbeAttacher interface {
 	// Attach is called for each new executable mapping seen for a PID.
 	// It returns true if the probe attached or updated per-PID resources that
 	// require Detach when the process exits, or false if the mapping did not
-	// match or nothing was attached.
+	// match or nothing was attached. If Attach fails after a partial attachment,
+	// it must return true together with the error.
 	// The implementation should keep non-matching checks cheap and non-blocking.
 	// The implementation is responsible for opening and managing per-PID
 	// kernel resources (e.g. a uprobe link restricted to that PID).
