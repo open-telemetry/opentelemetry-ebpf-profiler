@@ -854,57 +854,75 @@ func GetLoader(_ Config) interpreter.Loader {
 	})
 }
 
-// Read the build's free_threaded flag from _PyRuntime's debug header.
-func isFreeThreadedPython(rm remotememory.RemoteMemory, runtimeAddr libpf.SymbolValue) bool {
-	const (
-		cookie             = "xdebugpy"
-		freeThreadedOffset = uint(len(cookie)) + 8 // Skip the cookie and uint64 version.
-	)
-	var header [freeThreadedOffset + 8]byte
-	return rm.Read(libpf.Address(runtimeAddr), header[:]) == nil &&
-		string(header[:len(cookie)]) == cookie &&
-		npsr.Uint64(header[:], freeThreadedOffset) == 1
-}
-
-func readTLBCOffsets(rm remotememory.RemoteMemory, runtime libpf.Address, version uint16,
-) (index, codeArray, owner uint8, err error) {
-	// _Py_DebugOffsets places interpreter_frame after a version-specific prefix.
-	var frameWord uint
-	switch version {
+func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libpf.Address) error {
+	// Word indices in _Py_DebugOffsets.
+	var currentFrame, frame, obSize, asciiSize uint
+	switch p.version {
+	case pythonVer(3, 13):
+		currentFrame, frame, obSize, asciiSize = 23, 28, 65, 70
 	case pythonVer(3, 14):
-		frameWord = 31
+		currentFrame, frame, obSize, asciiSize = 26, 31, 75, 80
 	case pythonVer(3, 15):
-		frameWord = 39
+		currentFrame, frame, obSize, asciiSize = 26, 39, 87, 92
 	default:
-		return 0, 0, 0, fmt.Errorf("unsupported TLBC debug offsets version: %#x", version)
+		return fmt.Errorf("unsupported CPython debug offsets version: %#x", p.version)
 	}
 
-	const (
-		wordSize      = 8
-		ownerWord     = 5
-		indexWord     = 7
-		codeArrayWord = 8 + 10 // Eight interpreter_frame words, then code_object.co_tlbc.
-	)
-	header := make([]byte, (frameWord+codeArrayWord+1)*wordSize)
+	const wordSize = 8
+	header := make([]byte, (asciiSize+1)*wordSize)
 	if err := rm.Read(runtime, header); err != nil {
-		return 0, 0, 0, fmt.Errorf("read CPython TLBC debug offsets: %w", err)
+		return fmt.Errorf("read CPython debug offsets: %w", err)
 	}
-	debugVersion := npsr.Uint64(header, wordSize)
-	if debugVersion>>16 != uint64(version) {
-		return 0, 0, 0, fmt.Errorf("CPython debug offsets version %#x does not match Python %d.%d",
-			debugVersion, version>>8, version&0xff)
+	if string(header[:wordSize]) != "xdebugpy" {
+		return errors.New("invalid CPython debug cookie")
 	}
-	table := header[frameWord*wordSize:]
-	indexOffset := npsr.Uint64(table, indexWord*wordSize)
-	arrayOffset := npsr.Uint64(table, codeArrayWord*wordSize)
-	ownerOffset := npsr.Uint64(table, ownerWord*wordSize)
-	// The eBPF unwinder reads the first 128 bytes of the frame.
-	if indexOffset == 0 || indexOffset > 124 || ownerOffset == 0 || ownerOffset > 127 ||
-		arrayOffset == 0 || arrayOffset > 255 {
-		return 0, 0, 0, fmt.Errorf("invalid CPython TLBC offsets: index=%d co_tlbc=%d owner=%d",
-			indexOffset, arrayOffset, ownerOffset)
+	word := func(i uint) uint64 { return npsr.Uint64(header, i*wordSize) }
+	if version := word(1); version>>16 != uint64(p.version) {
+		return fmt.Errorf("CPython debug offsets version %#x does not match Python %d.%d",
+			version, p.version>>8, p.version&0xff)
 	}
-	return uint8(indexOffset), uint8(arrayOffset), uint8(ownerOffset), nil
+
+	freeThreaded := word(2)
+	if freeThreaded > 1 {
+		return fmt.Errorf("invalid CPython free_threaded flag: %d", freeThreaded)
+	}
+
+	// eBPF reads 128 frame bytes. f_executable may be at offset 0.
+	threadFrame := word(currentFrame)
+	previous, executable, instr, owner := word(frame+1), word(frame+2), word(frame+3), word(frame+5)
+	if previous == 0 || previous > 120 || executable > 120 || instr == 0 || instr > 120 ||
+		owner == 0 || owner > 127 || threadFrame == 0 || threadFrame > 255 {
+		return errors.New("invalid CPython frame offsets")
+	}
+	sizeOffset, asciiBytes := word(obSize), word(asciiSize)
+	if sizeOffset == 0 || asciiBytes == 0 {
+		return errors.New("invalid CPython object offsets")
+	}
+
+	vms := &p.vmStructs
+	vms.PyThreadState.Frame = uint(threadFrame)
+	vms.PyFrameObject.Back = uint(previous)
+	vms.PyFrameObject.Code = uint(executable)
+	vms.PyFrameObject.LastI = uint(instr)
+	vms.PyFrameObject.EntryMember = uint(owner)
+	vms.PyVarObject.ObSize = uint(sizeOffset)
+	vms.PyASCIIObject.Data = uint(asciiBytes)
+
+	if freeThreaded == 1 {
+		// Free-threaded builds add 16 bytes to the object header.
+		vms.PyTypeObject.BasicSize += 16
+		vms.PyTypeObject.Members += 16
+		if p.version >= pythonVer(3, 14) {
+			// code_object follows the 8-word interpreter_frame.
+			index, array := word(frame+7), word(frame+8+10)
+			if index == 0 || index > 124 || array == 0 || array > 255 {
+				return fmt.Errorf("invalid CPython TLBC offsets: index=%d co_tlbc=%d", index, array)
+			}
+			vms.ThreadLocalBytecode.Index = uint8(index)
+			vms.ThreadLocalBytecode.CodeArray = uint8(array)
+		}
+	}
+	return nil
 }
 
 func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
@@ -1079,51 +1097,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		vms.PyThreadState.Frame = 56
 		vms.PyCFrame.CurrentFrame = 0
 		vms.PyASCIIObject.Data = 40
-	case pythonVer(3, 13):
-		vms.PyFrameObject.Code = 0
-		vms.PyFrameObject.LastI = 56       // _Py_CODEUNIT *prev_instr
-		vms.PyFrameObject.Back = 8         // struct _PyInterpreterFrame *previous
-		vms.PyFrameObject.EntryMember = 70 // char owner
-		vms.PyFrameObject.EntryVal = 3     // enum _frameowner, FRAME_OWNED_BY_CSTACK
-		vms.PyThreadState.Frame = 72
-		// Current frame is not used anymore, see commit 006e44f9 in the CPython repo:
-		// they removed one level of indirection.
-		vms.PyCFrame.CurrentFrame = 0
-		vms.PyASCIIObject.Data = 40
-	case pythonVer(3, 14), pythonVer(3, 15):
-		// Python 3.14 underwent significant structural changes
-		// _PyInterpreterFrame structure:
-		//   - f_executable at offset 0 (instead of f_code)
-		//   - previous at offset 8
-		//   - instr_ptr at offset 56 (instead of prev_instr)
-		//   - owner at offset 74
-		// PyThreadState: current_frame at offset 72
-		vms.PyFrameObject.Code = 0         // f_executable in _PyInterpreterFrame
-		vms.PyFrameObject.LastI = 56       // instr_ptr (changed from prev_instr)
-		vms.PyFrameObject.Back = 8         // struct _PyInterpreterFrame *previous
-		vms.PyFrameObject.EntryMember = 74 // char owner
-		vms.PyFrameObject.EntryVal = 3     // enum _frameowner, FRAME_OWNED_BY_INTERPRETER
-		vms.PyThreadState.Frame = 72       // current_frame in _ts structure
-		// Current frame is not used anymore (removed in 3.13)
-		vms.PyCFrame.CurrentFrame = 0
-		vms.PyASCIIObject.Data = 40
-	}
-
-	if version >= pythonVer(3, 13) && isFreeThreadedPython(ef.GetRemoteMemory(), pyruntimeAddr) {
-		// Free-threaded PyObject headers are 16 bytes larger.
-		vms.PyTypeObject.BasicSize += 16
-		vms.PyTypeObject.Members += 16
-		vms.PyASCIIObject.Data += 16
-		vms.PyVarObject.ObSize += 16
-		if version >= pythonVer(3, 14) {
-			index, codeArray, owner, err := readTLBCOffsets(
-				ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr), version)
-			if err != nil {
-				return nil, err
-			}
-			vms.ThreadLocalBytecode.Index = index
-			vms.ThreadLocalBytecode.CodeArray = codeArray
-			vms.PyFrameObject.EntryMember = uint(owner)
+	case pythonVer(3, 13), pythonVer(3, 14), pythonVer(3, 15):
+		vms.PyFrameObject.EntryVal = 3
+		if err := pd.parseDebugHeader(ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr)); err != nil {
+			return nil, err
 		}
 	}
 

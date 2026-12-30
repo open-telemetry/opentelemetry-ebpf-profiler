@@ -26,44 +26,73 @@ func TestWalkLineTable(t *testing.T) {
 	}
 }
 
-func TestReadTLBCOffsets(t *testing.T) {
+func TestParseDebugHeader(t *testing.T) {
 	const runtimeAddress = 16
 	tests := []struct {
-		minor              uint16
-		owner, index, code int
+		minor                                  uint16
+		currentFrame, frame, obSize, asciiSize int
 	}{
-		{14, 288, 304, 392},
-		{15, 352, 368, 456},
+		{13, 184, 224, 520, 560},
+		{14, 208, 248, 600, 640},
+		{15, 208, 312, 696, 736},
 	}
 	for _, tt := range tests {
 		t.Run("3."+strconv.Itoa(int(tt.minor)), func(t *testing.T) {
-			memory := make([]byte, runtimeAddress+tt.code+8)
+			memory := make([]byte, runtimeAddress+tt.asciiSize+8)
+			header := memory[runtimeAddress:]
+			put := func(offset int, value uint64) { binary.LittleEndian.PutUint64(header[offset:], value) }
 			version := pythonVer(3, tt.minor)
 			versionHex := uint64(version)<<16 | 0xf0
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+8:], versionHex)
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.owner:], 79)
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.index:], 76)
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.code:], 232)
+			copy(header, "xdebugpy")
+			put(8, versionHex)
+			put(tt.currentFrame, 80)
+			put(tt.frame+8, 16)
+			put(tt.frame+24, 64)
+			put(tt.frame+40, 72)
+			put(tt.obSize, 16)
+			put(tt.asciiSize, 40)
 			rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(memory)}
-			index, code, owner, err := readTLBCOffsets(rm, runtimeAddress, version)
-			require.NoError(t, err)
-			assert.Equal(t, uint8(76), index)
-			assert.Equal(t, uint8(232), code)
-			assert.Equal(t, uint8(79), owner)
+			p := pythonData{version: version}
+			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
+			vms := &p.vmStructs
+			assert.Equal(t, uint(80), vms.PyThreadState.Frame)
+			assert.Equal(t, uint(16), vms.PyFrameObject.Back)
+			assert.Zero(t, vms.PyFrameObject.Code)
+			assert.Equal(t, uint(64), vms.PyFrameObject.LastI)
+			assert.Equal(t, uint(72), vms.PyFrameObject.EntryMember)
+			assert.Zero(t, vms.ThreadLocalBytecode)
 
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+8:], versionHex-1<<16)
-			_, _, _, err = readTLBCOffsets(rm, runtimeAddress, version)
-			require.ErrorContains(t, err, "does not match")
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+8:], versionHex)
+			put(16, 2)
+			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "free_threaded")
+			put(16, 1)
+			put(tt.obSize, 32)
+			put(tt.asciiSize, 56)
+			if tt.minor >= 14 {
+				put(tt.frame+56, 76)
+				put(tt.frame+144, 232)
+			}
+			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
+			assert.Equal(t, uint(32), vms.PyVarObject.ObSize)
+			assert.Equal(t, uint(56), vms.PyASCIIObject.Data)
+			if tt.minor >= 14 {
+				assert.Equal(t, uint8(76), vms.ThreadLocalBytecode.Index)
+				assert.Equal(t, uint8(232), vms.ThreadLocalBytecode.CodeArray)
+				put(tt.frame+144, 256)
+				require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "TLBC")
+				put(tt.frame+144, 232)
+			} else {
+				assert.Zero(t, vms.ThreadLocalBytecode)
+			}
 
+			put(tt.currentFrame, 256)
+			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "frame offsets")
+			put(tt.currentFrame, 80)
+			put(8, versionHex-1<<16)
+			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "does not match")
+			put(0, 0)
+			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "cookie")
 			rm.ReaderAt = bytes.NewReader(memory[:len(memory)-1])
-			_, _, _, err = readTLBCOffsets(rm, runtimeAddress, version)
-			require.Error(t, err)
-
-			binary.LittleEndian.PutUint64(memory[runtimeAddress+tt.code:], 256)
-			rm.ReaderAt = bytes.NewReader(memory)
-			_, _, _, err = readTLBCOffsets(rm, runtimeAddress, version)
-			require.Error(t, err)
+			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "read CPython")
 		})
 	}
 }
