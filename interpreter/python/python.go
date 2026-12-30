@@ -1117,10 +1117,14 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		vms.PyThreadState.Frame = 56
 		vms.PyCFrame.CurrentFrame = 0
 		vms.PyASCIIObject.Data = 40
-	case pythonVer(3, 13), pythonVer(3, 14), pythonVer(3, 15):
-		vms.PyFrameObject.EntryVal = 3
-		if err := pd.parseDebugHeader(ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr)); err != nil {
-			return nil, err
+	default:
+		if version >= pythonVer(3, 13) {
+			vms.PyFrameObject.EntryVal = 3
+			if err := pd.parseDebugHeader(
+				ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr),
+			); err != nil {
+				return nil, err
+			}
 		}
 	}
 
