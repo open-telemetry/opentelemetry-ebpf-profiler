@@ -25,50 +25,10 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
-	"go.opentelemetry.io/ebpf-profiler/support"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
 type nopEbpf struct{ interpreter.EbpfHandler }
-
-func TestFrameCacheKeyIncludesAllFrameWords(t *testing.T) {
-	cache, err := lru.New[frameCacheKey, libpf.Frames](16, hashFrameCacheKey)
-	require.NoError(t, err)
-	const pid libpf.PID = 123
-	pm := &ProcessManager{
-		frameCache:    cache,
-		traceReporter: &traceCapture{},
-	}
-
-	// Only the last word differs between the frames.
-	newFrame := func(lastWord uint64) libpf.EbpfFrame {
-		frame := libpf.NewEbpfFrame(libpf.PythonFrame, support.FrameFlagPidSpecific, 4, 1)
-		frame[1], frame[2], frame[3] = 0x1000, 0xffffffff00000012, lastWord
-		return frame
-	}
-
-	lines := []uint64{14, 15}
-	for _, line := range lines {
-		var frames libpf.Frames
-		frames.Append(&libpf.Frame{
-			Type:       libpf.PythonFrame,
-			SourceLine: libpf.SourceLineno(line),
-		})
-		cache.Add(frameCacheKey{pid: pid, data: [4]uint64(newFrame(line))}, frames)
-	}
-
-	for _, line := range lines {
-		trace, _ := pm.handleDecodedTrace(&traceEvent{
-			PID:       pid,
-			NumFrames: 1,
-			FrameData: newFrame(line),
-		}, nil)
-		require.Len(t, trace.Frames, 1)
-		assert.Equal(t, libpf.SourceLineno(line), trace.Frames[0].Value().SourceLine)
-	}
-	assert.Equal(t, uint64(0), pm.frameCacheMiss.Load())
-	assert.Equal(t, uint64(2), pm.frameCacheHit.Load())
-}
 
 func (nopEbpf) UpdateProcData(libpf.InterpreterType, libpf.PID, unsafe.Pointer) error {
 	return nil
@@ -110,8 +70,8 @@ func TestNewConfiguresFrameCacheSize(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(pm.Close)
 
-	pm.frameCache.Add(frameCacheKey{data: [4]uint64{1}}, libpf.Frames{})
-	pm.frameCache.Add(frameCacheKey{data: [4]uint64{2}}, libpf.Frames{})
+	pm.frameCache.Add(frameCacheKey{data: [3]uint64{1}}, libpf.Frames{})
+	pm.frameCache.Add(frameCacheKey{data: [3]uint64{2}}, libpf.Frames{})
 	require.Equal(t, 1, pm.frameCache.Len())
 }
 
@@ -428,7 +388,7 @@ func TestFrameCacheSharesNativeFallbackFramesAcrossProcesses(t *testing.T) {
 func BenchmarkHashFrameCacheKey(b *testing.B) {
 	key := frameCacheKey{
 		pid:  123,
-		data: [4]uint64{0xfeedbabefeedbabe, 0xbeefbeefbeefbeef, 0xdeaddeaddeaddead, 0x1234},
+		data: [3]uint64{0xfeedbabefeedbabe, 0xbeefbeefbeefbeef, 0xdeaddeaddeaddead},
 	}
 
 	for b.Loop() {

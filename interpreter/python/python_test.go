@@ -175,16 +175,22 @@ func TestSymbolizeMissingThreadLocalBytecode(t *testing.T) {
 	p.addrToCodeObject.Add(code, &pythonCodeObject{
 		ebpfChecksum: 1, firstLineNo: 100, lineTable: []byte{0xd8, 0, 0},
 	})
-	frame := libpf.NewEbpfFrame(libpf.PythonFrame, 0, 4, 1)
-	frame[1], frame[2], frame[3] = code, 1, base
+	frame := libpf.NewEbpfFrame(libpf.PythonFrame, 0, 3, base)
+	frame[1], frame[2] = code, 1<<32|1
 	var frames libpf.Frames
 	require.Error(t, p.Symbolize(frame, &frames, libpf.FrameMapping{}))
 	require.Empty(t, frames)
 	assert.Equal(t, uint64(1), p.failCount.Load())
 	assert.Zero(t, p.successCount.Load())
 
-	// Retry the same frame with the bytecode copy available.
 	binary.LittleEndian.PutUint64(memory[array+16:], base)
+	// The bytecode index mask must not truncate a TLBC copy index.
+	frame[2] = 0x10000001<<32 | 1
+	require.Error(t, p.Symbolize(frame, &frames, libpf.FrameMapping{}))
+	require.Empty(t, frames)
+
+	// Retry the original frame with the bytecode copy available.
+	frame[2] = 1<<32 | 1
 	require.NoError(t, p.Symbolize(frame, &frames, libpf.FrameMapping{}))
 	require.Len(t, frames, 1)
 	assert.Equal(t, libpf.SourceLineno(101), frames[0].Value().SourceLine)

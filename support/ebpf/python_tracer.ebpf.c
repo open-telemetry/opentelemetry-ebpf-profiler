@@ -28,22 +28,12 @@ struct py_procs_t {
 
 // Record a Python frame
 static EBPF_INLINE ErrorCode
-push_python(UnwindState *state, Trace *trace, u64 file, u64 line, u32 tlbc_index, u64 instr)
+push_python(UnwindState *state, Trace *trace, u64 file, u64 line, u64 instr)
 {
-  if (tlbc_index) {
-    u64 *data =
-      push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, tlbc_index, 3);
-    if (!data)
-      return ERR_STACK_LENGTH_EXCEEDED;
-    data[0] = file;
-    data[1] = line;
-    data[2] = instr;
-    return ERR_OK;
-  }
-
-  u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, 0, 2);
-  if (!data)
+  u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, instr, 2);
+  if (!data) {
     return ERR_STACK_LENGTH_EXCEEDED;
+  }
   data[0] = file;
   data[1] = line;
   return ERR_OK;
@@ -115,23 +105,28 @@ process_python_frame(PerCPURecord *record, const PyProcInfo *pyinfo, bool *conti
   // selected in the *hope* that no collisions occur between code objects.
 
   int py_f_lasti = -1;
-  s32 tlbc_index = 0;
-  u64 prev_instr = 0;
+  u64 tlbc_instr = 0;
   if (pyinfo->lasti_is_codeunit) {
     // With Python 3.11 the element f_lasti not only got renamed but also its
     // type changed from int to a _Py_CODEUNIT* and needs to be translated to lastI.
     // It is a direct pointer to the bytecode, so calculate the byte code index.
     // sizeof(_Py_CODEUNIT) == 2.
     // https://github.com/python/cpython/commit/ef6a482b0285870c45f39c9b17ed827362b334ae
-    prev_instr = *(u64 *)(&pss->frame[pyinfo->PyFrameObject_f_lasti]);
+    u64 prev_instr = *(u64 *)(&pss->frame[pyinfo->PyFrameObject_f_lasti]);
 
+    s32 tlbc_index = 0;
     u8 tlbc_offset = pyinfo->PyFrameObject_tlbc_index;
     if (py_codeobject && tlbc_offset && tlbc_offset <= sizeof(pss->frame) - sizeof(s32))
       tlbc_index = *(s32 *)&pss->frame[tlbc_offset];
 
-    if (tlbc_index < 0) {
-      tlbc_index = 0;
-    } else if (tlbc_index == 0) {
+    if (tlbc_index != 0) {
+      if (tlbc_index < 0 || !prev_instr || prev_instr >> 52) {
+        tlbc_instr = 1;
+      } else {
+        tlbc_instr = prev_instr;
+        py_f_lasti = tlbc_index;
+      }
+    } else {
       s64 instr_diff = (s64)prev_instr - (s64)py_codeobject - pyinfo->PyCodeObject_sizeof;
       if (instr_diff < -2 || instr_diff > 0x10000000)
         instr_diff = -2;
@@ -192,8 +187,7 @@ process_python_frame(PerCPURecord *record, const PyProcInfo *pyinfo, bool *conti
 
 push_frame:
   DEBUG_PRINT("Pushing Python %lx %lu", file_id, lineno);
-  ErrorCode error =
-    push_python(&record->state, trace, file_id, lineno, (u32)tlbc_index, prev_instr);
+  ErrorCode error = push_python(&record->state, trace, file_id, lineno, tlbc_instr);
   if (error) {
     DEBUG_PRINT("failed to push python frame");
     return error;

@@ -661,6 +661,9 @@ const (
 )
 
 func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, copyIndex uint64) uint32 {
+	if instr&1 != 0 {
+		return unknownBytecodeIndex
+	}
 	vms := &p.d.vmStructs
 	sizeOffset := vms.PyVarObject.ObSize
 	arrayOffset := uint(vms.ThreadLocalBytecode.CodeArray)
@@ -696,7 +699,7 @@ func (p *pythonInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 
 	// Extract the Python frame bitfields from the file and line variables
 	ptr := libpf.Address(ef.Variable(0))
-	lastI := uint32(ef.Variable(1)>>32) & bytecodeIndexMask
+	position := ef.Variable(1) >> 32
 	objectID := uint32(ef.Variable(1))
 
 	sfCounter := successfailurecounter.New(&p.successCount, &p.failCount)
@@ -708,9 +711,10 @@ func (p *pythonInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ l
 		return fmt.Errorf("failed to get python object %x: %v", objectID, err)
 	}
 
-	// Resolve the thread-local bytecode position from the sampled address.
-	if ef.Length() == 4 {
-		lastI = p.threadLocalBytecodeIndex(ptr, libpf.Address(ef.Variable(2)), ef.Data())
+	lastI := uint32(position) & bytecodeIndexMask
+	if instr := ef.Data(); instr != 0 {
+		// For TLBC frames, position holds the full copy index.
+		lastI = p.threadLocalBytecodeIndex(ptr, libpf.Address(instr), position)
 		if lastI == unknownBytecodeIndex {
 			return errors.New("failed to resolve thread-local bytecode index")
 		}
