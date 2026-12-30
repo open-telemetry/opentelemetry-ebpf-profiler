@@ -53,8 +53,16 @@ func TestParseDebugHeader(t *testing.T) {
 			put(tt.asciiSize, 40)
 			rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(memory)}
 			p := pythonData{version: version}
-			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
 			vms := &p.vmStructs
+			vms.PyVarObject.ObSize = 16
+			vms.PyTypeObject.BasicSize = 32
+			vms.PyTypeObject.Members = 240
+			if tt.minor == 15 {
+				put(512, 32)
+			}
+			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
+			assert.Equal(t, libpf.Address(32), vms.PyTypeObject.BasicSize)
+			assert.Equal(t, libpf.Address(240), vms.PyTypeObject.Members)
 			assert.Equal(t, uint(80), vms.PyThreadState.Frame)
 			assert.Equal(t, uint(16), vms.PyFrameObject.Back)
 			assert.Zero(t, vms.PyFrameObject.Code)
@@ -65,13 +73,32 @@ func TestParseDebugHeader(t *testing.T) {
 			put(16, 2)
 			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "free_threaded")
 			put(16, 1)
-			put(tt.obSize, 32)
+			put(tt.obSize, 8)
+			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "object offsets")
+			if tt.minor == 15 {
+				put(512, 48)
+			}
 			put(tt.asciiSize, 56)
 			if tt.minor >= 14 {
 				put(tt.frame+56, 76)
 				put(tt.frame+144, 232)
 			}
+
+			// Simulate a smaller header shift to distinguish derived and explicit offsets.
+			shifted := p
+			put(tt.obSize, 24)
+			require.NoError(t, shifted.parseDebugHeader(rm, runtimeAddress))
+			assert.Equal(t, libpf.Address(248), shifted.vmStructs.PyTypeObject.Members)
+			if tt.minor == 15 {
+				assert.Equal(t, libpf.Address(48), shifted.vmStructs.PyTypeObject.BasicSize)
+			} else {
+				assert.Equal(t, libpf.Address(40), shifted.vmStructs.PyTypeObject.BasicSize)
+			}
+
+			put(tt.obSize, 32)
 			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
+			assert.Equal(t, libpf.Address(48), vms.PyTypeObject.BasicSize)
+			assert.Equal(t, libpf.Address(256), vms.PyTypeObject.Members)
 			assert.Equal(t, uint(32), vms.PyVarObject.ObSize)
 			assert.Equal(t, uint(56), vms.PyASCIIObject.Data)
 			if tt.minor >= 14 {

@@ -862,6 +862,7 @@ func GetLoader(_ Config) interpreter.Loader {
 func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libpf.Address) error {
 	// Field positions within _Py_DebugOffsets, in uint64 units.
 	var currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset uint
+	var basicSizeOffset uint
 	switch p.version {
 	case pythonVer(3, 13):
 		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 23, 28, 65, 70
@@ -869,6 +870,7 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 26, 31, 75, 80
 	case pythonVer(3, 15):
 		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 26, 39, 87, 92
+		basicSizeOffset = 64
 	default:
 		return fmt.Errorf("unsupported CPython debug offsets version: %#x", p.version)
 	}
@@ -896,27 +898,38 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 		owner == 0 || owner > 127 || threadFrame == 0 || threadFrame > 255 {
 		return errors.New("invalid CPython frame offsets")
 	}
-	sizeOffset, asciiBytes := readUint64(obSizeOffset), readUint64(asciiSizeOffset)
-	if sizeOffset == 0 || asciiBytes == 0 {
+	vms := &p.vmStructs
+	obSize := libpf.Address(readUint64(obSizeOffset))
+	asciiBytes := readUint64(asciiSizeOffset)
+	if obSize < libpf.Address(vms.PyVarObject.ObSize) || asciiBytes == 0 {
 		return errors.New("invalid CPython object offsets")
 	}
 
-	vms := &p.vmStructs
+	// Adjust type offsets for the object header size.
+	delta := obSize - libpf.Address(vms.PyVarObject.ObSize)
+	basicSize := vms.PyTypeObject.BasicSize + delta
+	members := vms.PyTypeObject.Members + delta
+	if basicSizeOffset != 0 {
+		basicSize = libpf.Address(readUint64(basicSizeOffset))
+	}
+	if basicSize <= obSize || basicSize >= members {
+		return errors.New("invalid CPython type offsets")
+	}
+
+	vms.PyTypeObject.BasicSize = basicSize
+	vms.PyTypeObject.Members = members
 	vms.PyThreadState.Frame = uint(threadFrame)
 	vms.PyFrameObject.Back = uint(previous)
 	vms.PyFrameObject.Code = uint(executable)
 	vms.PyFrameObject.LastI = uint(instr)
 	vms.PyFrameObject.EntryMember = uint(owner)
-	vms.PyVarObject.ObSize = uint(sizeOffset)
+	vms.PyVarObject.ObSize = uint(obSize)
 	vms.PyASCIIObject.Data = uint(asciiBytes)
 
 	switch freeThreaded := readUint64(2); freeThreaded {
 	case 0:
 		return nil
 	case 1:
-		// Free-threaded builds add 16 bytes to the object header.
-		vms.PyTypeObject.BasicSize += 16
-		vms.PyTypeObject.Members += 16
 		if p.version >= pythonVer(3, 14) {
 			// code_object follows interpreter_frame (8 uint64 fields).
 			index, array := readUint64(frameOffset+7), readUint64(frameOffset+8+10)
