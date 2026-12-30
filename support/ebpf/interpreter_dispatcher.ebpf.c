@@ -533,8 +533,14 @@ static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
     if (report_pid(ctx, pid_tgid, record->ratelimitAction)) {
       increment_metric(metricID_NumUnknownPC);
     }
-    // fallthrough
-  default: increment_metric((u32)state->error_metric);
+    goto increment_error_metric;
+  case metricID_UnwindNativeErrStackDeltaUncovered:
+    report_uncovered_file(ctx, state->text_section_id);
+    goto increment_error_metric;
+  default:
+  increment_error_metric:
+    increment_metric((u32)state->error_metric);
+    break;
   }
 
   // TEMPORARY HACK

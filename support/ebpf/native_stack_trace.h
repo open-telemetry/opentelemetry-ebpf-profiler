@@ -4,9 +4,10 @@
 #include "go_runtime.h"
 #include "tracemgmt.h"
 
-// Unwind info value for invalid stack delta
-#define STACK_DELTA_INVALID (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_INVALID)
-#define STACK_DELTA_STOP    (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_STOP)
+// Unwind info values for special stack delta commands
+#define STACK_DELTA_INVALID   (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_INVALID)
+#define STACK_DELTA_STOP      (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_STOP)
+#define STACK_DELTA_UNCOVERED (STACK_DELTA_COMMAND_FLAG | UNWIND_COMMAND_UNCOVERED)
 
 // The number of native frames to unwind per frame-unwinding eBPF program.
 #define NATIVE_FRAMES_PER_PROGRAM 16
@@ -80,13 +81,15 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
   }
 
   // PCs outside the pages with stack delta data have no unwind info: report
-  // them as invalid. The unsigned subtraction wraps for pages below
-  // firstPage, rejecting both ranges with a single comparison.
+  // them as uncovered. The unsigned subtraction wraps for pages below
+  // firstPage, rejecting both ranges (and zero-page maps) with a single
+  // comparison.
   u64 firstPage = meta->firstPage;
+  u32 numPages  = meta->numPages & STACK_DELTA_META_NUM_PAGES_MASK;
   u64 page      = offset >> STACK_DELTA_PAGE_BITS;
-  u32 ruleBase  = 1 + meta->numPages;
-  if (page - firstPage >= meta->numPages) {
-    goto stack_delta_invalid;
+  u32 ruleBase  = 1 + numPages;
+  if (page - firstPage >= numPages) {
+    goto stack_delta_uncovered;
   }
   u32 pageIdx              = (u32)(page - firstPage) + 1;
   StackDeltaPageDesc *desc = bpf_map_lookup_elem(inner_map, &pageIdx);
@@ -126,8 +129,8 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
   // the PC is below all own deltas of the page, in which case the page
   // descriptor's fallbackInfo carries the covering unwind info, resolved
   // by user space. Delta-free pages use it for the whole page, and the
-  // first page's fallback is STACK_DELTA_INVALID, as the code below its
-  // first delta is not instrumented.
+  // first page's fallback is STACK_DELTA_UNCOVERED, as the code below its
+  // first delta has no unwind info.
   u32 pairIdx     = lo;
   int deltaOffset = 0;
   u32 info        = desc->fallbackInfo;
@@ -156,9 +159,13 @@ get_stack_delta(UnwindState *state, u32 *unwindInfo, StackDeltaExtRule *ext)
   *unwindInfo = info;
 
   if (info == STACK_DELTA_INVALID) {
-  stack_delta_invalid:
     state->error_metric = metricID_UnwindNativeErrStackDeltaInvalid;
     return ERR_NATIVE_STACK_DELTA_INVALID;
+  }
+  if (info == STACK_DELTA_UNCOVERED) {
+  stack_delta_uncovered:
+    state->error_metric = metricID_UnwindNativeErrStackDeltaUncovered;
+    return ERR_NATIVE_STACK_DELTA_UNCOVERED;
   }
   if (info == STACK_DELTA_STOP) {
     increment_metric(metricID_UnwindNativeStackDeltaStop);

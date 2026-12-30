@@ -191,12 +191,37 @@ func (mgr *ExecutableInfoManager) AddOrIncRef(fileID host.FileID,
 			Data:     interpData,
 			LibcInfo: libcInfo,
 		},
+		fileName:   libpf.Intern(elfRef.FileName()),
 		numEntries: numEntries,
 		rc:         1,
 	}
 	state.executables[fileID] = info
 
 	return info.ExecutableInfo, nil
+}
+
+// ReportUncoveredFile logs a diagnostic warning at most once per loaded FileID when eBPF
+// encounters a sampled PC without unwind info (STACK_DELTA_UNCOVERED).
+// FileID is the canonical identity; the recorded fileName is descriptive metadata captured
+// on first load and may not be unique if the same binary is mapped from multiple paths.
+// Returns true if a diagnostic was newly reported, false if already reported or unknown.
+func (mgr *ExecutableInfoManager) ReportUncoveredFile(fileID host.FileID) bool {
+	state := mgr.state.WLock()
+	defer mgr.state.WUnlock(&state)
+
+	info, ok := state.executables[fileID]
+	if !ok {
+		log.Debugf("Uncovered unwind region reported for unknown/unloaded FileID 0x%016x", uint64(fileID))
+		return false
+	}
+	if info.uncoveredReported {
+		return false
+	}
+	info.uncoveredReported = true
+	log.Warnf("Executable %q (FileID 0x%016x) contained sample without unwind info. "+
+		"The program likely needs special support or upstream changes to be profiled without trace truncation.",
+		info.fileName, uint64(fileID))
+	return true
 }
 
 // DecRef decrements the reference counter of the executable being tracked.
@@ -356,9 +381,16 @@ func (state *executableInfoManagerState) loadDeltas(
 	intervals *sdtypes.IntervalData,
 ) (uint32, error) {
 	numDeltas := intervals.NumDeltas
-	if numDeltas == 0 {
-		// If no deltas are extracted, cache the result but don't reserve memory in BPF maps.
-		return 0, nil
+	if numDeltas == 0 || len(intervals.Blocks) == 0 {
+		// Publish a minimal 1-entry metadata map (FirstPage=0, NumPages=0) so
+		// get_stack_delta classifies sampled PCs in this executable as
+		// STACK_DELTA_UNCOVERED and latches the once-per-FileID notification.
+		numEntries, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, nil, nil, nil, 0)
+		if err != nil {
+			return 0,
+				fmt.Errorf("failed UpdateExeIDToStackDeltas for FileID %x: %v", fileID, err)
+		}
+		return numEntries, nil
 	}
 
 	// Encode the unwind-info. The page descriptors are built in the same loop:
@@ -402,10 +434,10 @@ func (state *executableInfoManagerState) loadDeltas(
 		if len(pageDescs) == 0 {
 			firstPage, lastPage = page, page
 			// The first page has no covering delta: report the PCs below
-			// its first own delta as invalid (STACK_DELTA_INVALID).
+			// its first own delta as uncovered (STACK_DELTA_UNCOVERED).
 			pageDescs = append(pageDescs, pmebpf.StackDeltaPageDesc{
 				FirstPair:    0,
-				FallbackInfo: uint16(support.DeltaCommandFlag | support.UnwindCommandInvalid),
+				FallbackInfo: uint16(support.DeltaCommandFlag | support.UnwindCommandUncovered),
 			})
 		} else if page != lastPage {
 			closePage()
@@ -458,14 +490,25 @@ func (state *executableInfoManagerState) loadDeltas(
 		if err != nil {
 			return 0, err
 		}
-		// Check if blocks are far apart or last block
-		if blockIndex+1 == len(intervals.Blocks) ||
-			block.End+sdtypes.MinimumGap < intervals.Blocks[blockIndex+1].Start {
-			invalid := uint16(support.DeltaCommandFlag | support.UnwindCommandInvalid)
-			if err := addDelta(block.End, invalid, sdtypes.UnwindInfoInvalid, false); err != nil {
+		// Check if blocks are far apart or last block.
+		hasNext := blockIndex+1 < len(intervals.Blocks)
+		if !hasNext || (block.End < intervals.Blocks[blockIndex+1].Start &&
+			intervals.Blocks[blockIndex+1].Start-block.End > sdtypes.MinimumGap) {
+			// Add stack delta marking uncovered region after the block.
+			uncovered := uint16(support.DeltaCommandFlag | support.UnwindCommandUncovered)
+			if err := addDelta(block.End, uncovered, sdtypes.UnwindInfoUncovered, false); err != nil {
 				return 0, err
 			}
 		}
+	}
+
+	if len(pageDescs) == 0 {
+		numEntries, err := state.ebpf.UpdateExeIDToStackDeltas(fileID, nil, nil, nil, 0)
+		if err != nil {
+			return 0,
+				fmt.Errorf("failed UpdateExeIDToStackDeltas for FileID %x: %v", fileID, err)
+		}
+		return numEntries, nil
 	}
 
 	// Close the last page. FirstPair values stay relative to the start of
@@ -537,6 +580,11 @@ func (state *executableInfoManagerState) unloadDeltas(fileID host.FileID, numEnt
 type entry struct {
 	// ExecutableInfo is the public portion of the EIM entry.
 	ExecutableInfo
+	// fileName is an interned descriptive path captured on first AddOrIncRef for diagnostics.
+	fileName libpf.String
+	// uncoveredReported tracks whether an uncovered-gap diagnostic has already been
+	// logged for this loaded FileID (protected by mgr.state mutex).
+	uncoveredReported bool
 	// numEntries is the size of the stack delta map, or zero if there is none.
 	numEntries uint32
 	// rc determines in how many processes this executable is currently loaded.

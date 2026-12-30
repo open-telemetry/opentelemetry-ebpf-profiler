@@ -17,6 +17,7 @@ import (
 	"github.com/cilium/ebpf/perf"
 	"github.com/cilium/ebpf/ringbuf"
 
+	"go.opentelemetry.io/ebpf-profiler/host"
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	"go.opentelemetry.io/ebpf-profiler/process"
@@ -71,15 +72,35 @@ func (t *Tracer) handleGenericPID() {
 	}
 }
 
+// handleUncoveredFile forwards an eBPF-reported uncovered FileID directly to
+// processManager for synchronized deduplication and diagnostic logging.
+// No intermediate Go channel is used, avoiding silent drops after eBPF sets its
+// per-file latch. Logging occurs at most once per loaded FileID.
+func (t *Tracer) handleUncoveredFile(data []byte) {
+	if len(data) < int(unsafe.Sizeof(support.UncoveredFileEvent{})) {
+		log.Errorf("Received truncated UncoveredFileEvent (%d bytes)", len(data))
+		return
+	}
+	ev := (*support.UncoveredFileEvent)(unsafe.Pointer(&data[0]))
+	if t.processManager != nil {
+		t.processManager.ReportUncoveredFile(host.FileID(ev.ExeID))
+	}
+}
+
 // triggerReportEvent is a trigger function for the eBPF map report_events. It is
 // called for every event that is received in user space from this map. The underlying
 // C structure in the received data is transformed to a Go structure and the event
 // handler is invoked.
 func (t *Tracer) triggerReportEvent(data []byte) {
+	if len(data) < int(unsafe.Sizeof(support.Event{})) {
+		return
+	}
 	event := (*support.Event)(unsafe.Pointer(&data[0]))
 	switch event.Type {
 	case support.EventTypeGenericPID:
 		t.handleGenericPID()
+	case support.EventTypeUncoveredFile:
+		t.handleUncoveredFile(data)
 	}
 }
 

@@ -170,6 +170,9 @@ typedef enum ErrorCode {
   // Native: The instruction pointer is in a non-executable VMA
   ERR_NATIVE_NON_EXECUTABLE_VMA = 4020,
 
+  // Native: The instruction pointer falls in an uncovered gap with no extracted unwind info
+  ERR_NATIVE_STACK_DELTA_UNCOVERED = 4021,
+
   // V8: Encountered a bad frame pointer during V8 unwinding
   ERR_V8_BAD_FP = 5000,
 

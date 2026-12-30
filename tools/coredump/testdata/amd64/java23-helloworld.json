@@ -13,7 +13,7 @@
         "libc.so.6+0x2958f",
         "libc.so.6+0x2963f",
         "java+0xb74",
-        "<unwinding aborted due to error native_stack_delta_invalid>"
+        "<unwinding aborted due to error native_stack_delta_uncovered>"
       ]
     },
     {

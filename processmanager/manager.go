@@ -409,6 +409,12 @@ func (pm *ProcessManager) UnloadUnusedExecutables() error {
 	return pm.eim.CleanupUnused(0)
 }
 
+// ReportUncoveredFile forwards an uncovered-gap diagnostic for fileID to the
+// ExecutableInfoManager for synchronized deduplication and logging.
+func (pm *ProcessManager) ReportUncoveredFile(fileID host.FileID) bool {
+	return pm.eim.ReportUncoveredFile(fileID)
+}
+
 // copyAndValidateTrace copies a raw record into a pooled trace event and
 // validates it; a returned error indicates a layout-breaking record.
 func (pm *ProcessManager) copyAndValidateTrace(raw []byte) (*traceEvent, error) {

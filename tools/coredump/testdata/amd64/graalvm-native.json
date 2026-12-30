@@ -5,7 +5,7 @@
       "lwp": 3327417,
       "frames": [
         "hellograal+0x8a1202",
-        "<unwinding aborted due to error native_stack_delta_invalid>"
+        "<unwinding aborted due to error native_stack_delta_uncovered>"
       ]
     },
     {
@@ -14,7 +14,7 @@
         "libc.so.6+0x899d9",
         "libc.so.6+0x8c1cf",
         "hellograal+0x4a8886",
-        "<unwinding aborted due to error native_stack_delta_invalid>"
+        "<unwinding aborted due to error native_stack_delta_uncovered>"
       ]
     }
   ],
