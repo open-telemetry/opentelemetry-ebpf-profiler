@@ -25,7 +25,6 @@ const maxInlinedScopes = 64
 // chasing the pointers in the ConstantPool and other dynamic parts.
 type hotspotMethod struct {
 	sourceFileName libpf.String
-	objectID       libpf.FileID
 	methodName     libpf.String
 	bytecodeSize   uint16
 	startLineNo    uint16
