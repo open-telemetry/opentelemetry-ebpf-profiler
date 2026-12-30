@@ -34,14 +34,7 @@ import (
 var (
 	errInterpretedMethodEvicted = errors.New("interpreted method evicted since eBPF snapshot")
 	errJITInfoEvicted           = errors.New("JIT info evicted since eBPF snapshot")
-)
-
-type methodCheckMode uint8
-
-const (
-	methodCheckNone methodCheckMode = iota
-	methodCheckValue
-	methodCheckLive
+	errNullConstMethod          = errors.New("invalid Method ptr: null ConstMethod")
 )
 
 // heapRange contains info for an individual heap.
@@ -285,13 +278,12 @@ func (d *hotspotInstance) getStubName(ripOrBci uint32, addr libpf.Address) libpf
 	return name
 }
 
-// getMethod reads and returns the interesting data from "class Method" at given address
-func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32,
-	checkMode methodCheckMode,
-) (*hotspotMethod, error) {
-	cached, ok := d.addrToMethod.Get(addr)
-	if ok && (checkMode == methodCheckNone ||
-		(checkMode == methodCheckValue && cached.constMethodCheck == addrCheck)) {
+// getMethod reads and returns the interesting data from "class Method" at given address,
+// validating it against the ConstMethod pointer check captured by eBPF.
+func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32) (
+	*hotspotMethod, error,
+) {
+	if cached, ok := d.addrToMethod.Get(addr); ok && uint32(cached.constMethod>>3) == addrCheck {
 		return cached, nil
 	}
 	vms := &d.d.Get().vmStructs
@@ -299,18 +291,36 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32,
 	if err != nil {
 		return nil, fmt.Errorf("invalid Method ptr: %w", err)
 	}
-	constMethodCheck := uint32(constMethodAddr >> 3)
-	if checkMode == methodCheckValue && constMethodCheck != addrCheck {
+	if uint32(constMethodAddr>>3) != addrCheck {
 		return nil, errInterpretedMethodEvicted
 	}
-	if checkMode == methodCheckLive {
-		if constMethodAddr == 0 {
-			return nil, errors.New("invalid Method ptr: null ConstMethod")
-		}
-		if ok && cached.constMethodCheck == constMethodCheck {
-			return cached, nil
-		}
+	return d.loadMethod(addr, constMethodAddr)
+}
+
+// getMethodLive validates any cached entry for "class Method" at addr against the live
+// Method._constMethod pointer, reloading it if the Method address was reused.
+func (d *hotspotInstance) getMethodLive(addr libpf.Address) (*hotspotMethod, error) {
+	vms := &d.d.Get().vmStructs
+	constMethodAddr, err := d.rm.ReadPtr(addr + libpf.Address(vms.Method.ConstMethod))
+	if err != nil {
+		return nil, fmt.Errorf("invalid Method ptr: %w", err)
 	}
+	if constMethodAddr == 0 {
+		return nil, errNullConstMethod
+	}
+	if cached, ok := d.addrToMethod.Get(addr); ok && cached.constMethod == constMethodAddr {
+		return cached, nil
+	}
+	return d.loadMethod(addr, constMethodAddr)
+}
+
+func (d *hotspotInstance) loadMethod(addr, constMethodAddr libpf.Address) (
+	*hotspotMethod, error,
+) {
+	if constMethodAddr == 0 {
+		return nil, errNullConstMethod
+	}
+	vms := &d.d.Get().vmStructs
 	constMethod := make([]byte, vms.ConstMethod.Sizeof)
 	if err := d.rm.Read(constMethodAddr, constMethod); err != nil {
 		return nil, fmt.Errorf("invalid ConstMethod ptr: %v", err)
@@ -396,12 +406,12 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32,
 
 	demangledName := demangleJavaMethod(klassName, methodName.String(), signature.String())
 	sym := &hotspotMethod{
-		sourceFileName:   sourceFileName,
-		methodName:       libpf.Intern(demangledName),
-		bytecodeSize:     bytecodeSize,
-		lineTable:        lineTable,
-		startLineNo:      uint16(startLine),
-		constMethodCheck: constMethodCheck,
+		sourceFileName: sourceFileName,
+		methodName:     libpf.Intern(demangledName),
+		bytecodeSize:   bytecodeSize,
+		lineTable:      lineTable,
+		startLineNo:    uint16(startLine),
+		constMethod:    constMethodAddr,
 	}
 	d.addrToMethod.Add(addr, sym)
 	return sym, nil
@@ -445,9 +455,10 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 		return nil, errJITInfoEvicted
 	}
 
-	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method), 0, methodCheckLive)
+	methodAddr := npsr.Ptr(nmethod, vms.Nmethod.Method)
+	method, err := d.getMethodLive(methodAddr)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get JIT Method: %v", err)
+		return nil, fmt.Errorf("failed to get JIT Method: %w", err)
 	}
 
 	// Finally read the associated debug information for this method
@@ -497,6 +508,7 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 
 		jit = &hotspotJITInfo{
 			compileID:  compileID,
+			methodAddr: methodAddr,
 			method:     method,
 			metadata:   scopesData[:scopesDataOff],
 			scopesData: scopesData[scopesDataOff:scopesPcsOff],
@@ -585,6 +597,7 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 
 		jit = &hotspotJITInfo{
 			compileID:  compileID,
+			methodAddr: methodAddr,
 			method:     method,
 			metadata:   metadata,
 			scopesPcs:  immutableData[scopesPcsOff:scopesDataOff],
@@ -945,7 +958,7 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 			FunctionName: stubName,
 		})
 	case support.FrameHotspotInterpreter:
-		method, err1 := d.getMethod(ptr, ptrCheck, methodCheckValue)
+		method, err1 := d.getMethod(ptr, ptrCheck)
 		if err1 != nil {
 			return err1
 		}

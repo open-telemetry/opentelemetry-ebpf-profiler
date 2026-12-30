@@ -24,12 +24,13 @@ const maxInlinedScopes = 64
 // information from Hotspot class Method, the connected class ConstMethod, and
 // chasing the pointers in the ConstantPool and other dynamic parts.
 type hotspotMethod struct {
-	sourceFileName   libpf.String
-	methodName       libpf.String
-	bytecodeSize     uint16
-	startLineNo      uint16
-	constMethodCheck uint32
-	lineTable        []byte
+	sourceFileName libpf.String
+	methodName     libpf.String
+	bytecodeSize   uint16
+	startLineNo    uint16
+	// constMethod is the live JVM ConstMethod* associated with this Method.
+	constMethod libpf.Address
+	lineTable   []byte
 }
 
 // Symbolize generates symbolization information for given hotspot method and
@@ -63,14 +64,39 @@ func (m *hotspotMethod) symbolize(bci uint32, ii *hotspotInstance, frames *libpf
 type hotspotJITInfo struct {
 	// compileID is the global unique id (running number) for this code blob
 	compileID uint32
+	// methodAddr is the JVM Method* address corresponding to method.
+	methodAddr libpf.Address
 	// method contains the Java method data for this JITted instance of it
 	method *hotspotMethod
+	// methods caches resolved inlined methods by 1-based metadata index.
+	methods map[uint32]*hotspotMethod
 	// scopesPcs contains PC (RIP) to inlining scope mapping information
 	scopesPcs []byte
 	// scopesData contains information about inlined scopes
 	scopesData []byte
 	// metadata is the object addresses for the scopes data
 	metadata []byte
+}
+
+func (ji *hotspotJITInfo) resolveMethod(methodIdx uint32, ii *hotspotInstance) (
+	*hotspotMethod, error,
+) {
+	methodPtr := npsr.Ptr(ji.metadata, 8*uint(methodIdx-1))
+	if methodPtr != 0 && methodPtr == ji.methodAddr && ji.method != nil {
+		return ji.method, nil
+	}
+	if method, ok := ji.methods[methodIdx]; ok {
+		return method, nil
+	}
+	method, err := ii.getMethodLive(methodPtr)
+	if err != nil {
+		return nil, err
+	}
+	if ji.methods == nil {
+		ji.methods = make(map[uint32]*hotspotMethod)
+	}
+	ji.methods[methodIdx] = method
+	return method, nil
 }
 
 // Symbolize parses JIT method inlining data and fills in symbolization information
@@ -149,8 +175,7 @@ func (ji *hotspotJITInfo) symbolize(ripDelta int32, ii *hotspotInstance,
 		}
 
 		if methodIdx != 0 {
-			methodPtr := npsr.Ptr(ji.metadata, 8*uint(methodIdx-1))
-			method, err := ii.getMethod(methodPtr, 0, methodCheckNone)
+			method, err := ji.resolveMethod(methodIdx, ii)
 			if err != nil {
 				return err
 			}
