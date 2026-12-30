@@ -228,13 +228,12 @@ func (pm *ProcessManager) attachProbesForMapping(pr process.Process, m *process.
 		if err != nil {
 			log.Errorf("Failed to attach probe for PID %d, mapping %s: %v", pid, m.Path, err)
 		}
-		if !attached {
-			continue
+		if attached {
+			if pm.attachedProbes[pid] == nil {
+				pm.attachedProbes[pid] = make(map[ProbeAttacher]libpf.Void)
+			}
+			pm.attachedProbes[pid][a] = libpf.Void{}
 		}
-		if pm.attachedProbes[pid] == nil {
-			pm.attachedProbes[pid] = make(map[ProbeAttacher]libpf.Void)
-		}
-		pm.attachedProbes[pid][a] = libpf.Void{}
 	}
 }
 
