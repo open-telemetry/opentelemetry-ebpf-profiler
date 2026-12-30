@@ -11,66 +11,6 @@ against the public API in package `tracer` works the same in or out of tree,
 and an out of tree probe does not depend on the review capacity of this
 project.
 
-## Process selection
-
-The profiler samples every process on the host and has no option to select
-which processes are profiled. Filtering in the profiler core was requested and
-discussed several times ([#95], [#358], [#955], [#1009], [#1249], [#1956],
-[#2036]): choosing which PID namespace or which definition of a container to
-use is a long-lasting decision, every filter adds maintenance cost and attack
-surface, and filtering at the reporter level doesn't avoid the unwinding and
-symbolization that happen before it.
-
-A probe can do the selection instead, without changes to the profiler:
-
-1. `samples_per_second: 0` disables the profiler's frequency based sampling.
-2. The probe opens the same perf event as the profiler on every CPU and checks
-   the sampled task in eBPF before calling the collect trampoline. Unselected
-   processes are neither unwound nor synchronized, so no interpreter is
-   attached to them and no remote memory is read.
-3. The probe decides what to select, e.g. from a collector
-   [observer](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/extension/observer)
-   that reports cgroups, containers or pods, and updates its eBPF maps when
-   they change.
-
-```yaml
-extensions:
-  cgroup_observer:
-  oncpu_selector:
-    samples_per_second: 20
-    observers: [cgroup_observer]
-    include:
-      - regexp: otel
-
-receivers:
-  profiling:
-    samples_per_second: 0
-    probes: [oncpu_selector]
-
-service:
-  extensions: [cgroup_observer, oncpu_selector]
-```
-
-Per-process views stay correct with a selection, while host-wide views (e.g.
-% of host CPU) only cover the selected processes. Profiles don't say which
-processes were left out.
-
-[oncpu-selector-probe](https://github.com/rogercoll/ebpf-profiler-oncpu-selector-probe)
-is an example probe that selects processes by cgroup v2 path, driven by a
-cgroup observer.
-
-The selection is not limited to CPU sampling: any probe can check the task in
-eBPF before calling the collect trampoline, e.g. to collect off-CPU or
-allocation stacks only for the selected processes.
-
-[#95]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/95
-[#358]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/358
-[#955]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/955
-[#1009]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/1009
-[#1249]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/1249
-[#1956]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/issues/1956
-[#2036]: https://github.com/open-telemetry/opentelemetry-ebpf-profiler/pull/2036
-
 ## In-tree probes
 
 Every probe in this repository is carried by the maintainers through every
