@@ -129,7 +129,9 @@ process_python_frame(PerCPURecord *record, const PyProcInfo *pyinfo, bool *conti
     if (py_codeobject && tlbc_offset && tlbc_offset <= sizeof(pss->frame) - sizeof(s32))
       tlbc_index = *(s32 *)&pss->frame[tlbc_offset];
 
-    if (tlbc_index == 0) {
+    if (tlbc_index < 0) {
+      tlbc_index = 0;
+    } else if (tlbc_index == 0) {
       s64 instr_diff = (s64)prev_instr - (s64)py_codeobject - pyinfo->PyCodeObject_sizeof;
       if (instr_diff < -2 || instr_diff > 0x10000000)
         instr_diff = -2;
@@ -190,8 +192,8 @@ process_python_frame(PerCPURecord *record, const PyProcInfo *pyinfo, bool *conti
 
 push_frame:
   DEBUG_PRINT("Pushing Python %lx %lu", file_id, lineno);
-  ErrorCode error = push_python(
-    &record->state, trace, file_id, lineno, tlbc_index > 0 ? (u32)tlbc_index : 0, prev_instr);
+  ErrorCode error =
+    push_python(&record->state, trace, file_id, lineno, (u32)tlbc_index, prev_instr);
   if (error) {
     DEBUG_PRINT("failed to push python frame");
     return error;
