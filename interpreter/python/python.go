@@ -662,11 +662,17 @@ const (
 
 func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, copyIndex uint64) uint32 {
 	vms := &p.d.vmStructs
-	arrayOffset := libpf.Address(vms.ThreadLocalBytecode.CodeArray)
-	if arrayOffset == 0 {
+	sizeOffset := vms.PyVarObject.ObSize
+	arrayOffset := uint(vms.ThreadLocalBytecode.CodeArray)
+	if arrayOffset <= sizeOffset {
 		return unknownBytecodeIndex
 	}
-	array := p.rm.Ptr(code + arrayOffset)
+	cobj := make([]byte, arrayOffset-sizeOffset+8)
+	if err := p.rm.Read(code+libpf.Address(sizeOffset), cobj); err != nil {
+		return unknownBytecodeIndex
+	}
+	units := npsr.Uint64(cobj, 0)
+	array := npsr.Ptr(cobj, arrayOffset-sizeOffset) - p.rm.Bias
 	if array == 0 {
 		return unknownBytecodeIndex
 	}
@@ -675,7 +681,6 @@ func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, cop
 		return unknownBytecodeIndex
 	}
 	base := p.rm.Ptr(array + libpf.Address((copyIndex+1)*8))
-	units := p.rm.Uint64(code + libpf.Address(vms.PyVarObject.ObSize))
 	delta := uint64(instr - base)
 	bytecodeIndex := delta / 2
 	if base == 0 || delta&1 != 0 || bytecodeIndex >= units || delta > 0x10000000 {
