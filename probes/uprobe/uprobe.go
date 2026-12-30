@@ -33,6 +33,7 @@ import (
 	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
 	"go.opentelemetry.io/ebpf-profiler/reporter/samples"
 	"go.opentelemetry.io/ebpf-profiler/tracer"
+	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
 const progName = "kprobe__generic"
@@ -62,7 +63,8 @@ type probe struct {
 
 	mu       sync.Mutex
 	unloaded bool
-	links    map[libpf.PID][]link.Link
+	// A uprobe fires for every mapping of a file. A second link counts events twice.
+	links map[libpf.PID]map[util.OnDiskFileIdentifier]link.Link
 }
 
 func (p *probe) String() string {
@@ -76,7 +78,7 @@ func New(cfg Config) (tracer.Probe, error) {
 	return &probe{
 		target: cfg.Target,
 		symbol: cfg.Symbol,
-		links:  make(map[libpf.PID][]link.Link),
+		links:  make(map[libpf.PID]map[util.OnDiskFileIdentifier]link.Link),
 	}, nil
 }
 
@@ -153,6 +155,17 @@ func (p *probe) Attach(pr process.Process, mapping *process.RawMapping,
 	_ libpf.FileID, _ *pfelf.Reference,
 ) error {
 	pid := pr.PID()
+	odfi := mapping.GetOnDiskFileIdentifier()
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.unloaded {
+		return nil
+	}
+	if _, ok := p.links[pid][odfi]; ok {
+		return nil
+	}
+
 	mappingFile, err := pr.OpenMappingFile(mapping)
 	if err != nil {
 		return fmt.Errorf("%s: open mapping %s: %w", p, mapping.Path, err)
@@ -175,14 +188,10 @@ func (p *probe) Attach(pr process.Process, mapping *process.RawMapping,
 		return fmt.Errorf("%s: attach to PID %d: %w", p, pid, err)
 	}
 
-	p.mu.Lock()
-	if p.unloaded {
-		p.mu.Unlock()
-		// closing link due to unloaded probe
-		return lnk.Close()
+	if p.links[pid] == nil {
+		p.links[pid] = make(map[util.OnDiskFileIdentifier]link.Link)
 	}
-	p.links[pid] = append(p.links[pid], lnk)
-	p.mu.Unlock()
+	p.links[pid][odfi] = lnk
 	return nil
 }
 
