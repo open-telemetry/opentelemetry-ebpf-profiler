@@ -888,11 +888,6 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 			version, p.version>>8, p.version&0xff)
 	}
 
-	freeThreaded := readUint64(2)
-	if freeThreaded > 1 {
-		return fmt.Errorf("invalid CPython free_threaded flag: %d", freeThreaded)
-	}
-
 	// eBPF reads 128 frame bytes. f_executable may be at offset 0.
 	threadFrame := readUint64(currentFrameOffset)
 	previous, executable := readUint64(frameOffset+1), readUint64(frameOffset+2)
@@ -915,7 +910,10 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 	vms.PyVarObject.ObSize = uint(sizeOffset)
 	vms.PyASCIIObject.Data = uint(asciiBytes)
 
-	if freeThreaded == 1 {
+	switch freeThreaded := readUint64(2); freeThreaded {
+	case 0:
+		return nil
+	case 1:
 		// Free-threaded builds add 16 bytes to the object header.
 		vms.PyTypeObject.BasicSize += 16
 		vms.PyTypeObject.Members += 16
@@ -928,6 +926,8 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 			vms.ThreadLocalBytecode.Index = uint8(index)
 			vms.ThreadLocalBytecode.CodeArray = uint8(array)
 		}
+	default:
+		return fmt.Errorf("invalid CPython free_threaded flag: %d", freeThreaded)
 	}
 	return nil
 }
