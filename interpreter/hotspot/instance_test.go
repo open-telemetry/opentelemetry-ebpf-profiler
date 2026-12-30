@@ -390,32 +390,172 @@ func TestGetMethodPtrCheck(t *testing.T) {
 	ii := instance.(*hotspotInstance)
 
 	// 1. Cold load populates the cache and resolves Old.m.
-	got, err := ii.getMethod(methodAddr, oldCheck)
+	got, err := ii.getMethod(methodAddr, oldCheck, methodCheckValue)
 	require.NoError(t, err)
 	assert.Equal(t, "void Old.m()", got.methodName.String())
 
 	// 2. Matching ptrCheck hits cache with zero remote reads.
 	cr.reads = 0
-	hit, err := ii.getMethod(methodAddr, oldCheck)
+	hit, err := ii.getMethod(methodAddr, oldCheck, methodCheckValue)
 	require.NoError(t, err)
 	assert.Same(t, got, hit)
 	assert.Zero(t, cr.reads)
 
 	// 3. Method* reuse reloads New.m when live ConstMethod matches the new ptrCheck.
 	putMethod(newConstMethodAddr, newCpoolAddr, newKlassAddr, newKlassSym)
-	reloaded, err := ii.getMethod(methodAddr, newCheck)
+	reloaded, err := ii.getMethod(methodAddr, newCheck, methodCheckValue)
 	require.NoError(t, err)
 	assert.Equal(t, "void New.m()", reloaded.methodName.String())
 
 	// 4. Stale ptrCheck is rejected without evicting the valid live cache entry.
-	_, err = ii.getMethod(methodAddr, oldCheck)
-	require.Error(t, err)
+	_, err = ii.getMethod(methodAddr, oldCheck, methodCheckValue)
+	require.ErrorIs(t, err, errInterpretedMethodEvicted)
 	cr.reads = 0
-	stillCached, err := ii.getMethod(methodAddr, newCheck)
+	stillCached, err := ii.getMethod(methodAddr, newCheck, methodCheckValue)
 	require.NoError(t, err)
 	assert.Same(t, reloaded, stillCached)
-	unchecked, err := ii.getMethod(methodAddr, 0)
+	unchecked, err := ii.getMethod(methodAddr, 0, methodCheckNone)
 	require.NoError(t, err)
 	assert.Same(t, reloaded, unchecked)
 	assert.Zero(t, cr.reads)
+}
+
+func TestGetJITInfoRefreshesReusedMethod(t *testing.T) {
+	const (
+		methodAddr         = 0x40
+		constMethodOffset  = 8
+		oldConstMethodAddr = 0x100
+		newConstMethodAddr = 0x180
+		oldCpoolAddr       = 0x200
+		newCpoolAddr       = 0x280
+		oldKlassAddr       = 0x300
+		newKlassAddr       = 0x340
+		oldKlassSym        = 0x400
+		newKlassSym        = 0x480
+		methodSym          = 0x500
+		sigSym             = 0x580
+		nmethodAddr        = 0x600
+		oldCheck           = uint32(oldConstMethodAddr >> 3)
+	)
+
+	mem := make([]byte, 2048)
+	putSym := func(addr int, s string) {
+		binary.LittleEndian.PutUint16(mem[addr:], uint16(len(s)))
+		copy(mem[addr+2:], s)
+	}
+	putMethod := func(cmAddr, cpoolAddr, klassAddr, klassSym int) {
+		binary.LittleEndian.PutUint64(mem[methodAddr+constMethodOffset:], uint64(cmAddr))
+		binary.LittleEndian.PutUint64(mem[cmAddr:], uint64(cpoolAddr))
+		binary.LittleEndian.PutUint16(mem[cmAddr+8:], 1)
+		binary.LittleEndian.PutUint16(mem[cmAddr+10:], 2)
+		binary.LittleEndian.PutUint64(mem[cpoolAddr:], uint64(klassAddr))
+		binary.LittleEndian.PutUint64(mem[cpoolAddr+24+8:], methodSym)
+		binary.LittleEndian.PutUint64(mem[cpoolAddr+24+16:], sigSym)
+		binary.LittleEndian.PutUint64(mem[klassAddr:], uint64(klassSym))
+	}
+	putNmethod := func(compileID uint32) {
+		binary.LittleEndian.PutUint32(mem[nmethodAddr:], compileID)
+		binary.LittleEndian.PutUint64(mem[nmethodAddr+8:], methodAddr)
+		binary.LittleEndian.PutUint32(mem[nmethodAddr+16:], 32)
+		binary.LittleEndian.PutUint32(mem[nmethodAddr+20:], 32)
+		binary.LittleEndian.PutUint32(mem[nmethodAddr+24:], 32)
+		binary.LittleEndian.PutUint32(mem[nmethodAddr+28:], 32)
+	}
+	putSym(oldKlassSym, "Old")
+	putSym(newKlassSym, "New")
+	putSym(methodSym, "m")
+	putSym(sigSym, "()V")
+	putMethod(oldConstMethodAddr, oldCpoolAddr, oldKlassAddr, oldKlassSym)
+
+	id := hotspotData{}
+	_, err := id.GetOrInit(func() (hotspotVMData, error) {
+		v := hotspotVMData{}
+		v.version = 0x11000000 // JDK 17 (< 23)
+		v.nmethodUsesOffsets = 1
+		v.vmStructs.Method.ConstMethod = constMethodOffset
+		v.vmStructs.ConstMethod.Sizeof = 16
+		v.vmStructs.ConstMethod.NameIndex = 8
+		v.vmStructs.ConstMethod.SignatureIndex = 10
+		v.vmStructs.ConstMethod.CodeSize = 12
+		v.vmStructs.ConstMethod.Flags = 14
+		v.vmStructs.ConstantPool.Sizeof = 24
+		v.vmStructs.ConstantPool.SourceFileNameIndex = 8
+		v.vmStructs.InstanceKlass.Sizeof = 16
+		v.vmStructs.Symbol.Body = 2
+		v.vmStructs.Nmethod.Sizeof = 32
+		v.vmStructs.Nmethod.CompileID = 0
+		v.vmStructs.Nmethod.Method = 8
+		v.vmStructs.Nmethod.MetadataOffset = 16
+		v.vmStructs.Nmethod.ScopesDataOffset = 20
+		v.vmStructs.Nmethod.ScopesPcsOffset = 24
+		v.vmStructs.Nmethod.DependenciesOffset = 28
+		return v, nil
+	})
+	require.NoError(t, err)
+
+	cr := &countingReaderAt{r: bytes.NewReader(mem)}
+	instance, err := id.Attach(nil, 0, 0, remotememory.RemoteMemory{ReaderAt: cr})
+	require.NoError(t, err)
+	ii := instance.(*hotspotInstance)
+
+	// Load Old.m into addrToMethod[methodAddr].
+	oldMethod, err := ii.getMethod(methodAddr, oldCheck, methodCheckValue)
+	require.NoError(t, err)
+	assert.Equal(t, "void Old.m()", oldMethod.methodName.String())
+
+	// 1. Overwrite Method* with New.m and load an nmethod referencing methodAddr.
+	// Track reads of Method._constMethod to ensure it is read only once.
+	putMethod(newConstMethodAddr, newCpoolAddr, newKlassAddr, newKlassSym)
+	putNmethod(1)
+	constMethodPtrOff := int64(methodAddr + constMethodOffset)
+	var constMethodPtrReads int
+	ii.rm = remotememory.RemoteMemory{ReaderAt: &offsetCountingReaderAt{
+		ReaderAt: cr,
+		target:   constMethodPtrOff,
+		count:    &constMethodPtrReads,
+	}}
+
+	jit, err := ii.getJITInfo(nmethodAddr, 1)
+	require.NoError(t, err)
+	assert.Equal(t, "void New.m()", jit.method.methodName.String())
+	assert.Equal(t, 1, constMethodPtrReads, "Method._constMethod should be read exactly once")
+	cached, ok := ii.addrToMethod.Get(methodAddr)
+	require.True(t, ok)
+	assert.Same(t, jit.method, cached)
+	assert.Equal(t, "void New.m()", cached.methodName.String())
+
+	// 2. Subsequent getJITInfo with same compileID hits cache with zero remote reads.
+	cr.reads = 0
+	jitHit, err := ii.getJITInfo(nmethodAddr, 1)
+	require.NoError(t, err)
+	assert.Same(t, jit, jitHit)
+	assert.Zero(t, cr.reads)
+
+	// 3. Recompile (compileID = 2, same New.m) validates live Method._constMethod and
+	// returns the same cached *hotspotMethod without reloading ConstMethod/cpool/klass.
+	putNmethod(2)
+	cr.reads = 0
+	jitRecompiled, err := ii.getJITInfo(nmethodAddr, 2)
+	require.NoError(t, err)
+	assert.Same(t, cached, jitRecompiled.method)
+	// Reads: 1 for nmethod, 1 for Method._constMethod, 1 for nmethod metadata/scopes (0 bytes).
+	assert.Equal(t, 3, cr.reads)
+
+	// 4. Zeroed Method._constMethod under methodCheckLive does not return stale cache.
+	binary.LittleEndian.PutUint64(mem[methodAddr+constMethodOffset:], 0)
+	_, err = ii.getMethod(methodAddr, 0, methodCheckLive)
+	require.Error(t, err)
+}
+
+type offsetCountingReaderAt struct {
+	io.ReaderAt
+	target int64
+	count  *int
+}
+
+func (o *offsetCountingReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off == o.target {
+		*o.count++
+	}
+	return o.ReaderAt.ReadAt(p, off)
 }

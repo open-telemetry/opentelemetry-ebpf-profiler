@@ -33,6 +33,19 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
+var (
+	errInterpretedMethodEvicted = errors.New("interpreted method evicted since eBPF snapshot")
+	errJITInfoEvicted           = errors.New("JIT info evicted since eBPF snapshot")
+)
+
+type methodCheckMode uint8
+
+const (
+	methodCheckNone methodCheckMode = iota
+	methodCheckValue
+	methodCheckLive
+)
+
 // heapRange contains info for an individual heap.
 type heapRange struct {
 	codeStart, codeEnd     libpf.Address
@@ -275,11 +288,13 @@ func (d *hotspotInstance) getStubName(ripOrBci uint32, addr libpf.Address) libpf
 }
 
 // getMethod reads and returns the interesting data from "class Method" at given address
-func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32) (*hotspotMethod, error) {
-	if value, ok := d.addrToMethod.Get(addr); ok {
-		if addrCheck == 0 || value.constMethodCheck == addrCheck {
-			return value, nil
-		}
+func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32,
+	checkMode methodCheckMode,
+) (*hotspotMethod, error) {
+	cached, ok := d.addrToMethod.Get(addr)
+	if ok && (checkMode == methodCheckNone ||
+		(checkMode == methodCheckValue && cached.constMethodCheck == addrCheck)) {
+		return cached, nil
 	}
 	vms := &d.d.Get().vmStructs
 	constMethodAddr, err := d.rm.ReadPtr(addr + libpf.Address(vms.Method.ConstMethod))
@@ -287,8 +302,16 @@ func (d *hotspotInstance) getMethod(addr libpf.Address, addrCheck uint32) (*hots
 		return nil, fmt.Errorf("invalid Method ptr: %w", err)
 	}
 	constMethodCheck := uint32(constMethodAddr >> 3)
-	if addrCheck != 0 && constMethodCheck != addrCheck {
-		return nil, errors.New("interpreted method evicted since eBPF snapshot")
+	if checkMode == methodCheckValue && constMethodCheck != addrCheck {
+		return nil, errInterpretedMethodEvicted
+	}
+	if checkMode == methodCheckLive {
+		if constMethodAddr == 0 {
+			return nil, errors.New("invalid Method ptr: null ConstMethod")
+		}
+		if ok && cached.constMethodCheck == constMethodCheck {
+			return cached, nil
+		}
 	}
 	constMethod := make([]byte, vms.ConstMethod.Sizeof)
 	if err := d.rm.Read(constMethodAddr, constMethod); err != nil {
@@ -461,10 +484,10 @@ func (d *hotspotInstance) getJITInfo(addr libpf.Address, addrCheck uint32) (
 	// vs. when the pointer was captured by eBPF.
 	compileID := npsr.Uint32(nmethod, vms.Nmethod.CompileID)
 	if compileID != addrCheck {
-		return nil, errors.New("JIT info evicted since eBPF snapshot")
+		return nil, errJITInfoEvicted
 	}
 
-	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method), 0)
+	method, err := d.getMethod(npsr.Ptr(nmethod, vms.Nmethod.Method), 0, methodCheckLive)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get JIT Method: %v", err)
 	}
@@ -964,7 +987,7 @@ func (d *hotspotInstance) Symbolize(ef libpf.EbpfFrame, frames *libpf.Frames, _ 
 			FunctionName: stubName,
 		})
 	case support.FrameHotspotInterpreter:
-		method, err1 := d.getMethod(ptr, ptrCheck)
+		method, err1 := d.getMethod(ptr, ptrCheck, methodCheckValue)
 		if err1 != nil {
 			return err1
 		}
