@@ -112,14 +112,14 @@ func TestOTelMetrics(t *testing.T) {
 		{IDELFInfoCacheHit, 33},
 		{IDELFInfoCacheMiss, 55},
 		{IDUnwindCallInterpreter, 0}, // zero-valued counter, dropped
-		{IDUnwindInfoArraySize, 7},
+		{IDNumExeIDLoadedToEBPF, 7},
 	})
 	flush()
 
 	// Counters accumulate, gauges report the last recorded value.
 	AddSlice([]Metric{
 		{IDELFInfoCacheHit, 10},
-		{IDUnwindInfoArraySize, 3},
+		{IDNumExeIDLoadedToEBPF, 3},
 	})
 	flush()
 
@@ -159,7 +159,7 @@ func TestOTelMetrics(t *testing.T) {
 		Metrics: []metricdata.Metrics{
 			counter(IDELFInfoCacheHit, 43),
 			counter(IDELFInfoCacheMiss, 55),
-			gauge(IDUnwindInfoArraySize, 3),
+			gauge(IDNumExeIDLoadedToEBPF, 3),
 		},
 	}
 	metricdatatest.AssertEqual(t, want, rm.ScopeMetrics[0],

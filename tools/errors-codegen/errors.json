@@ -295,7 +295,7 @@
   {
     "id": 4015,
     "name": "native_bad_unwind_info_index",
-    "description": "Native: Encountered an invalid unwind_info_array index"
+    "description": "Native: Encountered an invalid stack delta rule index"
   },
   {
     "id": 4016,

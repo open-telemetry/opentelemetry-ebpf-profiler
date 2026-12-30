@@ -4,7 +4,6 @@
 package reporter
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -236,24 +235,54 @@ func TestReportTraceEventDerivesValuesEagerly(t *testing.T) {
 	}
 }
 
+// A rejected event must leave the tree as it was. It must not add a resource,
+// replace resource attributes or add an empty profile type.
 func TestReportTraceEventRejectsWrongValueCount(t *testing.T) {
-	reporter := createTestBaseReporter(t, nil)
+	width := 2
 	profileType := &samples.TypeMetadata{
 		SampleTypes: []samples.SampleType{
 			{Type: "space", Unit: "bytes"},
 			{Type: "objects", Unit: "count"},
 		},
-		AppendValues: func(dst []int64, meta *samples.TraceEventMeta) []int64 {
-			return append(dst, int64(meta.ContextValues[0]))
+		ReportValues: true,
+		AppendValues: func(dst []int64, _ *samples.TraceEventMeta) []int64 {
+			for range width {
+				dst = append(dst, 7)
+			}
+			return dst
 		},
 	}
-	meta := &samples.TraceEventMeta{
-		ProfileType:   profileType,
-		ContextValues: []uint64{42},
+	otherType := *profileType
+
+	reporter := createTestBaseReporter(t, nil)
+	trace := singleNativeFrameTrace()
+	accepted := baseMetaWithResourceAttrs(serviceAttrs("svc"))
+	accepted.ProfileType = profileType
+	require.NoError(t, reporter.ReportTraceEvent(trace, accepted))
+
+	width = 1
+	newResource := *accepted
+	newResource.PID++
+	knownSample := *accepted
+	knownSample.ResourceAttrs = serviceAttrs("other")
+	newProfileType := knownSample
+	newProfileType.ProfileType = &otherType
+	for _, meta := range []*samples.TraceEventMeta{&newResource, &knownSample, &newProfileType} {
+		err := reporter.ReportTraceEvent(trace, meta)
+		require.ErrorContains(t, err, "appended 1 values, expected 2")
 	}
 
-	err := reporter.ReportTraceEvent(singleNativeFrameTrace(), meta)
-	require.ErrorContains(t, err, "appended 1 values, expected 2")
+	treePtr := reporter.traceEvents.RLock()
+	defer reporter.traceEvents.RUnlock(&treePtr)
+	assert.NotContains(t, *treePtr, newResource.ResourceKey())
+	rtp := (*treePtr)[accepted.ResourceKey()]
+	assert.Equal(t, accepted.ResourceAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
+	assert.Len(t, rtp.Events, 1)
+	require.Len(t, rtp.Events[profileType], 1)
+	for _, events := range rtp.Events[profileType] {
+		assert.Len(t, events.Timestamps, 1)
+		assert.Equal(t, []int64{7, 7}, events.Values)
+	}
 }
 
 func TestReportTraceEventWithoutContextValues(t *testing.T) {
@@ -555,7 +584,7 @@ func (p *testSnapshotSource) ProduceSnapshots() []samples.SnapshotProfile {
 }
 
 // TestMergeSnapshots makes sure that mergeSnapshots puts snapshot rows into the
-// tree with the correct keys, values and resource metadata.
+// Snapshots of the tree with the correct keys, values and resource metadata.
 func TestMergeSnapshots(t *testing.T) {
 	resourceKey := samples.ResourceKey{
 		PID:            42,
@@ -628,7 +657,7 @@ func TestMergeSnapshots(t *testing.T) {
 					Events:        make(map[*samples.TypeMetadata]samples.SampleToEvents),
 				},
 			},
-			profileType: profileTypeSampling,
+			profileType: profileTypeOffCPU,
 			rows: []samples.SnapshotSample{
 				row(samples.SnapshotSample{
 					EnvVars:       snapshotEnvVars,
@@ -638,6 +667,26 @@ func TestMergeSnapshots(t *testing.T) {
 			want:              map[samples.SampleKey][]int64{{Hash: hash}: {1}},
 			wantEnvVars:       eventEnvVars,
 			wantResourceAttrs: serviceAttrs("event-service"),
+		},
+		"same key adds up": {
+			profileType: inuse,
+			rows: []samples.SnapshotSample{
+				row(samples.SnapshotSample{}, 4096, 7),
+				row(samples.SnapshotSample{}, 1024, 3),
+			},
+			want: map[samples.SampleKey][]int64{{Hash: hash}: {5120, 10}},
+		},
+		"rows count without ReportValues": {
+			profileType: profileTypeSampling,
+			rows: []samples.SnapshotSample{
+				row(samples.SnapshotSample{}, 7),
+				row(samples.SnapshotSample{}, 9),
+				row(samples.SnapshotSample{SampleAttrs: gpu0}, 3),
+			},
+			want: map[samples.SampleKey][]int64{
+				{Hash: hash}: {2},
+				{Hash: hash, SampleAttrs: gpu0.Equivalent()}: {1},
+			},
 		},
 		"spans stay apart": {
 			profileType: profileTypeOffCPU,
@@ -660,10 +709,10 @@ func TestMergeSnapshots(t *testing.T) {
 				row(samples.SnapshotSample{SampleAttrs: attribute.NewSet()}, 2),
 			},
 			want: map[samples.SampleKey][]int64{
-				{Hash: hash, SampleAttrs: gpu0.Equivalent()}: {10, 5},
+				{Hash: hash, SampleAttrs: gpu0.Equivalent()}: {15},
 				{Hash: hash, SampleAttrs: gpu1.Equivalent()}: {20},
 				// An empty set and the zero set share the zero key.
-				{Hash: hash}: {1, 2},
+				{Hash: hash}: {3},
 			},
 		},
 	}
@@ -680,24 +729,21 @@ func TestMergeSnapshots(t *testing.T) {
 			if tree == nil {
 				tree = make(samples.TraceEventsTree)
 			}
-			ts := time.Unix(1700, 0)
-			reporter.mergeSnapshots(tree, ts)
+			reporter.mergeSnapshots(tree)
 
 			rtp, ok := tree[resourceKey]
 			require.True(t, ok, "no resource entry for the snapshot")
 			assert.Equal(t, tt.wantEnvVars, rtp.EnvVars)
 			assert.Equal(t, tt.wantResourceAttrs.Equivalent(), rtp.ResourceAttrs.Equivalent())
+			assert.Empty(t, rtp.Events)
 
-			events := rtp.Events[tt.profileType]
+			events := rtp.Snapshots[tt.profileType]
 			require.Len(t, events, len(tt.want))
-			width := len(tt.profileType.SampleTypes)
 			for key, values := range tt.want {
 				ev := events[key]
 				require.NotNil(t, ev, "no events for %+v", key)
 				assert.Equal(t, values, ev.Values)
-				// Each row adds one timestamp, the end of the interval.
-				assert.Equal(t, slices.Repeat([]uint64{uint64(ts.UnixNano())}, len(values)/width),
-					ev.Timestamps)
+				assert.Empty(t, ev.Timestamps)
 				if key.SampleAttrs.Valid() {
 					assert.Equal(t, key.SampleAttrs, ev.SampleAttrs.Equivalent())
 				} else {

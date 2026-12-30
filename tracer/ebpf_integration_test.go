@@ -104,7 +104,9 @@ func attachKernelFrameProbe(t *testing.T, tr *tracer.Tracer) link.Link {
 	require.NoError(t, err)
 	defer restoreRlimit()
 
-	prog, err := cebpf.NewProgram(coll.Programs["tracepoint_integration__sched_switch"])
+	const progName = "tracepoint_integration__sched_switch"
+	require.Contains(t, coll.Programs, progName, "build with -tags integration_ebpf")
+	prog, err := cebpf.NewProgram(coll.Programs[progName])
 	require.NoError(t, err)
 	defer prog.Close()
 

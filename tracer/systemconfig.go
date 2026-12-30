@@ -587,7 +587,7 @@ func stripProgramExtInfos(insns asm.Instructions) {
 
 // loadRodataVars initializes RODATA variables for the eBPF programs.
 func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Config,
-	major, minor uint32, origins *pm.OriginRegistry, out *SysConfigVars,
+	origins *pm.OriginRegistry, out *SysConfigVars,
 ) error {
 	if cfg.FilterMinProcessAge < 0 {
 		return fmt.Errorf("filter minimum process age must be non-negative: %s", cfg.FilterMinProcessAge)
@@ -628,16 +628,6 @@ func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Conf
 		}
 		if err := coll.Variables["target_pid_ns_inode"].Set(targetPIDNamespaceInode); err != nil {
 			return fmt.Errorf("failed to set target_pid_ns_inode: %v", err)
-		}
-	}
-
-	// The Python/native hybrid unwinder's per program loop count defaults to 10
-	// which is the largest that fits the 5.x / 6.0-6.5 verifier. Kernels 6.6+ are
-	// more efficient and can support more, but 6.18's verifier is tighter than
-	// 6.6-6.16; 15 fits the floor across the 6.6+ CI matrix.
-	if major > 6 || (major == 6 && minor >= 6) {
-		if err := coll.Variables["python_frames_per_program"].Set(uint32(15)); err != nil {
-			return fmt.Errorf("failed to set python_frames_per_program: %v", err)
 		}
 	}
 

@@ -1,4 +1,4 @@
-//go:build arm64
+//go:build arm64 && !integration_ebpf
 
 // Copyright The OpenTelemetry Authors
 // SPDX-License-Identifier: Apache-2.0

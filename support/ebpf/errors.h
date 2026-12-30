@@ -152,7 +152,7 @@ typedef enum ErrorCode {
   // Native: The instruction pointer is too small to be valid
   ERR_NATIVE_SMALL_PC = 4014,
 
-  // Native: Encountered an invalid unwind_info_array index
+  // Native: Encountered an invalid stack delta rule index
   ERR_NATIVE_BAD_UNWIND_INFO_INDEX = 4015,
 
   // Native: Code is running in ARM 32-bit compat mode.

@@ -260,9 +260,6 @@ const (
 	// Number of failures to unwind because return address was not found with heuristic
 	IDUnwindHotspotErrInvalidRA = 130
 
-	// Current size of the unwind info array
-	IDUnwindInfoArraySize = 133
-
 	// Number of attempted V8 unwinds
 	IDUnwindV8Attempts = 136
 
@@ -419,9 +416,6 @@ const (
 	// Number of times frame unwinding failed because of LR == 0
 	IDUnwindNativeLr0 = 194
 
-	// Number of times updating an element in unwindInfoArray failed
-	IDUnwindInfoArrayUpdate = 195
-
 	// Number of times updating an element in exeIDToStackDeltas failed
 	IDExeIDToStackDeltasUpdate = 196
 
@@ -533,7 +527,7 @@ const (
 	// Number of times we didn't find an entry for this process in the V8 process info array
 	IDUnwindV8ErrNoProcInfo = 249
 
-	// Number of times an unwind_info_array index was invalid
+	// Number of times a stack delta rule index was invalid
 	IDUnwindNativeErrBadUnwindInfoIndex = 250
 
 	// Number of times batch updating elements in exeIDToStackDeltas failed
@@ -704,6 +698,18 @@ const (
 	// Number of probe events dropped because the per-CPU record was already in use by an in-flight unwind of another probe on the same CPU
 	IDNestedEventDrop = 317
 
+	// Number of failures to read V8 heap objects on the Node.js thread context walk
+	IDUnwindThreadContextNodeErrRead = 318
+
+	// Number of Node.js thread context walks stopped at an inconsistent V8 object. A low rate is expected from races with V8 updating or moving the objects. A sustained rate indicates a V8 layout mismatch
+	IDUnwindThreadContextNodeErrInvalid = 319
+
+	// Number of ELF files rejected for defining more than one thread context export
+	IDThreadContextExportAmbiguous = 320
+
+	// Number of thread context attaches replacing the export of another ELF file in the same process, whether or not of the same name
+	IDThreadContextExportConflict = 321
+
 	// max number of ID values, keep this as *last entry*
-	IDMax = 318
+	IDMax = 322
 )

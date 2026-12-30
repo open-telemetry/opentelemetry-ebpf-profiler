@@ -1,5 +1,7 @@
 // This file contains definitions for the V8 tracer
 
+#pragma once
+
 // V8 constants for the tags. Hard coded to optimize code size and speed.
 // They are unlikely to change, and likely require larger modifications on change.
 
@@ -45,3 +47,25 @@
 #define V8_JSDISPATCH_ENCODED_WORD_OFFSET  8
 // JSDispatchEntry::kObjectPointerShift: Code pointer occupies the high bits.
 #define V8_JSDISPATCH_OBJECT_POINTER_SHIFT 16
+
+#ifndef EBPF_TRACE_HEADER_ONLY
+  #include "bpfdefs.h"
+
+// Check if a V8 tagged value is a heap object pointer.
+static inline EBPF_INLINE bool v8_is_heap_object(uintptr_t maybe_pointer)
+{
+  return (maybe_pointer & V8_HeapObjectTagMask) == V8_HeapObjectTag;
+}
+
+// Check if a V8 tagged value is a SMI.
+static inline EBPF_INLINE bool v8_is_smi(uintptr_t maybe_smi)
+{
+  return (maybe_smi & V8_SmiTagMask) == V8_SmiTag;
+}
+
+// Return the signed value of a V8 SMI.
+static inline EBPF_INLINE s64 v8_smi_value(uintptr_t smi)
+{
+  return (s64)smi >> V8_SmiValueShift;
+}
+#endif

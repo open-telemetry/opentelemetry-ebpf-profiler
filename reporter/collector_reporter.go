@@ -100,7 +100,7 @@ func (r *CollectorReporter) reportProfile(ctx context.Context, skipSnapshots boo
 	// they travel the same export path as event-driven samples. Skip
 	// snapshots after the probes are unloaded.
 	if !skipSnapshots {
-		r.mergeSnapshots(reportedEvents, collectionEndTime)
+		r.mergeSnapshots(reportedEvents)
 	}
 
 	profiles, err := r.pdata.Generate(reportedEvents, r.name, r.version,

@@ -7,12 +7,12 @@
         "libpython3.10.so.1.0+0x126a16",
         "libpython3.10.so.1.0+0x190a07",
         "libpython3.10.so.1.0+0x11e986",
-        "rpartition_test_slow_match_two_characters+2 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:478",
-        "inner+1 in <timeit-src>:3",
-        "timeit+10 in /usr/lib64/python3.10/timeit.py:174",
-        "best+1 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:1399",
-        "main+1 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:1410",
-        "<module>+4 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:5"
+        "rpartition_test_slow_match_two_characters+6 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:482",
+        "inner+4 in <timeit-src>:6",
+        "timeit+14 in /usr/lib64/python3.10/timeit.py:178",
+        "best+3 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:1401",
+        "main+48 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:1457",
+        "<module>+1481 in /home/flehner/src/github.com/python/cpython/Tools/stringbench/stringbench.py:1482"
       ]
     }
   ],

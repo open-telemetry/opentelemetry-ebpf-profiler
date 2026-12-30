@@ -14,6 +14,7 @@ import (
 #include "./ebpf/usdt_defs.h"
 #include "./ebpf/frametypes.h"
 #include "./ebpf/v8_tracer.h"
+#include "./ebpf/nodejs_thread_context_defs.h"
 #include "./ebpf/luajit.h"
 */
 import "C"
@@ -42,6 +43,9 @@ const (
 	FrameFlagPidSpecific   = C.FRAME_FLAG_PID_SPECIFIC
 )
 
+// ProbeOwnedTag is the btf_decl_tag of maps that probes create themselves.
+const ProbeOwnedTag = C.PROBE_OWNED_TAG
+
 const (
 	ProgUnwindStop     = C.PROG_UNWIND_STOP
 	ProgUnwindNative   = C.PROG_UNWIND_NATIVE
@@ -58,9 +62,8 @@ const (
 )
 
 const (
-	DeltaCommandFlag = C.STACK_DELTA_COMMAND_FLAG
-
-	MergeOpcodeNegative = C.MERGEOPCODE_NEGATIVE
+	DeltaCommandFlag       = C.STACK_DELTA_COMMAND_FLAG
+	DeltaIndexExtendedFlag = C.STACK_DELTA_INDEX_EXTENDED_FLAG
 )
 
 const (
@@ -71,8 +74,6 @@ const (
 	SysAnalysisReadMem  = C.SYS_ANALYSIS_READ_MEM
 	SysAnalysisReadTask = C.SYS_ANALYSIS_READ_TASK
 )
-
-const UnwindInfoMaxEntries = C.UNWIND_INFO_MAX_ENTRIES
 
 const (
 	MetricIDBeginCumulative = C.metricID_BeginCumulative
@@ -145,11 +146,12 @@ type StackDelta C.StackDelta
 type StackDeltaPair C.StackDeltaPair
 type StackDeltaMeta C.StackDeltaMeta
 type StackDeltaPageDesc C.StackDeltaPageDesc
+type StackDeltaRule C.StackDeltaRule
 type SystemAnalysis C.SystemAnalysis
 type TSDInfo C.TSDInfo
 type TLSVarInfo C.TLSVarInfo
 type Trace C.Trace
-type UnwindInfo C.UnwindInfo
+type StackDeltaExtRule C.StackDeltaExtRule
 
 type BEAMProcInfo C.BEAMProcInfo
 type GoRuntimeOffsets C.GoRuntimeOffsets
@@ -166,10 +168,17 @@ const (
 	Sizeof_TraceHeader   = C.sizeof_Trace
 	Sizeof_TraceWithData = C.sizeof_Trace + C.sizeof_TraceData
 	Sizeof_GolangLabel   = C.sizeof_GolangLabel
+	Sizeof_NodeThreadCtx = C.sizeof_NodeThreadCtx
 
 	sizeof_PHPProcInfo           = C.sizeof_PHPProcInfo
 	sizeof_RubyProcInfo          = C.sizeof_RubyProcInfo
 	sizeof_ThreadContextProcInfo = C.sizeof_ThreadContextProcInfo
+)
+
+const (
+	// ThreadContextProcInfo schema values from the C header file
+	ThreadCtxSchemaTLSDesc uint8 = C.THREAD_CTX_SCHEMA_TLSDESC
+	ThreadCtxSchemaNodeJS  uint8 = C.THREAD_CTX_SCHEMA_NODEJS
 )
 
 const (
@@ -193,6 +202,13 @@ const (
 	UnwindFlagFrame    uint8 = C.UNWIND_FLAG_FRAME
 	UnwindFlagLeafOnly uint8 = C.UNWIND_FLAG_LEAF_ONLY
 	UnwindFlagDerefCfa uint8 = C.UNWIND_FLAG_DEREF_CFA
+
+	// DeltaRule flags from the C header file
+	DeltaRuleBaseFP uint8 = C.STACK_DELTA_RULE_BASE_FP
+	DeltaRuleFrame  uint8 = C.STACK_DELTA_RULE_FRAME
+	DeltaRuleRALR   uint8 = C.STACK_DELTA_RULE_RA_LR
+
+	DeltaMergeNegative uint8 = C.STACK_DELTA_MERGE_NEGATIVE
 
 	// UnwindCommands from the C header file
 	UnwindCommandInvalid      int32 = C.UNWIND_COMMAND_INVALID
@@ -234,6 +250,17 @@ const (
 	V8DataDeltaMask     = C.V8_DATA_DELTA_MASK
 	V8DataCodeKindShift = C.V8_DATA_CODE_KIND_SHIFT
 	V8DataCodeKindMask  = C.V8_DATA_CODE_KIND_MASK
+
+	NodeTCTaggedSize       = C.NODE_TC_TAGGED_SIZE
+	NodeTCJSMapTableOffset = C.NODE_TC_JSMAP_TABLE_OFFSET
+	NodeTCFixedArrayHeader = C.NODE_TC_FIXED_ARRAY_HEADER
+	NodeTCHashCounts       = C.NODE_TC_HASH_COUNTS
+	NodeTCHashEntrySize    = C.NODE_TC_HASH_ENTRY_SIZE
+	NodeTCHashLoadFactor   = C.NODE_TC_HASH_LOAD_FACTOR
+	NodeTCMaxChain         = C.NODE_TC_MAX_CHAIN
+	NodeTCTestNone         = C.NODE_TC_TEST_NONE
+	NodeTCTestExpected     = C.NODE_TC_TEST_EXPECTED
+	NodeTCTestOther        = C.NODE_TC_TEST_OTHER
 
 	RubyFrameTypeNone     = C.RUBY_FRAME_TYPE_NONE
 	RubyFrameTypeCmeIseq  = C.RUBY_FRAME_TYPE_CME_ISEQ
@@ -354,4 +381,6 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_UnwindThreadContextReadSuccesses:           metrics.IDUnwindThreadContextReadSuccesses,
 	C.metricID_UnwindThreadContextAttrsTruncated:          metrics.IDUnwindThreadContextAttrsTruncated,
 	C.metricID_NestedEventDrop:                            metrics.IDNestedEventDrop,
+	C.metricID_UnwindThreadContextNodeErrRead:             metrics.IDUnwindThreadContextNodeErrRead,
+	C.metricID_UnwindThreadContextNodeErrInvalid:          metrics.IDUnwindThreadContextNodeErrInvalid,
 }

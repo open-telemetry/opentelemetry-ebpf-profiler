@@ -3,7 +3,12 @@
 
 package uprobe
 
-import "testing"
+import (
+	"testing"
+
+	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/process"
+)
 
 func TestConfigValidate(t *testing.T) {
 	tests := []struct {
@@ -40,5 +45,17 @@ func TestConfigValidate(t *testing.T) {
 func TestNewFactory(t *testing.T) {
 	if factory := NewFactory(); factory == nil {
 		t.Fatal("NewFactory returned nil")
+	}
+}
+
+func TestAttachSkipsNonMatchingMapping(t *testing.T) {
+	p := &probe{target: "/usr/lib/libc.so.6"}
+	attached, err := p.Attach(nil, &process.RawMapping{Path: "/usr/lib/libm.so.6"},
+		libpf.FileID{}, nil)
+	if err != nil {
+		t.Fatalf("Attach returned unexpected error: %v", err)
+	}
+	if attached {
+		t.Fatal("Attach returned attached=true for non-matching mapping")
 	}
 }

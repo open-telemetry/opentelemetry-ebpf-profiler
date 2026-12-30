@@ -8,7 +8,6 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/process"
 	"go.opentelemetry.io/ebpf-profiler/remotememory"
-	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
 /*
@@ -40,9 +39,6 @@ type ebpfContext struct {
 
 	// perCPURecord is the ebpf code PerCPURecord
 	perCPURecord unsafe.Pointer
-
-	// unwindInfoArray is the ebpf map unwind_info_array
-	unwindInfoArray unsafe.Pointer
 
 	// pidToPageMapping is the equivalent ebpf map implemented in Go. Special
 	// support is needed to handle the prefix lookup.
@@ -87,7 +83,6 @@ func newEBPFContext(pr process.Process, faultAddresses map[uintptr]int) *ebpfCon
 		exeIDToStackDeltaMaps: make(map[C.u64]stackDeltaMap),
 		maps:                  make(map[unsafe.Pointer]map[any]unsafe.Pointer),
 		perCPURecord:          C.malloc(C.sizeof_PerCPURecord),
-		unwindInfoArray:       C.malloc(C.sizeof_UnwindInfo * C.ulong(support.UnwindInfoMaxEntries)),
 		faultAddresses:        faultAddresses,
 	}
 	ebpfContextMap[ctx.PIDandTGID] = ctx
@@ -114,7 +109,6 @@ func (ec *ebpfContext) delMap(mapPtr unsafe.Pointer, key any) {
 
 func (ec *ebpfContext) release() {
 	C.free(ec.perCPURecord)
-	C.free(ec.unwindInfoArray)
 
 	for pidPage, pageInfo := range ec.pidToPageMapping {
 		C.free(pageInfo)

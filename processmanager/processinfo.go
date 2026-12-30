@@ -216,25 +216,24 @@ func (pm *ProcessManager) handleNewInterpreter(pr process.Process, bias libpf.Ad
 }
 
 // attachProbesForMapping iterates the registered ProbeAttachers and calls Attach
-// for every attacher whose Match returns true for the given mapping.
-// Attach may be called multiple times for the same attacher if the process
-// has more than one matching mapping. The caller must hold pm.mu for writing.
+// for the given mapping. Attach may be called multiple times for the same attacher
+// if the process has more than one executable mapping. The caller must hold pm.mu
+// for writing.
 func (pm *ProcessManager) attachProbesForMapping(pr process.Process, m *process.RawMapping,
 	fileID libpf.FileID, elfRef *pfelf.Reference,
 ) {
 	pid := pr.PID()
 	for _, a := range pm.probeAttachers {
-		if !a.Match(pr, m) {
-			continue
-		}
-		if err := a.Attach(pr, m, fileID, elfRef); err != nil {
+		attached, err := a.Attach(pr, m, fileID, elfRef)
+		if err != nil {
 			log.Errorf("Failed to attach probe for PID %d, mapping %s: %v", pid, m.Path, err)
-			continue
 		}
-		if pm.attachedProbes[pid] == nil {
-			pm.attachedProbes[pid] = make(map[ProbeAttacher]libpf.Void)
+		if attached {
+			if pm.attachedProbes[pid] == nil {
+				pm.attachedProbes[pid] = make(map[ProbeAttacher]libpf.Void)
+			}
+			pm.attachedProbes[pid][a] = libpf.Void{}
 		}
-		pm.attachedProbes[pid][a] = libpf.Void{}
 	}
 }
 
@@ -370,8 +369,8 @@ func (pm *ProcessManager) processRemovedInterpreters(pid libpf.PID,
 		}
 		numRemoved++
 		if err := ai.instance.Detach(pm.ebpf, pid); err != nil {
-			log.Errorf("Failed to unload interpreter for PID %d: %v",
-				pid, err)
+			log.Errorf("Failed to unload %T interpreter for PID %d at 0x%x: %v",
+				ai.instance, pid, ai.odfi, err)
 		}
 	}
 	if numRemoved > 0 {
