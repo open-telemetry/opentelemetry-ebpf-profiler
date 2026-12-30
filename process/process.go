@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zeebo/xxh3"
 	"golang.org/x/sys/unix"
 
 	"go.opentelemetry.io/ebpf-profiler/internal/log"
@@ -93,6 +94,26 @@ func (sp *systemProcess) GetExe() (libpf.String, error) {
 	// the original path.
 	str = strings.TrimSuffix(str, " (deleted)")
 	return libpf.Intern(str), nil
+}
+
+func hashAuxv(data []byte) uint64 {
+	if len(data) == 0 {
+		return 0
+	}
+	h := xxh3.Hash(data)
+	if h == 0 {
+		// Zero is reserved for unknown auxv hashes.
+		return 1
+	}
+	return h
+}
+
+func (sp *systemProcess) GetAuxvHash() (uint64, error) {
+	data, err := os.ReadFile(sp.procBase + "auxv")
+	if err != nil {
+		return 0, err
+	}
+	return hashAuxv(data), nil
 }
 
 func (sp *systemProcess) GetProcessMeta(enrichers []MetaEnricher) Meta {

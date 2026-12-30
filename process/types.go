@@ -139,6 +139,9 @@ type Process interface {
 	// GetExe returns the executable path of the process.
 	GetExe() (libpf.String, error)
 
+	// GetAuxvHash returns a hash of the auxiliary vector (auxv), or 0 if unavailable.
+	GetAuxvHash() (uint64, error)
+
 	// IterateMappings parses process memory mappings and calls the
 	// callback for each mapping. The RawMapping's Path field may reference
 	// an internal buffer that is recycled after the iteration completes;

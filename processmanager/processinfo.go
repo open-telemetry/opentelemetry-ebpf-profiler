@@ -137,12 +137,18 @@ func (pm *ProcessManager) getOrCreateProcessInfo(pid libpf.PID,
 		return info
 	}
 
+	return pm.installProcessInfo(pid, meta)
+}
+
+// installProcessInfo registers a new processInfo for pid with the given metadata.
+// Caller must hold pm.mu for writing.
+func (pm *ProcessManager) installProcessInfo(pid libpf.PID, meta process.Meta) *processInfo {
 	if err := pm.ebpf.UpdatePidPageMappingInfo(pid, dummyPrefix, 0, 0); err != nil {
 		return nil
 	}
 
 	pm.pidPageToMappingInfoSize++
-	info = &processInfo{
+	info := &processInfo{
 		meta:     meta,
 		libcInfo: nil,
 	}
@@ -488,12 +494,6 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 	exitKTime := times.GetKTime()
 	log.Debugf("- PID: %v", pid)
 
-	var err error
-	defer func() {
-		if err != nil {
-			log.Error(err)
-		}
-	}()
 	defer pm.ebpf.RemoveReportedPID(pid)
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -513,18 +513,23 @@ func (pm *ProcessManager) processPIDExit(pid libpf.PID) {
 		return
 	}
 
+	pm.removeProcessImage(pid, info)
+}
+
+// removeProcessImage removes a process image's BPF mappings and attachments.
+// Caller must hold pm.mu for writing.
+func (pm *ProcessManager) removeProcessImage(pid libpf.PID, info *processInfo) {
 	// Delete all entries we have for this particular PID from pid_page_to_mapping_info.
-	deleted, err2 := pm.ebpf.DeletePidPageMappingInfo(pid, []lpm.Prefix{dummyPrefix})
-	if err2 != nil {
-		err = errors.Join(err, fmt.Errorf("failed to delete dummy prefix for PID %d: %v",
-			pid, err2))
+	deleted, err := pm.ebpf.DeletePidPageMappingInfo(pid, []lpm.Prefix{dummyPrefix})
+	if err != nil {
+		log.Errorf("failed to delete dummy prefix for PID %d: %v", pid, err)
 	}
 
 	for idx := range info.mappings {
 		deleted += pm.processRemovedMapping(pid, &info.mappings[idx])
 	}
 	pm.pidPageToMappingInfoSize -= min(pm.pidPageToMappingInfoSize, deleted)
-	pm.processRemovedInterpreters(pid, libpf.Set[util.OnDiskFileIdentifier]{})
+	pm.processRemovedInterpreters(pid, nil)
 
 	for a := range pm.attachedProbes[pid] {
 		a.Detach(pid)
@@ -592,40 +597,69 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	pid := pr.PID()
 	log.Debugf("= PID: %v", pid)
 
-	// Abort early if the process is waiting for exit cleanup
-	pm.mu.Lock()
-	_, ok := pm.exitEvents[pid]
-	pm.mu.Unlock()
+	// An exec between reading the executable and the mappings makes the read
+	// inconsistent, so it is discarded and the synchronization starts over.
+	for range maxExecRestarts {
+		if pm.synchronizeProcess(pr) {
+			return
+		}
+		log.Debugf("PID %v executable changed during synchronization, restarting", pid)
+	}
+	// Keep reporting enabled so a later notification synchronizes again.
+	pm.ebpf.RemoveReportedPID(pid)
+}
 
-	if ok {
-		log.Debugf("PID %v waiting for cleanup, aborting SynchronizeProcess", pid)
-		pm.ebpf.RemoveReportedPID(pid)
+// maxExecRestarts bounds how often SynchronizeProcess starts over because the
+// process executed another binary while its mappings were read.
+const maxExecRestarts = 3
+
+var errExecDetected = errors.New("exec detected")
+
+// replaceProcessImage handles an exec as exit plus PID reuse: it detaches the old
+// image and registers a processInfo for the new one in a single critical section,
+// so traces never observe the PID without process metadata.
+func (pm *ProcessManager) replaceProcessImage(pid libpf.PID, old *processInfo,
+	meta process.Meta) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if pm.pidToProcessInfo[pid] != old {
+		// Another synchronization already replaced or removed the image.
 		return
 	}
+	pm.removeProcessImage(pid, old)
+	delete(pm.pidToProcessInfo, pid)
+	pm.installProcessInfo(pid, meta)
+}
 
-	// Get current executable name
-	exe, exeErr := pr.GetExe()
-	if exeErr != nil && !os.IsNotExist(exeErr) { //nolint:staticcheck
-		// The /proc/PID/exe returns "not exists" error also in
-		// the case of main thread exit. Ignore it.
+// synchronizeProcess performs one synchronization pass. It returns false when
+// an exec occurred while the mappings were read; the caller starts over.
+func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
+	pid := pr.PID()
+	exe, _ := pr.GetExe()
+
+	// Abort early if the process is waiting for exit cleanup
+	pm.mu.RLock()
+	_, exiting := pm.exitEvents[pid]
+	pm.mu.RUnlock()
+	if exiting {
+		log.Debugf("PID %v waiting for cleanup, aborting SynchronizeProcess", pid)
+		pm.ebpf.RemoveReportedPID(pid)
+		return true
 	}
 
 	info := pm.getOrCreateProcessInfo(pid, pr)
 	if info == nil {
-		return
+		return true
 	}
 
 	pm.mu.Lock()
-	// execve preserves the tgid, so a re-exec of the same path is invisible
-	// here and leaves env vars and the process context unrefreshed. Detecting
-	// it needs a sched_process_exec tracepoint.
 	updateProcessMeta := exe != libpf.NullString && exe != info.meta.Executable
+	storedAuxvHash := info.auxvHash
 
 	// Get existing info
 	internalEnvVars := info.meta.InternalEnvVariables
 	oldMappings := info.mappings
 	newProcess := len(info.mappings) == 0
-	// An exec replaces the image, so the previous context no longer applies.
 	oldProcessContext := info.processContext
 	if updateProcessMeta {
 		oldProcessContext = processcontext.Info{}
@@ -661,6 +695,10 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	// are available for the merge. 0 means absent.
 	var contextMappingAddr uint64
 
+	// execChecked tracks the primary exec check before the first new mapping.
+	execChecked, execDetected := false, false
+	var passAuxvHash uint64
+
 	// This callback processes each memory mapping, keeping only executable
 	// file-backed mappings and executable/prctl-named anonymous or DLL mappings
 	// needed by interpreters. Prctl-named mappings remain relevant when
@@ -695,6 +733,20 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 				}
 			}
 			newMapping := false
+			if !fm.Valid() && !execChecked {
+				// Check exec once after maps is opened to detect whether the mappings
+				// correspond to what is stored. If they do not, abort: if the same
+				// interpreter is attached at a new location while the previous one is
+				// still attached, the cleanup does not work.
+				execChecked = true
+				if auxvHash, auxvErr := pr.GetAuxvHash(); auxvErr == nil && auxvHash != 0 {
+					if storedAuxvHash != 0 && auxvHash != storedAuxvHash {
+						execDetected = true
+						return false
+					}
+					passAuxvHash = auxvHash
+				}
+			}
 			if !fm.Valid() {
 				// Only intern m.Path when the mapping is new and will be retained;
 				// unchanged mappings reuse oldm.FrameMapping without storing m.Path,
@@ -731,10 +783,23 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 	elapsed := time.Since(start)
 	pm.mappingStats.numProcParseErrors.Add(numParseErrors)
 
+	refAuxvHash := passAuxvHash
+	if refAuxvHash == 0 {
+		refAuxvHash = storedAuxvHash
+	}
+	if execDetected {
+		err = errExecDetected
+	} else if err == nil && len(mpAdd)+len(mpRemove) > 0 && refAuxvHash != 0 {
+		if auxvHash, auxvErr := pr.GetAuxvHash(); auxvErr == nil && auxvHash != 0 &&
+			auxvHash != refAuxvHash {
+			err = errExecDetected
+		}
+	}
+
 	if errors.Is(err, process.ErrCallbackStopped) {
-		// Defensive: the current callback does not stop early, but the
-		// IterateMappings contract allows it. Treat as non-fatal and
-		// continue with whatever mappings were collected so far.
+		// Defensive: the callback stops early only for an exec, handled
+		// above, but the IterateMappings contract allows it. Treat as
+		// non-fatal and continue with whatever mappings were collected so far.
 		err = nil
 	}
 
@@ -754,27 +819,30 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 			pm.eim.DecRef(host.FileIDFromLibpf(m.FrameMapping.Value().File.Value().FileID))
 		}
 		switch {
+		case errors.Is(err, errExecDetected):
+			pm.replaceProcessImage(pid, info, pr.GetProcessMeta(pm.metaEnrichers))
+			return false
 		case os.IsPermission(err):
 			// Ignore the synchronization completely in case of permission
 			// error. This implies the process is still alive, but we cannot
 			// inspect it. Exiting here keeps the PID in the eBPF maps so
 			// we avoid a notification flood to resynchronize.
 			pm.mappingStats.errProcPerm.Add(1)
-			return
+			return true
 		case errors.Is(err, process.ErrNoMappings):
 			// When no mappings can be extracted but the process is still alive,
 			// do not trigger a process exit to avoid unloading process metadata.
 			// As it's likely that a future iteration can extract mappings from a
 			// different thread in the process, notify eBPF to enable further notifications.
 			pm.ebpf.RemoveReportedPID(pid)
-			return
+			return true
 		case os.IsNotExist(err):
 			// Since listing /proc and opening files in there later is inherently racy,
 			// we expect to lose the race sometimes and thus expect to hit os.IsNotExist.
 			pm.mappingStats.errProcNotExist.Add(1)
 			log.Debugf("removing pid due to mappings read error: %v", err)
 			pm.processPIDExit(pid)
-			return
+			return true
 		default:
 			if e, ok := err.(*os.PathError); ok && e.Err == syscall.ESRCH {
 				// If the process exits while reading its /proc/$PID/maps, the kernel will
@@ -783,7 +851,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 			}
 			log.Debugf("removing pid due to mappings read error: %v", err)
 			pm.processPIDExit(pid)
-			return
+			return true
 		}
 	}
 
@@ -836,6 +904,9 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 			info.meta = meta
 		}
 		info.processContext = newProcessContextInfo
+		if storedAuxvHash == 0 && passAuxvHash != 0 {
+			info.auxvHash = passAuxvHash
+		}
 	}
 	interpreters = info.attachedInterpreters()
 	pm.mu.Unlock()
@@ -873,6 +944,7 @@ func (pm *ProcessManager) SynchronizeProcess(pr process.Process) {
 		// Also see: Unified PID Events design doc
 		pm.ebpf.RemoveReportedPID(pid)
 	}
+	return true
 }
 
 // CleanupPIDs executes a periodic synchronization of pidToProcessInfo table with system processes.

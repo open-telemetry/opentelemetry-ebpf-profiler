@@ -51,6 +51,9 @@ type CoredumpProcess struct {
 	// execPhdrPtr points to the main executable's program headers.
 	execPhdrPtr libpf.Address
 
+	// auxvHash stores the hash of the NT_AUXV note.
+	auxvHash uint64
+
 	// hasMusl is set if musl c-library is detected in this coredump. This
 	// is needed when opening ELF inside coredump as musl and glibc have
 	// differences how they handle the dynamic table.
@@ -219,6 +222,10 @@ func (cd *CoredumpProcess) GetProcessMeta(_ []MetaEnricher) Meta {
 
 func (cd *CoredumpProcess) GetExe() (libpf.String, error) {
 	return cd.fname, nil
+}
+
+func (cd *CoredumpProcess) GetAuxvHash() (uint64, error) {
+	return cd.auxvHash, nil
 }
 
 // IterateMappings implements the Process interface.
@@ -390,6 +397,7 @@ func (cd *CoredumpProcess) parseMappings(desc []byte,
 
 // parseAuxVector processes a CORE/NT_AUXV note.
 func (cd *CoredumpProcess) parseAuxVector(desc []byte, vaddrToMappings map[uint64]vaddrMappings) {
+	cd.auxvHash = hashAuxv(desc)
 	for i := 0; i+16 <= len(desc); i += 16 {
 		value := binary.LittleEndian.Uint64(desc[i+8:])
 		switch binary.LittleEndian.Uint64(desc[i:]) {
