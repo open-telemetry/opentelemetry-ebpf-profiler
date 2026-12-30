@@ -141,17 +141,16 @@ func (p *probe) Load(_ context.Context, reg tracer.ProbeRegistrar, probeCtx *tra
 	return nil
 }
 
-// Match implements processmanager.ProbeAttacher.
-func (p *probe) Match(_ process.Process, mapping *process.RawMapping) bool {
-	return mapping.Path == p.target ||
-		filepath.Base(mapping.Path) == filepath.Base(p.target)
-}
-
 // Attach implements processmanager.ProbeAttacher. Opens a PID-restricted uprobe
-// for the given process and stores the link for later cleanup.
+// for the given process if the mapping matches the target binary, and stores the
+// link for later cleanup.
 func (p *probe) Attach(pr process.Process, mapping *process.RawMapping,
 	_ libpf.FileID, _ *pfelf.Reference,
 ) (bool, error) {
+	if mapping.Path != p.target &&
+		filepath.Base(mapping.Path) != filepath.Base(p.target) {
+		return false, nil
+	}
 	pid := pr.PID()
 	mappingFile, err := pr.OpenMappingFile(mapping)
 	if err != nil {

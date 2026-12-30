@@ -233,12 +233,6 @@ func (hp *Probe) Load(_ context.Context, reg tracer.ProbeRegistrar,
 	return nil
 }
 
-// Match implements processmanager.ProbeAttacher. The heap probe matches all
-// executable mappings because USDT notes can be in any ELF binary.
-func (hp *Probe) Match(_ process.Process, _ *process.RawMapping) bool {
-	return true
-}
-
 // Attach implements processmanager.ProbeAttacher.
 func (hp *Probe) Attach(pr process.Process, mapping *process.RawMapping,
 	fileID libpf.FileID, elfRef *pfelf.Reference,
