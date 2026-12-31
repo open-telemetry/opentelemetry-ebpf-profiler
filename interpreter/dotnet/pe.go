@@ -1239,11 +1239,11 @@ func (pp *peParser) parse() error {
 
 	// Rest of the code reads the file using RVAs and section mappings
 	// Use caching file reader
-	if pp.ReaderAt, err = readatbuf.New(pp.ReaderAt, 4096, 4); err != nil {
+	if pp.ReaderAt, err = readatbuf.New(pp.ReaderAt, libpf.Size4k, 4); err != nil {
 		return err
 	}
 	// Dotnet requires currently all headers to fit into 4K
-	pp.headers = libpf.GetBuffer(4096)
+	pp.headers = libpf.GetBuffer(libpf.Size4k)
 	if _, err = pp.ReadAt(pp.headers, 0); err != nil {
 		return fmt.Errorf("failed to read PE header: %v", err)
 	}

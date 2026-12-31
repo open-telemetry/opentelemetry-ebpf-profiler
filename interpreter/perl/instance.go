@@ -217,7 +217,7 @@ func (i *perlInstance) getHEK(addr libpf.Address) (libpf.String, error) {
 	vms := &i.d.vmStructs
 
 	// Temporary scratch space for reading
-	buf := libpf.GetBuffer(65536)
+	buf := libpf.GetBuffer(libpf.Size64k)
 	defer libpf.PutBuffer(buf)
 
 	// Read the Hash Element Key (HEK) length and readahead bytes in

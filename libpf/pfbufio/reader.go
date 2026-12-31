@@ -21,7 +21,7 @@ import (
 var ErrBufferTooSmall = errors.New("buffer too small")
 
 // maxBufferSize is a build-time constant for the internal buffer size.
-const maxBufferSize = 64 * 1024
+const maxBufferSize = libpf.Size64k
 
 // Reader implements a pooled, buffered io.Reader on top of a
 // libpf.ViewAtReader.

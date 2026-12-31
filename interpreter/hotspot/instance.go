@@ -193,7 +193,7 @@ func (d *hotspotInstance) getSymbol(addr libpf.Address) libpf.String {
 	vms := d.d.Get().vmStructs
 
 	// Temporary scratch space for reading
-	buf := libpf.GetBuffer(65536)
+	buf := libpf.GetBuffer(libpf.Size64k)
 	defer libpf.PutBuffer(buf)
 
 	// Read the symbol length and readahead bytes in attempt to avoid second

@@ -55,7 +55,7 @@ const (
 
 	// defaultPageSize and defaultCachePages configure the page cache
 	// wrapping raw sources (e.g. os.File): 16 pages of 4 kB.
-	defaultPageSize   = 4 * 1024
+	defaultPageSize   = libpf.Size4k
 	defaultCachePages = 16
 
 	// notYetProcessed is an internal placeholder to mark not yet parsed data.
