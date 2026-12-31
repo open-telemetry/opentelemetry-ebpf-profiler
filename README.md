@@ -93,6 +93,17 @@ of the recently released Alpha OTel Profiles [signal](https://github.com/open-te
 The agent loads the eBPF program and its maps, starts unwinding and reports
 captured traces to the backend.
 
+### Troubleshooting
+
+If the profiler stops at startup with one of these errors:
+
+- **`unable to read kallsyms addresses`**: the kernel hides its symbol addresses from the
+  profiler. Check that it has `CAP_SYSLOG` and that `kernel.kptr_restrict` is not `2`,
+  which hides them from all processes. `1` is enough.
+- **`system analysis request was not handled`**: the profiler may be running in a nested PID
+  namespace. Set `pid_namespace_translation_mode` to `auto`. It then only collects traces
+  from processes visible in its PID namespace.
+
 ## Open Source Backends
 
 As the OTel Profiles signal is still in development, mature production-ready

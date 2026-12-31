@@ -12,6 +12,8 @@
 #   - hostPID: true
 #   - privileged: true or explicitly adding the required Linux capabilities
 #   - mounting kernel-related filesystems (e.g. /sys, /proc) as needed
+#
+# If the profiler fails to start, see "Troubleshooting" in the README.
 receivers:
   profiling:
     # Uncomment to override the defaults. Each option is equivalent to the

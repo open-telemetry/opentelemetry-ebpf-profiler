@@ -45,7 +45,7 @@ const maxAddr = uint64(1<<uint(pointerBits) - 1)
 // sysModule is the sysfs path for module metadata
 const sysModule = "/sys/module"
 
-var ErrSymbolPermissions = errors.New("unable to read kallsyms addresses - check capabilities")
+var ErrSymbolPermissions = errors.New("unable to read kallsyms addresses - check capabilities and that kernel.kptr_restrict is not 2")
 
 var ErrNoModule = errors.New("module not found")
 
