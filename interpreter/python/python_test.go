@@ -52,15 +52,23 @@ func TestParseDebugHeader(t *testing.T) {
 			put(tt.obSize, 16)
 			put(tt.asciiSize, 40)
 			rm := remotememory.RemoteMemory{ReaderAt: bytes.NewReader(memory)}
+			parseAndValidate := func(p *pythonData) error {
+				hasTLBC, err := p.parseDebugHeader(rm, runtimeAddress)
+				if err != nil {
+					return err
+				}
+				return p.validateVMStructs(hasTLBC)
+			}
 			p := pythonData{version: version}
 			vms := &p.vmStructs
+			vms.PyCodeObject.Sizeof = 200
 			vms.PyVarObject.ObSize = 16
 			vms.PyTypeObject.BasicSize = 32
 			vms.PyTypeObject.Members = 240
 			if tt.minor == 15 {
 				put(512, 32)
 			}
-			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
+			require.NoError(t, parseAndValidate(&p))
 			assert.Equal(t, libpf.Address(32), vms.PyTypeObject.BasicSize)
 			assert.Equal(t, libpf.Address(240), vms.PyTypeObject.Members)
 			assert.Equal(t, uint(80), vms.PyThreadState.Frame)
@@ -71,10 +79,10 @@ func TestParseDebugHeader(t *testing.T) {
 			assert.Zero(t, vms.ThreadLocalBytecode)
 
 			put(16, 2)
-			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "free_threaded")
+			require.ErrorContains(t, parseAndValidate(&p), "free_threaded")
 			put(16, 1)
 			put(tt.obSize, 8)
-			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "object offsets")
+			require.ErrorContains(t, parseAndValidate(&p), "object offsets")
 			if tt.minor == 15 {
 				put(512, 48)
 			}
@@ -87,7 +95,7 @@ func TestParseDebugHeader(t *testing.T) {
 			// Simulate a smaller header shift to distinguish derived and explicit offsets.
 			shifted := p
 			put(tt.obSize, 24)
-			require.NoError(t, shifted.parseDebugHeader(rm, runtimeAddress))
+			require.NoError(t, parseAndValidate(&shifted))
 			assert.Equal(t, libpf.Address(248), shifted.vmStructs.PyTypeObject.Members)
 			if tt.minor == 15 {
 				assert.Equal(t, libpf.Address(48), shifted.vmStructs.PyTypeObject.BasicSize)
@@ -96,32 +104,56 @@ func TestParseDebugHeader(t *testing.T) {
 			}
 
 			put(tt.obSize, 32)
-			require.NoError(t, p.parseDebugHeader(rm, runtimeAddress))
+			require.NoError(t, parseAndValidate(&p))
 			assert.Equal(t, libpf.Address(48), vms.PyTypeObject.BasicSize)
 			assert.Equal(t, libpf.Address(256), vms.PyTypeObject.Members)
 			assert.Equal(t, uint(32), vms.PyVarObject.ObSize)
 			assert.Equal(t, uint(56), vms.PyASCIIObject.Data)
 			if tt.minor >= 14 {
-				assert.Equal(t, uint8(76), vms.ThreadLocalBytecode.Index)
-				assert.Equal(t, uint8(232), vms.ThreadLocalBytecode.CodeArray)
-				put(tt.frame+144, 256)
-				require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "TLBC")
+				assert.Equal(t, uint(76), vms.ThreadLocalBytecode.Index)
+				assert.Equal(t, uint(232), vms.ThreadLocalBytecode.CodeArray)
+				put(tt.frame+56, 0)
+				put(tt.frame+144, 0)
+				require.Error(t, parseAndValidate(&p))
+				put(tt.frame+144, 232)
+				put(tt.frame+56, 125)
+				require.ErrorContains(t, parseAndValidate(&p), "Index")
+				put(tt.frame+56, 76)
+				put(tt.frame+144, 257)
+				require.ErrorContains(t, parseAndValidate(&p), "CodeArray")
 				put(tt.frame+144, 232)
 			} else {
 				assert.Zero(t, vms.ThreadLocalBytecode)
 			}
 
 			put(tt.currentFrame, 256)
-			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "frame offsets")
+			require.ErrorContains(t, parseAndValidate(&p), "Frame")
 			put(tt.currentFrame, 80)
 			put(8, versionHex-1<<16)
-			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "does not match")
+			require.ErrorContains(t, parseAndValidate(&p), "does not match")
 			put(0, 0)
-			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "cookie")
+			require.ErrorContains(t, parseAndValidate(&p), "cookie")
 			rm.ReaderAt = bytes.NewReader(memory[:len(memory)-1])
-			require.ErrorContains(t, p.parseDebugHeader(rm, runtimeAddress), "read CPython")
+			require.ErrorContains(t, parseAndValidate(&p), "read CPython")
 		})
 	}
+}
+
+func TestValidateLegacyVMStructs(t *testing.T) {
+	p := pythonData{version: pythonVer(3, 10)}
+	vms := &p.vmStructs
+	vms.PyCodeObject.Sizeof = 200
+	vms.PyThreadState.Frame = 24
+	vms.PyFrameObject.Back = 24
+	vms.PyFrameObject.Code = 32
+	vms.PyFrameObject.LastI = 96
+	require.NoError(t, p.validateVMStructs(false))
+
+	vms.PyFrameObject.Back = 121
+	require.ErrorContains(t, p.validateVMStructs(false), "Back")
+	vms.PyFrameObject.Back = 48
+	p.version = pythonVer(3, 11)
+	require.ErrorContains(t, p.validateVMStructs(false), "EntryMember")
 }
 
 func TestThreadLocalBytecodeIndex(t *testing.T) {
@@ -219,7 +251,8 @@ func TestValidateMaxValue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateMaxValue(structType, tc.fieldName, tc.value)
+			field, _ := structType.FieldByName(tc.fieldName)
+			err := validateMaxValue(field, tc.value)
 			assert.Equal(t, tc.wantSizeE, err != nil, "err: %v", err)
 		})
 	}

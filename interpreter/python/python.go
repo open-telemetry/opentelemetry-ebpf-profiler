@@ -28,6 +28,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/libc"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfunsafe"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	npsr "go.opentelemetry.io/ebpf-profiler/nopanicslicereader"
 	"go.opentelemetry.io/ebpf-profiler/process"
@@ -131,20 +132,20 @@ type pythonData struct {
 		}
 		// https://github.com/python/cpython/blob/deaf509e8fc6e0363bd6f26d52ad42f976ec42f2/Include/cpython/pystate.h#L82
 		PyThreadState struct {
-			Frame uint `name:"frame"`
+			Frame uint `name:"frame" maxValue:"255"`
 		}
 		PyFrameObject struct {
-			Back        uint `name:"f_back"`
-			Code        uint `name:"f_code"`
-			LastI       uint `name:"f_lasti"`
-			EntryMember uint // field depends on python version
+			Back        uint `name:"f_back" maxValue:"120"`
+			Code        uint `name:"f_code" maxValue:"120" allowZero:"true"`
+			LastI       uint `name:"f_lasti" maxValue:"120"`
+			EntryMember uint `maxValue:"127"` // field depends on python version
 			EntryVal    uint // value depends on python version
 		}
 		// https://github.com/python/cpython/blob/v3.14.0/Include/cpython/code.h#L38
 		// https://github.com/python/cpython/blob/v3.14.0/Include/internal/pycore_interpframe_structs.h#L42
 		ThreadLocalBytecode struct {
-			CodeArray uint8
-			Index     uint8
+			CodeArray uint `maxValue:"255"`
+			Index     uint `maxValue:"124"`
 		}
 		// https://github.com/python/cpython/blob/deaf509e8fc6e0363bd6f26d52ad42f976ec42f2/Include/cpython/pystate.h#L38
 		PyCFrame struct {
@@ -473,7 +474,7 @@ func (p *pythonInstance) updateProcInfo(ebpf interpreter.EbpfHandler, pid libpf.
 		PyCodeObject_co_flags:          uint8(vm.PyCodeObject.Flags),
 		PyCodeObject_co_firstlineno:    uint8(vm.PyCodeObject.FirstLineno),
 		PyCodeObject_sizeof:            uint8(vm.PyCodeObject.Sizeof),
-		PyFrameObject_tlbc_index:       vm.ThreadLocalBytecode.Index,
+		PyFrameObject_tlbc_index:       uint8(vm.ThreadLocalBytecode.Index),
 	}
 	if d.noneStruct != libpf.SymbolValue(0) {
 		cdata.NoneStructAddr = uint64(d.noneStruct) + uint64(p.bias)
@@ -668,7 +669,7 @@ func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, cop
 	}
 	vms := &p.d.vmStructs
 	sizeOffset := vms.PyVarObject.ObSize
-	arrayOffset := uint(vms.ThreadLocalBytecode.CodeArray)
+	arrayOffset := vms.ThreadLocalBytecode.CodeArray
 	if arrayOffset <= sizeOffset {
 		return unknownBytecodeIndex
 	}
@@ -757,23 +758,35 @@ func fieldByPythonName(obj reflect.Value, fieldName string) reflect.Value {
 // target memory.
 const maxValueTag = "maxValue"
 
-// validateMaxValue rejects a value read from target memory that is 0 (a failed
-// read) or exceeds the field's maxValue struct tag, if any.
-func validateMaxValue(structType reflect.Type, fieldName string, value uint64) error {
-	field, ok := structType.FieldByName(fieldName)
-	if !ok {
-		return nil
-	}
+// Tagged fields must be nonzero unless the offset explicitly allows zero.
+func validateMaxValue(field reflect.StructField, value uint64) error {
 	maxStr, ok := field.Tag.Lookup(maxValueTag)
 	if !ok {
 		return nil
 	}
 	maxVal, err := strconv.ParseUint(maxStr, 10, 64)
 	if err != nil {
-		return fmt.Errorf("invalid %s maxValue tag %q: %v", fieldName, maxStr, err)
+		return fmt.Errorf("invalid %s maxValue tag %q: %v", field.Name, maxStr, err)
 	}
-	if value == 0 || value > maxVal {
-		return fmt.Errorf("unexpected %s size %d (max %d)", fieldName, value, maxVal)
+	if value > maxVal || (value == 0 && field.Tag.Get("allowZero") != "true") {
+		return fmt.Errorf("unexpected %s value %d (max %d)", field.Name, value, maxVal)
+	}
+	return nil
+}
+
+func (p *pythonData) validateVMStructs(hasTLBC bool) error {
+	for group, obj := range reflect.ValueOf(&p.vmStructs).Elem().Fields() {
+		if group.Name == "ThreadLocalBytecode" && !hasTLBC {
+			continue
+		}
+		for field, value := range obj.Fields() {
+			if p.version < pythonVer(3, 11) && field.Name == "EntryMember" {
+				continue
+			}
+			if err := validateMaxValue(field, value.Uint()); err != nil {
+				return fmt.Errorf("%s: %w", group.Name, err)
+			}
+		}
 	}
 	return nil
 }
@@ -789,12 +802,12 @@ func (d *pythonData) readIntrospectionData(ef *pfelf.File, symbol libpf.SymbolNa
 	vms := &d.vmStructs
 	typedataAddress := libpf.Address(typeData)
 	reflection := reflect.ValueOf(vmObj).Elem()
-	if f := reflection.FieldByName("Sizeof"); f.IsValid() {
+	if field, ok := reflection.Type().FieldByName("Sizeof"); ok {
 		size := rm.Uint64(typedataAddress + vms.PyTypeObject.BasicSize)
-		if err := validateMaxValue(reflection.Type(), "Sizeof", size); err != nil {
+		if err := validateMaxValue(field, size); err != nil {
 			return err
 		}
-		f.SetUint(size)
+		reflection.FieldByIndex(field.Index).SetUint(size)
 	}
 
 	membersPtr := rm.Ptr(typedataAddress + vms.PyTypeObject.Members)
@@ -865,7 +878,8 @@ func GetLoader(_ Config) interpreter.Loader {
 	})
 }
 
-func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libpf.Address) error {
+func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libpf.Address,
+) (hasTLBC bool, err error) {
 	// Field positions within _Py_DebugOffsets, in uint64 units.
 	var currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset uint
 	var basicSizeOffset uint
@@ -878,37 +892,29 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 		currentFrameOffset, frameOffset, obSizeOffset, asciiSizeOffset = 26, 39, 87, 92
 		basicSizeOffset = 64
 	default:
-		return fmt.Errorf("unsupported CPython debug offsets version: %#x", p.version)
+		return false, fmt.Errorf("unsupported CPython debug offsets version: %#x", p.version)
 	}
 
 	const uint64Size = 8
 	headerSize := (asciiSizeOffset + 1) * uint64Size
 	header := make([]byte, headerSize)
 	if err := rm.Read(runtime, header); err != nil {
-		return fmt.Errorf("read CPython debug offsets: %w", err)
+		return false, fmt.Errorf("read CPython debug offsets: %w", err)
 	}
 	if pfunsafe.ToString(header[:uint64Size]) != "xdebugpy" {
-		return errors.New("invalid CPython debug cookie")
+		return false, errors.New("invalid CPython debug cookie")
 	}
 	readUint64 := func(offset uint) uint64 { return npsr.Uint64(header, offset*uint64Size) }
 	if version := readUint64(1); version>>16 != uint64(p.version) {
-		return fmt.Errorf("CPython debug offsets version %#x does not match Python %d.%d",
+		return false, fmt.Errorf("CPython debug offsets version %#x does not match Python %d.%d",
 			version, p.version>>8, p.version&0xff)
 	}
 
-	// eBPF reads 128 frame bytes. f_executable may be at offset 0.
-	threadFrame := readUint64(currentFrameOffset)
-	previous, executable := readUint64(frameOffset+1), readUint64(frameOffset+2)
-	instr, owner := readUint64(frameOffset+3), readUint64(frameOffset+5)
-	if previous == 0 || previous > 120 || executable > 120 || instr == 0 || instr > 120 ||
-		owner == 0 || owner > 127 || threadFrame == 0 || threadFrame > 255 {
-		return errors.New("invalid CPython frame offsets")
-	}
 	vms := &p.vmStructs
 	obSize := libpf.Address(readUint64(obSizeOffset))
 	asciiBytes := readUint64(asciiSizeOffset)
 	if obSize < libpf.Address(vms.PyVarObject.ObSize) || asciiBytes == 0 {
-		return errors.New("invalid CPython object offsets")
+		return false, errors.New("invalid CPython object offsets")
 	}
 
 	// Adjust type offsets for the object header size.
@@ -919,36 +925,34 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 		basicSize = libpf.Address(readUint64(basicSizeOffset))
 	}
 	if basicSize <= obSize || basicSize >= members {
-		return errors.New("invalid CPython type offsets")
+		return false, errors.New("invalid CPython type offsets")
 	}
 
 	vms.PyTypeObject.BasicSize = basicSize
 	vms.PyTypeObject.Members = members
-	vms.PyThreadState.Frame = uint(threadFrame)
-	vms.PyFrameObject.Back = uint(previous)
-	vms.PyFrameObject.Code = uint(executable)
-	vms.PyFrameObject.LastI = uint(instr)
-	vms.PyFrameObject.EntryMember = uint(owner)
+	vms.PyThreadState.Frame = uint(readUint64(currentFrameOffset))
+	// eBPF reads 128 frame bytes. f_executable may be at offset 0.
+	vms.PyFrameObject.Back = uint(readUint64(frameOffset + 1))
+	vms.PyFrameObject.Code = uint(readUint64(frameOffset + 2))
+	vms.PyFrameObject.LastI = uint(readUint64(frameOffset + 3))
+	vms.PyFrameObject.EntryMember = uint(readUint64(frameOffset + 5))
 	vms.PyVarObject.ObSize = uint(obSize)
 	vms.PyASCIIObject.Data = uint(asciiBytes)
 
 	switch freeThreaded := readUint64(2); freeThreaded {
 	case 0:
-		return nil
+		return false, nil
 	case 1:
 		if p.version >= pythonVer(3, 14) {
 			// code_object follows interpreter_frame (8 uint64 fields).
-			index, array := readUint64(frameOffset+7), readUint64(frameOffset+8+10)
-			if index == 0 || index > 124 || array == 0 || array > 255 {
-				return fmt.Errorf("invalid CPython TLBC offsets: index=%d co_tlbc=%d", index, array)
-			}
-			vms.ThreadLocalBytecode.Index = uint8(index)
-			vms.ThreadLocalBytecode.CodeArray = uint8(array)
+			vms.ThreadLocalBytecode.Index = uint(readUint64(frameOffset + 7))
+			vms.ThreadLocalBytecode.CodeArray = uint(readUint64(frameOffset + 8 + 10))
+			return true, nil
 		}
 	default:
-		return fmt.Errorf("invalid CPython free_threaded flag: %d", freeThreaded)
+		return false, fmt.Errorf("invalid CPython free_threaded flag: %d", freeThreaded)
 	}
-	return nil
+	return false, nil
 }
 
 func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpreter.Data, error) {
@@ -1094,6 +1098,7 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	vms.PyVarObject.ObSize = 16
 	vms.PyThreadState.Frame = 24
 
+	var hasTLBC bool
 	switch version {
 	case pythonVer(3, 10):
 		// Python 3.10 exposes f_lasti through a getter instead of tp_members.
@@ -1126,9 +1131,8 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	default:
 		if version >= pythonVer(3, 13) {
 			vms.PyFrameObject.EntryVal = 3
-			if err := pd.parseDebugHeader(
-				ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr),
-			); err != nil {
+			hasTLBC, err = pd.parseDebugHeader(ef.GetRemoteMemory(), libpf.Address(pyruntimeAddr))
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -1142,6 +1146,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		return nil, err
 	}
 	if err := pd.readIntrospectionData(ef, "PyBytes_Type", &vms.PyBytesObject); err != nil {
+		return nil, err
+	}
+
+	if err := pd.validateVMStructs(hasTLBC); err != nil {
 		return nil, err
 	}
 
