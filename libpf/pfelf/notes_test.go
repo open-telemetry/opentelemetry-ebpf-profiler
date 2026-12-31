@@ -36,7 +36,7 @@ func TestVisitNotesReturnsErrNoteNotFound(t *testing.T) {
 	f := &File{
 		elfReader: cache,
 		Progs: []Prog{
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Filesz: uint64(len(data))}},
+			{Type: elf.PT_NOTE, Filesz: uint64(len(data))},
 		},
 	}
 
@@ -57,8 +57,8 @@ func TestVisitNotesReturnsNilWhenVisitorStops(t *testing.T) {
 	f := &File{
 		elfReader: cache,
 		Progs: []Prog{
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(first))}},
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Off: uint64(len(first)), Filesz: uint64(len(second))}},
+			{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(first))},
+			{Type: elf.PT_NOTE, Off: uint64(len(first)), Filesz: uint64(len(second))},
 		},
 	}
 
@@ -78,10 +78,8 @@ func TestVisitNoteSections(t *testing.T) {
 	f := &File{
 		elfReader: libpf.NewBytesView(data),
 		Sections: []Section{
-			{SectionHeader: elf.SectionHeader{Name: ".note.other", Type: elf.SHT_NOTE,
-				Offset: 0, Size: uint64(len(other))}},
-			{SectionHeader: elf.SectionHeader{Name: ".note.stapsdt", Type: elf.SHT_NOTE,
-				Offset: uint64(len(other)), Size: uint64(len(sdt))}},
+			{Name: libpf.Intern(".note.other"), Type: elf.SHT_NOTE, Size: uint64(len(other))},
+			{Name: libpf.Intern(".note.stapsdt"), Type: elf.SHT_NOTE, Offset: uint64(len(other)), Size: uint64(len(sdt))},
 		},
 	}
 
@@ -113,8 +111,8 @@ func TestGetBuildIDVisitsAllProgramNoteSegments(t *testing.T) {
 	f := &File{
 		elfReader: libpf.NewBytesView(data),
 		Progs: []Prog{
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(first))}},
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Off: uint64(len(first)), Filesz: uint64(len(second))}},
+			{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(first))},
+			{Type: elf.PT_NOTE, Off: uint64(len(first)), Filesz: uint64(len(second))},
 		},
 		notesError: errNotProcessed,
 	}
@@ -162,8 +160,8 @@ func TestGetBuildIDReadsNamedNoteSection(t *testing.T) {
 	f := &File{
 		elfReader: libpf.NewBytesView(data),
 		Progs: []Prog{
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(goNote))}},
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_LOAD, Off: 0, Filesz: uint64(len(goNote) + len(gnuNote))}},
+			{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(goNote))},
+			{Type: elf.PT_LOAD, Off: 0, Filesz: uint64(len(goNote) + len(gnuNote))},
 		},
 		elfHeader: elf.Header64{
 			Shoff:    uint64(sectionHeaderOffset),
@@ -220,7 +218,7 @@ func TestGetBuildIDInsideCoreUsesProgramNotes(t *testing.T) {
 		elfReader:  libpf.NewBytesView(data),
 		InsideCore: true,
 		Progs: []Prog{
-			{ProgHeader: elf.ProgHeader{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(programNote))}},
+			{Type: elf.PT_NOTE, Off: 0, Filesz: uint64(len(programNote))},
 		},
 		elfHeader: elf.Header64{
 			Shoff:    uint64(sectionHeaderOffset),

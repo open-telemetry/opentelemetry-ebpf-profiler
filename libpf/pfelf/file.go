@@ -196,7 +196,13 @@ type gnuHashHeader struct {
 
 // Prog represents a program header, and data associated with it
 type Prog struct {
-	elf.ProgHeader
+	Type   elf.ProgType
+	Flags  elf.ProgFlag
+	Off    uint64
+	Vaddr  uint64
+	Filesz uint64
+	Memsz  uint64
+	Align  uint64
 
 	// elfReader is the ViewAtReader used for this segment's data reads.
 	elfReader libpf.ViewAtReader
@@ -204,7 +210,14 @@ type Prog struct {
 
 // Section represents a section header, and data associated with it
 type Section struct {
-	elf.SectionHeader
+	Name   libpf.String
+	Type   elf.SectionType
+	Flags  elf.SectionFlag
+	Addr   uint64
+	Offset uint64
+	// Size is the size in the file. Compressed sections are not decompressed.
+	Size uint64
+	Link uint32
 
 	// elfReader is the ViewAtReader used for this section's data reads.
 	elfReader libpf.ViewAtReader
@@ -427,17 +440,17 @@ func newFile(r io.ReaderAt, closer io.Closer,
 	numLoad := 0
 	for i, ph := range progs {
 		p := &f.Progs[i]
-		p.ProgHeader = elf.ProgHeader{
+		*p = Prog{
 			Type:   elf.ProgType(ph.Type),
 			Flags:  elf.ProgFlag(ph.Flags),
 			Off:    ph.Off,
 			Vaddr:  ph.Vaddr,
-			Paddr:  ph.Paddr,
 			Filesz: ph.Filesz,
 			Memsz:  ph.Memsz,
 			Align:  ph.Align,
+
+			elfReader: f.elfReader,
 		}
-		p.elfReader = f.elfReader
 
 		if p.Type == elf.PT_LOAD {
 			if p.Vaddr < virtualBase {
@@ -600,25 +613,21 @@ func (f *File) LoadSections() error {
 
 	f.Sections = make([]Section, hdr.Shnum)
 	for i, sh := range sections {
-		s := &f.Sections[i]
-		s.SectionHeader = elf.SectionHeader{
-			Type:      elf.SectionType(sh.Type),
-			Flags:     elf.SectionFlag(sh.Flags),
-			Addr:      sh.Addr,
-			Offset:    sh.Off,
-			Size:      sh.Size,
-			Link:      sh.Link,
-			Info:      sh.Info,
-			Addralign: sh.Addralign,
-			Entsize:   sh.Entsize,
-			FileSize:  sh.Size,
+		f.Sections[i] = Section{
+			Type:   elf.SectionType(sh.Type),
+			Flags:  elf.SectionFlag(sh.Flags),
+			Addr:   sh.Addr,
+			Offset: sh.Off,
+			Size:   sh.Size,
+			Link:   sh.Link,
+
+			elfReader: f.elfReader,
 		}
-		s.elfReader = f.elfReader
 	}
 
 	// Load the section name string table
 	strsh := f.Sections[hdr.Shstrndx]
-	strshEnd := int64(strsh.Offset + strsh.FileSize)
+	strshEnd := int64(strsh.Offset + strsh.Size)
 	for i := range f.Sections {
 		sh := &f.Sections[i]
 		offset := int64(strsh.Offset) + int64(sections[i].Name)
@@ -626,9 +635,9 @@ func (f *File) LoadSections() error {
 		name, err := libpf.InternFromView(f.elfReader, offset, strshEnd)
 		if err != nil {
 			return fmt.Errorf("bad section name index (section %d, index %d/%d): %w",
-				i, sections[i].Name, strsh.FileSize, err)
+				i, sections[i].Name, strsh.Size, err)
 		}
-		sh.Name = name.String()
+		sh.Name = name
 	}
 
 	return nil
@@ -645,7 +654,7 @@ func (f *File) Section(name string) *Section {
 	}
 	for i := range f.Sections {
 		s := &f.Sections[i]
-		if s.Name == name {
+		if s.Name.String() == name {
 			return s
 		}
 	}
@@ -758,7 +767,7 @@ func (f *File) VisitNoteSections(names []string, visitor func(uint64, []byte) bo
 	for i := range f.Sections {
 		section := &f.Sections[i]
 		if section.Type != elf.SHT_NOTE || section.Size == 0 ||
-			!slices.Contains(names, section.Name) {
+			!slices.Contains(names, section.Name.String()) {
 			continue
 		}
 		visited = true
@@ -946,7 +955,7 @@ func (f *File) visitRelocationsForSection(visitor func(ElfReloc, string, RelocTy
 	}
 
 	strtabSection := &f.Sections[symtabSection.Link]
-	strtabEnd := int64(strtabSection.Offset + strtabSection.FileSize)
+	strtabEnd := int64(strtabSection.Offset + strtabSection.Size)
 
 	rdr := pfbufio.Reader{}
 	rdr.InitFromView(f.elfReader, int64(relaSection.Offset), int64(relaSection.Size))
@@ -1104,12 +1113,12 @@ func (ph *Prog) ReadAt(p []byte, off int64) (n int, err error) {
 
 // ReadAt implements the io.ReaderAt interface
 func (sh *Section) ReadAt(p []byte, off int64) (n int, err error) {
-	if off < 0 || uint64(off) >= sh.FileSize {
+	if off < 0 || uint64(off) >= sh.Size {
 		return 0, io.EOF
 	}
 	truncated := false
-	if uint64(off)+uint64(len(p)) > sh.FileSize {
-		p = p[:sh.FileSize-uint64(off)]
+	if uint64(off)+uint64(len(p)) > sh.Size {
+		p = p[:sh.Size-uint64(off)]
 		truncated = true
 	}
 	n, err = sh.elfReader.ReadAt(p, off+int64(sh.Offset))
@@ -1304,7 +1313,7 @@ func (f *File) visitSymbolTable(name string, visitor func(libpf.Symbol) bool) er
 			name, symTab.Link)
 	}
 	strtab := f.Sections[symTab.Link]
-	strtabEnd := int64(strtab.Offset + strtab.FileSize)
+	strtabEnd := int64(strtab.Offset + strtab.Size)
 
 	rdr := pfbufio.Reader{}
 	rdr.InitFromView(f.elfReader, int64(symTab.Offset), int64(symTab.Size))

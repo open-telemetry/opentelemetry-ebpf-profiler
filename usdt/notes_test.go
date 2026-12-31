@@ -100,14 +100,8 @@ func TestAdjustedSDTAddress(t *testing.T) {
 
 func TestELFFileOffset(t *testing.T) {
 	f := &pfelf.File{Progs: []pfelf.Prog{
-		{ProgHeader: elf.ProgHeader{
-			Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_X,
-			Vaddr: 0x1000, Off: 0x200, Filesz: 0x100, Memsz: 0x100,
-		}},
-		{ProgHeader: elf.ProgHeader{
-			Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W,
-			Vaddr: 0x2000, Off: 0x400, Filesz: 0x100, Memsz: 0x200,
-		}},
+		{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_X, Vaddr: 0x1000, Off: 0x200, Filesz: 0x100, Memsz: 0x100},
+		{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W, Vaddr: 0x2000, Off: 0x400, Filesz: 0x100, Memsz: 0x200},
 	}}
 
 	offset, err := elfFileOffset(f, 0x1020, true)
@@ -128,14 +122,8 @@ func TestELFFileOffset(t *testing.T) {
 
 func TestAttachmentPointsFromNotesContinuesAfterError(t *testing.T) {
 	f := &pfelf.File{Machine: elf.EM_X86_64, Progs: []pfelf.Prog{
-		{ProgHeader: elf.ProgHeader{
-			Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_X,
-			Vaddr: 0x1000, Off: 0x200, Filesz: 0x100,
-		}},
-		{ProgHeader: elf.ProgHeader{
-			Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W,
-			Vaddr: 0x2000, Off: 0x400, Filesz: 0x100,
-		}},
+		{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_X, Vaddr: 0x1000, Off: 0x200, Filesz: 0x100},
+		{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W, Vaddr: 0x2000, Off: 0x400, Filesz: 0x100},
 	}}
 	notes := []sdtNote{
 		{provider: "provider", name: "bad", location: 0x3000, base: 0x1000},

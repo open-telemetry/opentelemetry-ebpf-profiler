@@ -126,7 +126,7 @@ func TestPFELFSections(t *testing.T) {
 	// The fixed-address test executable has a section named `.coffee_section` at address 0xC0FFEE0
 	sh := elfFile.Section(".coffee_section")
 	if assert.NotNil(t, sh) {
-		assert.Equal(t, ".coffee_section", sh.Name)
+		assert.Equal(t, ".coffee_section", sh.Name.String())
 		assert.Equal(t, uint64(0xC0FFEE0), sh.Addr)
 
 		// Try to find a section that does not exist
@@ -253,10 +253,8 @@ func TestReadString(t *testing.T) {
 	require.NoError(t, err)
 	ef := &File{elfReader: cache}
 	ef.loadData = []*Prog{{
-		ProgHeader: elf.ProgHeader{
-			Type: elf.PT_LOAD, Off: fileOff, Vaddr: vaddr,
-			Filesz: uint64(len(data) - fileOff), Memsz: 0x1000,
-		},
+		Type: elf.PT_LOAD, Off: fileOff, Vaddr: vaddr,
+		Filesz: uint64(len(data) - fileOff), Memsz: 0x1000,
 		elfReader: cache,
 	}}
 
