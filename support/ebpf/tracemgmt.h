@@ -1082,18 +1082,6 @@ static inline EBPF_INLINE bool ptregs_is_usermode(struct pt_regs *regs)
   #endif
 }
 
-// Determine whether the interrupted context was running in user mode, by the
-// saved privilege level. Unlike ptregs_is_usermode this does not reject user
-// code running with a non-default stack segment, so it is only for genuine
-// probe contexts, not for validating possibly invalid pt_regs.
-static inline EBPF_INLINE bool ptregs_from_usermode(struct pt_regs *regs)
-{
-  #if defined(__x86_64__)
-  return (regs->cs & 3) == 3;
-  #else
-  return ptregs_is_usermode(regs);
-  #endif
-}
 
 // Extract the usermode pt_regs for current task. Use context given pt_regs
 // if it is usermode regs, or resolve it via struct task_struct.

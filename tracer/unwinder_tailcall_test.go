@@ -27,7 +27,9 @@ func TestUnwindersHaveTailCall(t *testing.T) {
 
 	unwinders := 0
 	for name, prog := range coll.Programs {
-		if !strings.HasPrefix(prog.SectionName, "multi/") {
+		if !strings.HasPrefix(prog.SectionName, "multi/") &&
+                        !strings.HasPrefix(prog.SectionName, "kprobe/") &&
+                        !strings.HasPrefix(prog.SectionName, "uprobe/") {
 			continue
 		}
 		unwinders++

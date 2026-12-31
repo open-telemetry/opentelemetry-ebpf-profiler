@@ -30,7 +30,6 @@ struct per_cpu_records_kp_t {
   __type(key, int);
   __type(value, PerCPURecord);
   __uint(max_entries, 2);
-} per_cpu_records_kp SEC(".maps");
 
 // record_slot_by_mode makes record_get() pick the per_cpu_records slot by the
 // mode of ctx. Along with per_cpu_records, the probe unwinder is repointed from
