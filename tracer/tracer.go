@@ -946,13 +946,10 @@ func progArrayReferences(perfTailCallMapFD int, insns asm.Instructions) []int {
 	return insNos
 }
 
-// kprobeMapRedirects maps each map of the perf unwinders to the one the kprobe-typed
-// probe unwinders use instead: per_cpu_records_kp, so a perf sampler can't clobber
-// an in-flight uprobe unwind, and the one setting record_slot_by_mode, so that
-// record_get() picks the slot of per_cpu_records_kp by the mode of ctx.
+// kprobeMapRedirects enables record_slot_by_mode for kprobe-typed programs.
+// Perf programs keep using slot zero without inspecting the registers.
 var kprobeMapRedirects = map[string]string{
-	"per_cpu_records": "per_cpu_records_kp",
-	".rodata.rec":     ".rodata.rec_kp",
+	".rodata.rec": ".rodata.rec_kp",
 }
 
 // kprobeMapReplacements resolves kprobeMapRedirects in maps, keyed by the FD of

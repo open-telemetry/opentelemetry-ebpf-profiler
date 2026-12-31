@@ -12,29 +12,18 @@
 
 // Begin shared maps
 
-// Per-CPU record of the stack being built and meta-data on the building process
+// Keep separate per-CPU records for perf, kprobes and uprobes. A perf sample
+// or kprobe can interrupt a uprobe while it is still unwinding.
 struct per_cpu_records_t {
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
   __type(key, int);
   __type(value, PerCPURecord);
-  __uint(max_entries, 1);
+  __uint(max_entries, 3);
 } per_cpu_records SEC(".maps");
 
-// per_cpu_records_kp is a second per-CPU record used by the probe unwinder.
-// At load time loadProbeUnwinders repoints its record_get() from
-// per_cpu_records to this map, so a perf sampler interrupting an in-flight uprobe
-// unwind (uprobes are not covered by bpf_prog_active) cannot clobber its record.
-// Slot 0 is for kprobes, slot 1 for uprobes (see record_slot_by_mode).
-struct per_cpu_records_kp_t {
-  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-  __type(key, int);
-  __type(value, PerCPURecord);
-  __uint(max_entries, 2);
-
-// record_slot_by_mode makes record_get() pick the per_cpu_records slot by the
-// mode of ctx. Along with per_cpu_records, the probe unwinder is repointed from
-// it to record_slot_by_mode_kp, so only the kprobe-typed programs check the mode.
-// Each one is in its own section, as a map can only be repointed as a whole.
+// The loader redirects record_slot_by_mode to record_slot_by_mode_kp for
+// kprobe-typed programs so only those programs check the mode of ctx.
+// Each flag needs its own section because the loader redirects whole maps.
 BPF_RODATA_SEC_VAR(".rodata.rec", bool, record_slot_by_mode, false)
 BPF_RODATA_SEC_VAR(".rodata.rec_kp", bool, record_slot_by_mode_kp, true)
 

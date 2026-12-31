@@ -1082,7 +1082,6 @@ static inline EBPF_INLINE bool ptregs_is_usermode(struct pt_regs *regs)
   #endif
 }
 
-
 // Extract the usermode pt_regs for current task. Use context given pt_regs
 // if it is usermode regs, or resolve it via struct task_struct.
 //
@@ -1126,11 +1125,11 @@ static inline EBPF_INLINE ErrorCode get_usermode_regs(struct pt_regs *ctx, Unwin
 
 #endif // TESTING_COREDUMP
 
-// Return the per-cpu record for the running chain. With record_slot_by_mode,
-// which is set only for the kprobe-typed programs, preemptible uprobes (user-mode
-// ctx) use slot 1 so they do not block kprobes. ctx is not read otherwise, so
-// tracepoints, whose ctx is not pt_regs, pass NULL. The return value can never
-// be NULL; checks only exist to pass the verifier.
+// Use slot 0 for perf and tracepoints, slot 1 for kprobes and slot 2 for
+// uprobes. Only kprobe-typed programs inspect ctx, so tracepoints can pass NULL.
+// On x86 a uprobe with a non-default stack segment also uses slot 1. The
+// inUse check then drops a nested event instead of overwriting the record.
+// All keys are in range. The NULL checks are for the verifier.
 //
 // Only to be used in "multi" programs, assigned to an auto-cleanup variable:
 //   PerCPURecord *record __free(record) = record_get(ctx);
@@ -1138,7 +1137,7 @@ static inline EBPF_INLINE PerCPURecord *record_get(UNUSED struct pt_regs *ctx)
 {
   int key = 0;
 #ifndef TESTING_COREDUMP
-  key = record_slot_by_mode && ptregs_from_usermode(ctx);
+  key = record_slot_by_mode ? 1 + ptregs_is_usermode(ctx) : 0;
 #endif
   return bpf_map_lookup_elem(&per_cpu_records, &key);
 }

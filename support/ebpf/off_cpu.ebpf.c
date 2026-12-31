@@ -64,14 +64,12 @@ int tracepoint__sched_switch(UNUSED void *ctx)
   return 0;
 }
 
-// kprobe__dummy is never loaded or called. It just makes sure kprobe_progs,
-// per_cpu_records_kp and record_slot_by_mode_kp are referenced (all are only used
-// via load-time map rewriting), keeping rewriteMaps and the linker happy.
+// kprobe__dummy is never loaded or called. It keeps references to kprobe_progs
+// and record_slot_by_mode_kp, which are only used via load-time map rewriting.
 SEC("kprobe/dummy")
 int kprobe__dummy(struct pt_regs *ctx)
 {
-  int key = 0;
-  if (record_slot_by_mode_kp && bpf_map_lookup_elem(&per_cpu_records_kp, &key))
+  if (record_slot_by_mode_kp)
     bpf_tail_call(ctx, &kprobe_progs, 0);
   return 0;
 }
