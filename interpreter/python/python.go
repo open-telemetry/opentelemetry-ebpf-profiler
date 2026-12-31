@@ -796,9 +796,39 @@ func (p *pythonData) validateVMStructs(hasTLBC bool) error {
 	return nil
 }
 
-func (d *pythonData) readIntrospectionData(ef *pfelf.File, symbol libpf.SymbolName,
+// fileMemory reads pointers from the ELF file. A pointer that the file stores
+// as zero is taken from its RELATIVE relocation, as the dynamic loader does.
+type fileMemory struct {
+	ef     *pfelf.File
+	rm     remotememory.RemoteMemory
+	relocs map[libpf.Address]libpf.Address
+}
+
+func (m *fileMemory) ptr(addr libpf.Address) libpf.Address {
+	if p := m.rm.Ptr(addr); p != 0 {
+		return p
+	}
+	if m.relocs == nil {
+		relocs, err := m.ef.RelativeRelocations()
+		if err != nil {
+			log.Debugf("failed to read RELATIVE relocations: %v", err)
+		}
+		m.relocs = relocs
+	}
+	return m.relocs[addr]
+}
+
+func (m *fileMemory) stringPtr(addr libpf.Address) string {
+	if p := m.ptr(addr); p != 0 {
+		return m.rm.String(p)
+	}
+	return ""
+}
+
+func (d *pythonData) readIntrospectionData(mem *fileMemory, symbol libpf.SymbolName,
 	vmObj any,
 ) error {
+	ef := mem.ef
 	typeData, err := ef.LookupSymbolAddress(symbol)
 	if err != nil {
 		return fmt.Errorf("symbol '%s' not found", symbol)
@@ -815,14 +845,14 @@ func (d *pythonData) readIntrospectionData(ef *pfelf.File, symbol libpf.SymbolNa
 		reflection.FieldByIndex(field.Index).SetUint(size)
 	}
 
-	membersPtr := rm.Ptr(typedataAddress + vms.PyTypeObject.Members)
+	membersPtr := mem.ptr(typedataAddress + vms.PyTypeObject.Members)
 	if membersPtr == 0 {
 		return nil
 	}
 
 	membersEnd := membersPtr + maxPyMemberDefs*vms.PyMemberDef.Sizeof
 	for addr := membersPtr; addr < membersEnd; addr += vms.PyMemberDef.Sizeof {
-		memberName := rm.StringPtr(addr + libpf.Address(vms.PyMemberDef.Name))
+		memberName := mem.stringPtr(addr + libpf.Address(vms.PyMemberDef.Name))
 		if memberName == "" {
 			break
 		}
@@ -1144,13 +1174,14 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 	}
 
 	// Read the introspection data from objects types that have it
-	if err := pd.readIntrospectionData(ef, "PyCode_Type", &vms.PyCodeObject); err != nil {
+	mem := &fileMemory{ef: ef, rm: ef.GetRemoteMemory()}
+	if err := pd.readIntrospectionData(mem, "PyCode_Type", &vms.PyCodeObject); err != nil {
 		return nil, err
 	}
-	if err := pd.readIntrospectionData(ef, "PyFrame_Type", &vms.PyFrameObject); err != nil {
+	if err := pd.readIntrospectionData(mem, "PyFrame_Type", &vms.PyFrameObject); err != nil {
 		return nil, err
 	}
-	if err := pd.readIntrospectionData(ef, "PyBytes_Type", &vms.PyBytesObject); err != nil {
+	if err := pd.readIntrospectionData(mem, "PyBytes_Type", &vms.PyBytesObject); err != nil {
 		return nil, err
 	}
 

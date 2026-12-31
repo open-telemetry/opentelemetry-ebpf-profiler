@@ -6,3 +6,4 @@ go-binary
 go-binary-no-buildinfo-section
 go-binary-no-sections
 separate-debug-file
+relative-relocs
