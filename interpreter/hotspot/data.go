@@ -429,7 +429,7 @@ func locateJvmciVMStructs(ef *pfelf.File) (libpf.Address, error) {
 		return 0, errors.New("unable to find `.rodata` section")
 	}
 
-	rdr.Init(ef.Underlying(), int64(rodata.Offset), int64(rodata.FileSize))
+	rdr.Init(ef.Underlying(), int64(rodata.Offset), int64(rodata.Size))
 
 	offs, err := rdr.SearchSlice([]byte("Klass_vtable_start_offset"))
 	if err != nil {
@@ -445,7 +445,7 @@ func locateJvmciVMStructs(ef *pfelf.File) (libpf.Address, error) {
 		return 0, errors.New("unable to find `.data` section")
 	}
 
-	rdr.Init(ef.Underlying(), int64(data.Offset), int64(data.FileSize))
+	rdr.Init(ef.Underlying(), int64(data.Offset), int64(data.Size))
 
 	offs, err = rdr.SearchSlice(ptrEncoded)
 	if err != nil {

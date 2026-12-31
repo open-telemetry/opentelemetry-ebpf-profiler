@@ -4,17 +4,16 @@
 package main
 
 import (
-	"debug/elf"
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime"
 	"sync"
 	"time"
 	"unsafe"
 
 	"go.opentelemetry.io/ebpf-profiler/interpreter/interpreterconfig"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/nativeunwind/elfunwindinfo"
 	"go.opentelemetry.io/ebpf-profiler/process"
 	pm "go.opentelemetry.io/ebpf-profiler/processmanager"
@@ -137,18 +136,9 @@ func ExtractTraces(pr process.Process, debug bool,
 	// Check compatibility.
 	pid := pr.PID()
 	machineData := pr.GetMachineData()
-	goarch := ""
-	switch machineData.Machine {
-	case elf.EM_X86_64:
-		goarch = "amd64"
-	case elf.EM_AARCH64:
-		goarch = "arm64"
-	default:
-		return nil, fmt.Errorf("unsupported target %v", machineData.Machine)
-	}
-	if runtime.GOARCH != goarch {
+	if machineData.Machine != pfelf.CurrentMachine {
 		return nil, fmt.Errorf("traces must be extracted with a build [%s] of the same "+
-			"architecture as the coredump [%s]", runtime.GOARCH, goarch)
+			"architecture as the coredump [%s]", pfelf.CurrentMachine, machineData.Machine)
 	}
 	threadInfo, err := pr.GetThreads()
 	if err != nil {

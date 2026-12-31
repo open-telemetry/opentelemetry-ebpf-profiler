@@ -6,9 +6,9 @@ package stackdeltatypes // import "go.opentelemetry.io/ebpf-profiler/nativeunwin
 import (
 	"debug/elf"
 	"math"
-	"runtime"
 	"unsafe"
 
+	"go.opentelemetry.io/ebpf-profiler/libpf/pfelf"
 	"go.opentelemetry.io/ebpf-profiler/support"
 )
 
@@ -30,14 +30,7 @@ func NewEncoder(arch elf.Machine) Encoder {
 
 // NativeEncoder returns the Encoder for the architecture of this process.
 func NativeEncoder() Encoder {
-	switch runtime.GOARCH {
-	case "amd64":
-		return NewEncoder(elf.EM_X86_64)
-	case "arm64":
-		return NewEncoder(elf.EM_AARCH64)
-	default:
-		return NewEncoder(elf.EM_NONE)
-	}
+	return NewEncoder(pfelf.CurrentMachine)
 }
 
 // Rule converts the UnwindInfo to StackDeltaRule if it can express the unwind rule.

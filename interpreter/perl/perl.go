@@ -46,7 +46,6 @@ package perl // import "go.opentelemetry.io/ebpf-profiler/interpreter/perl"
 // not be possible to get a function's start line.
 
 import (
-	"debug/elf"
 	"regexp"
 	"slices"
 
@@ -96,17 +95,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		return nil, err
 	}
 
-	if mainDSO {
-		var needed []string
-		needed, err = ef.DynString(elf.DT_NEEDED)
-		if err != nil {
-			return nil, err
-		}
-		if slices.ContainsFunc(needed, libperlRegex.MatchString) {
-			// 'perl' linked with 'libperl'. The beef is in the library,
-			// so do not try to inspect the shim main binary.
-			return nil, nil
-		}
+	if mainDSO && slices.ContainsFunc(ef.Needed(), libperlRegex.MatchString) {
+		// 'perl' linked with 'libperl'. The beef is in the library,
+		// so do not try to inspect the shim main binary.
+		return nil, nil
 	}
 
 	return newData(ebpf, info, ef)
