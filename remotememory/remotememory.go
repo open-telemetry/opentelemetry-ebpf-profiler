@@ -107,7 +107,7 @@ func (rm RemoteMemory) Uint64(addr libpf.Address) uint64 {
 func (rm RemoteMemory) String(addr libpf.Address) string {
 	const firstRead = 1024
 
-	buf := libpf.GetBuffer(4096)
+	buf := libpf.GetBuffer(libpf.Size4k)
 	defer libpf.PutBuffer(buf)
 
 	n, err := rm.ReadAt(buf[:firstRead], int64(addr))

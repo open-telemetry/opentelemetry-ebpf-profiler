@@ -7,31 +7,32 @@ import (
 	"sync"
 )
 
+// Buffer sizes GetBuffer serves from pools.
 const (
-	size4k  = 4096
-	size64k = 65536
+	Size4k  = 4096
+	Size64k = 65536
 )
 
 var pool4k = sync.Pool{
 	New: func() any {
-		return new([size4k]byte)
+		return new([Size4k]byte)
 	},
 }
 
 var pool64k = sync.Pool{
 	New: func() any {
-		return new([size64k]byte)
+		return new([Size64k]byte)
 	},
 }
 
-// GetBuffer returns a byte slice of length sz. Common used buffer sizes
+// GetBuffer returns a byte slice of length sz. The Size* sizes
 // are served from pools, contents are not zeroed.
 func GetBuffer(sz int) []byte {
 	switch sz {
-	case size4k:
-		return pool4k.Get().(*[size4k]byte)[:sz]
-	case size64k:
-		return pool64k.Get().(*[size64k]byte)[:sz]
+	case Size4k:
+		return pool4k.Get().(*[Size4k]byte)[:sz]
+	case Size64k:
+		return pool64k.Get().(*[Size64k]byte)[:sz]
 	default:
 		return make([]byte, sz)
 	}
@@ -42,9 +43,9 @@ func GetBuffer(sz int) []byte {
 // the buffer or any slice referring to it after this call.
 func PutBuffer(buf []byte) {
 	switch cap(buf) {
-	case size4k:
-		pool4k.Put((*[size4k]byte)(buf[:size4k]))
-	case size64k:
-		pool64k.Put((*[size64k]byte)(buf[:size64k]))
+	case Size4k:
+		pool4k.Put((*[Size4k]byte)(buf[:Size4k]))
+	case Size64k:
+		pool64k.Put((*[Size64k]byte)(buf[:Size64k]))
 	}
 }

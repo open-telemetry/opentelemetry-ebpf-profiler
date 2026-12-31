@@ -94,12 +94,12 @@ func stringFromView(v ViewAtReader, offs, endOff int64) ([]byte, bool, error) {
 	// ones (e.g. Go function names of generic instantiations), which also
 	// bounds the string length.
 	// The first view may already exceed the small buffer.
-	bufSize := size4k
-	if len(chunk) > size4k {
-		if len(chunk) > size64k {
+	bufSize := Size4k
+	if len(chunk) > Size4k {
+		if len(chunk) > Size64k {
 			return nil, false, ErrNoString
 		}
-		bufSize = size64k
+		bufSize = Size64k
 	}
 	buf := GetBuffer(bufSize)
 	used := copy(buf, chunk)
@@ -122,10 +122,10 @@ func stringFromView(v ViewAtReader, offs, endOff int64) ([]byte, bool, error) {
 			chunk = chunk[:idx]
 		}
 		if used+len(chunk) > len(buf) {
-			if used+len(chunk) > size64k {
+			if used+len(chunk) > Size64k {
 				break
 			}
-			large := GetBuffer(size64k)
+			large := GetBuffer(Size64k)
 			copy(large, buf[:used])
 			PutBuffer(buf)
 			buf = large

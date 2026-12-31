@@ -117,7 +117,7 @@ func (sp *systemProcess) GetProcessMeta(enrichers []MetaEnricher) Meta {
 
 // parseContainerID parses cgroup v1 and v2 container IDs
 func parseContainerID(cgroupFile io.Reader) (libpf.String, error) {
-	buf := libpf.GetBuffer(4096)
+	buf := libpf.GetBuffer(libpf.Size4k)
 	defer libpf.PutBuffer(buf)
 
 	scanner := bufio.NewScanner(cgroupFile)
@@ -291,10 +291,10 @@ func trimMappingPath(path string) string {
 func iterateMappings(mapsFile io.Reader, callback func(m RawMapping) bool) (uint32, error) {
 	numParseErrors := uint32(0)
 	scanner := bufio.NewScanner(mapsFile)
-	scanBuf := libpf.GetBuffer(65536)
+	scanBuf := libpf.GetBuffer(libpf.Size64k)
 	defer libpf.PutBuffer(scanBuf)
 
-	scanner.Buffer(scanBuf, 65536)
+	scanner.Buffer(scanBuf, libpf.Size64k)
 	for scanner.Scan() {
 		var fields [6]string
 		var addrs [2]string

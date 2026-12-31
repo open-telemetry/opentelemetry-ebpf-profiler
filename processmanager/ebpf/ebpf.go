@@ -418,7 +418,7 @@ var (
 // batchInsert writes the 8-byte entries of the parts to the consecutive indexes of
 // an array map starting from zero, without copying them.
 func batchInsert(m *cebpf.Map, parts ...[]byte) error {
-	buf := libpf.GetBuffer(65536)
+	buf := libpf.GetBuffer(libpf.Size64k)
 	defer libpf.PutBuffer(buf)
 	keys := unsafe.Slice((*uint32)(unsafe.Pointer(unsafe.SliceData(buf))), len(buf)/4)
 	key := uint32(0)
