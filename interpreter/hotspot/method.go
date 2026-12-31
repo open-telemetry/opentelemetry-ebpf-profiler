@@ -28,7 +28,9 @@ type hotspotMethod struct {
 	methodName     libpf.String
 	bytecodeSize   uint16
 	startLineNo    uint16
-	lineTable      []byte
+	// constMethod is the live JVM ConstMethod* associated with this Method.
+	constMethod libpf.Address
+	lineTable   []byte
 }
 
 // Symbolize generates symbolization information for given hotspot method and
@@ -149,7 +151,7 @@ func (ji *hotspotJITInfo) symbolize(ripDelta int32, ii *hotspotInstance,
 
 		if methodIdx != 0 {
 			methodPtr := npsr.Ptr(ji.metadata, 8*uint(methodIdx-1))
-			method, err := ii.getMethod(methodPtr, 0)
+			method, err := ii.getMethodCached(methodPtr)
 			if err != nil {
 				return err
 			}
