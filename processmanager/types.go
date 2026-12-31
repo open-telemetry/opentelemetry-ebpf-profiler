@@ -216,6 +216,12 @@ type processInfo struct {
 	processContext processcontext.Info
 	// executable mappings sorted by FileID and mapping start address
 	mappings []Mapping
+	// partialMappings maps the start address of each incomplete mapping to
+	// the number of LPM prefixes successfully installed for it. A zero count
+	// means the first update failed. The PID event loop uses the count to
+	// resume at the first missing prefix on later scans and to delete only
+	// installed prefixes during cleanup. This map is normally nil.
+	partialMappings map[libpf.Address]int
 	// C-library Thread Specific Data information
 	libcInfo *libc.LibcInfo
 	// interpreters attached to the process, nil if none (copy-on-write)
