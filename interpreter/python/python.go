@@ -683,7 +683,7 @@ func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, cop
 		return unknownBytecodeIndex
 	}
 	units := npsr.Uint64(cobj, 0)
-	array := npsr.Ptr(cobj, arrayOffset-sizeOffset) - p.rm.Bias
+	array := npsr.Ptr(cobj, arrayOffset-sizeOffset)
 	if array == 0 {
 		return unknownBytecodeIndex
 	}
