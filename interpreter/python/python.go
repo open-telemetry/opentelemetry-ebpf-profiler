@@ -663,6 +663,11 @@ const (
 	unknownBytecodeIndex = bytecodeIndexMask
 )
 
+// CPython can free unused bytecode copies and reuse their TLBC indices
+// between sampling and symbolization. If the slot is reused, the sampled
+// instruction pointer may no longer refer to the current bytecode copy.
+// https://github.com/python/cpython/blob/v3.14.0/Objects/codeobject.c#L3281-L3290
+// https://github.com/python/cpython/blob/v3.14.0/Objects/codeobject.c#L3510-L3522
 func (p *pythonInstance) threadLocalBytecodeIndex(code, instr libpf.Address, copyIndex uint64) uint32 {
 	if instr&1 != 0 {
 		return unknownBytecodeIndex
