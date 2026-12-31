@@ -140,6 +140,8 @@ type pythonData struct {
 			EntryMember uint // field depends on python version
 			EntryVal    uint // value depends on python version
 		}
+		// https://github.com/python/cpython/blob/v3.14.0/Include/cpython/code.h#L38
+		// https://github.com/python/cpython/blob/v3.14.0/Include/internal/pycore_interpframe_structs.h#L42
 		ThreadLocalBytecode struct {
 			CodeArray uint8
 			Index     uint8
