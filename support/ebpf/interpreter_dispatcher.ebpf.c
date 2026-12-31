@@ -12,24 +12,20 @@
 
 // Begin shared maps
 
-// Per-CPU record of the stack being built and meta-data on the building process
+// Keep separate per-CPU records for perf, kprobes and uprobes. A perf sample
+// or kprobe can interrupt a uprobe while it is still unwinding.
 struct per_cpu_records_t {
   __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
   __type(key, int);
   __type(value, PerCPURecord);
-  __uint(max_entries, 1);
+  __uint(max_entries, 3);
 } per_cpu_records SEC(".maps");
 
-// per_cpu_records_kp is a second per-CPU record used by the probe unwinder.
-// At load time loadProbeUnwinders repoints its record_get() from
-// per_cpu_records to this map, so a perf sampler interrupting an in-flight uprobe
-// unwind (uprobes are not covered by bpf_prog_active) cannot clobber its record.
-struct per_cpu_records_kp_t {
-  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-  __type(key, int);
-  __type(value, PerCPURecord);
-  __uint(max_entries, 1);
-} per_cpu_records_kp SEC(".maps");
+// The loader redirects record_slot_by_mode to record_slot_by_mode_kp for
+// kprobe-typed programs so only those programs check the mode of ctx.
+// Each flag needs its own section because the loader redirects whole maps.
+BPF_RODATA_SEC_VAR(".rodata.rec", bool, record_slot_by_mode, false)
+BPF_RODATA_SEC_VAR(".rodata.rec_kp", bool, record_slot_by_mode_kp, true)
 
 // metrics maps metric ID to a value
 struct metrics_t {
@@ -498,9 +494,17 @@ static EBPF_INLINE void maybe_add_golang_labels(PerCPURecord *record)
 SEC("multi/unwind_stop")
 static EBPF_INLINE int unwind_stop(struct pt_regs *ctx)
 {
-  PerCPURecord *record __free(record) = record_get();
-  if (!record)
+  PerCPURecord *record __free(record) = record_get(ctx);
+  if (!record) {
+#ifndef TESTING_COREDUMP
+    // Kernel bug: kernels 6.13 to 7.4 run kprobe programs without a tail call on a per-CPU
+    // private stack, which a kprobe running the same program corrupts atop a preempted uprobe.
+    // A tail call anywhere in the program, even on this never taken path, keeps it off that stack.
+    // Fixed by https://github.com/torvalds/linux/commit/0eaeda0d2075fc7c55c55dc9b5311566aa6f193e
+    bpf_tail_call(ctx, &perf_progs, NUM_TRACER_PROGS);
+#endif
     return -1;
+  }
   Trace *trace       = &record->trace;
   UnwindState *state = &record->state;
 
