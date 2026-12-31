@@ -536,29 +536,45 @@ func openInProcRoot(pid libpf.PID, filePath string) (*os.File, error) {
 	return openInRoot(fmt.Sprintf("/proc/%d/root", pid), filePath)
 }
 
+func (sp *systemProcess) isMainThreadExited() bool {
+	f, err := os.Open(sp.procBase + "maps")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var buf [1]byte
+	n, err := f.Read(buf[:])
+	return n == 0 && errors.Is(err, io.EOF)
+}
+
 // getMappingFile opens the backing file for a mapping and returns an open file descriptor.
 // The caller is responsible for closing the returned file.
 func (sp *systemProcess) getMappingFile(m *RawMapping) (*os.File, error) {
 	if !m.IsFileBacked() {
 		return nil, errors.New("no backing file for anonymous memory")
 	}
-	if sp.mainThreadExit {
-		// Neither /proc/sp.pid/map_files nor /proc/sp.pid/task/sp.tid/map_files
-		// nor /proc/sp.pid/root exist if main thread has exited, so we use the
-		// mapping path directly under the sp.tid root.
-		rootPath := fmt.Sprintf("%stask/%d/root", sp.procBase, sp.tid)
-		f, err := openInRoot(rootPath, m.Path)
-		if err != nil {
-			return nil, err
+	if !sp.mainThreadExit {
+		f, err := os.Open(mapFilesPath(sp.procBase, m.Vaddr, m.Vaddr+m.Length))
+		if err == nil || !errors.Is(err, os.ErrNotExist) ||
+			sp.pid == sp.tid || !sp.isMainThreadExited() {
+			return f, err
 		}
-		// Verify inode and device match the mapping to detect file substitution.
-		if err = checkInodeDeviceMapping(f, m); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
-		return f, nil
+		sp.mainThreadExit = true
 	}
-	return os.Open(mapFilesPath(sp.procBase, m.Vaddr, m.Vaddr+m.Length))
+	// Neither /proc/sp.pid/map_files nor /proc/sp.pid/task/sp.tid/map_files
+	// nor /proc/sp.pid/root exist if main thread has exited, so we use the
+	// mapping path directly under the sp.tid root.
+	rootPath := fmt.Sprintf("%stask/%d/root", sp.procBase, sp.tid)
+	f, err := openInRoot(rootPath, m.Path)
+	if err != nil {
+		return nil, err
+	}
+	// Verify inode and device match the mapping to detect file substitution.
+	if err = checkInodeDeviceMapping(f, m); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // mapFilesPath returns the path of the map_files entry for [start, end). It is
@@ -594,10 +610,14 @@ func (sp *systemProcess) GetMappingFileLastModified(m *RawMapping) int64 {
 	if !sp.mainThreadExit {
 		// Stat the map_files magic symlink directly (1 syscall, no *os.File/finalizer).
 		var st unix.Stat_t
-		if err := unix.Stat(mapFilesPath(sp.procBase, m.Vaddr, m.Vaddr+m.Length), &st); err == nil {
+		err := unix.Stat(mapFilesPath(sp.procBase, m.Vaddr, m.Vaddr+m.Length), &st)
+		if err == nil {
 			return st.Mtim.Nano()
 		}
-		return 0
+		if !errors.Is(err, os.ErrNotExist) || sp.pid == sp.tid || !sp.isMainThreadExited() {
+			return 0
+		}
+		sp.mainThreadExit = true
 	}
 	// Fall back to openInRoot + Fstat when the main thread has exited.
 	f, err := sp.getMappingFile(m)
