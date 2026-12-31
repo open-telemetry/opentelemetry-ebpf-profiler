@@ -45,6 +45,15 @@ BPF_RODATA_VAR(u32, task_stack_offset, 0)
 // time on CLOCK_BOOTTIME, the same clock as bpf_ktime_get_boot_ns().
 BPF_RODATA_VAR(u32, task_start_boottime_offset, 0)
 
+// task_self_exec_id_offset is set during load time.
+// The offset of self_exec_id within `task_struct`.
+BPF_RODATA_VAR(u32, task_self_exec_id_offset, 0)
+
+// task_self_exec_id_size is set during load time.
+// Byte width of self_exec_id within `task_struct` (4 on pre-5.7 kernels, 8 on 5.7+;
+// 0 when unavailable).
+BPF_RODATA_VAR(u8, task_self_exec_id_size, 0)
+
 // stack_ptregs_offset is set during load time.
 // The offset of struct pt_regs within the kernel entry stack.
 BPF_RODATA_VAR(u32, stack_ptregs_offset, 0)

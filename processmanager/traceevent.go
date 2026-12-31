@@ -46,7 +46,9 @@ type traceEvent struct {
 	FrameData     []uint64
 
 	// KTime is the capture time in CLOCK_BOOTTIME nanoseconds, see times.KTime.
-	KTime     int64
+	KTime int64
+	// ExecID is task_struct.self_exec_id when captured, or 0 if unknown.
+	ExecID    uint64
 	CpuID     uint32
 	TID       libpf.PID
 	PID       libpf.PID

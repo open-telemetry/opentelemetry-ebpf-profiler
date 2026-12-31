@@ -12,8 +12,15 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/lpm"
 	"go.opentelemetry.io/ebpf-profiler/metrics"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
+
+// ExecInfo holds the kernel timestamp and exec counter recorded for a PID.
+type ExecInfo struct {
+	KTime  times.KTime
+	ExecID uint64
+}
 
 // EbpfHandler provides the functionality to interact with eBPF maps.
 type EbpfHandler interface {
@@ -22,6 +29,9 @@ type EbpfHandler interface {
 
 	// RemoveReportedPID removes a PID from the reported_pids eBPF map.
 	RemoveReportedPID(pid libpf.PID)
+
+	// TakeExecInfo reads and deletes the recorded exec info for pid.
+	TakeExecInfo(pid libpf.PID) (ExecInfo, bool)
 
 	// UpdateExeIDToStackDeltas defines a function that updates the eBPF maps for
 	// host.FileID with the given stack deltas, their page descriptors and rules.

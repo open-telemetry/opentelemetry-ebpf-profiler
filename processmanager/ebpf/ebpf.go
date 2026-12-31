@@ -29,6 +29,7 @@ import (
 	"go.opentelemetry.io/ebpf-profiler/processmanager/ebpfapi"
 	"go.opentelemetry.io/ebpf-profiler/rlimit"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/times"
 	"go.opentelemetry.io/ebpf-profiler/util"
 )
 
@@ -60,6 +61,7 @@ type ebpfMapsImpl struct {
 	ExeIDToStackDeltas   *cebpf.Map `name:"exe_id_to_stack_deltas"`
 	PidPageToMappingInfo *cebpf.Map `name:"pid_page_to_mapping_info"`
 	ReportedPIDs         *cebpf.Map `name:"reported_pids"`
+	PidExecInfo          *cebpf.Map `name:"pid_exec_info"`
 
 	// Template used to create the inner maps of ExeIDToStackDeltas
 	stackdeltaInnerMapTemplate *cebpf.MapSpec
@@ -406,6 +408,19 @@ func (impl *ebpfMapsImpl) RemoveReportedPID(pid libpf.PID) {
 	_ = impl.ReportedPIDs.Delete(unsafe.Pointer(&key))
 }
 
+// TakeExecInfo reads and deletes the recorded exec info for pid from pid_exec_info.
+func (impl *ebpfMapsImpl) TakeExecInfo(pid libpf.PID) (ebpfapi.ExecInfo, bool) {
+	key := uint32(pid)
+	var raw support.PIDExecInfo
+	if err := impl.PidExecInfo.LookupAndDelete(unsafe.Pointer(&key), unsafe.Pointer(&raw)); err != nil {
+		return ebpfapi.ExecInfo{}, false
+	}
+	return ebpfapi.ExecInfo{
+		KTime:  times.KTime(raw.Ktime),
+		ExecID: raw.Id,
+	}, true
+}
+
 // Compile-time assertions mirroring the ones in support/ebpf/types.h.
 var (
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaMeta{})-8]
@@ -413,6 +428,7 @@ var (
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaRule{})-8]
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaExtRule{})-16]
 	_ = [1]struct{}{}[unsafe.Sizeof(support.StackDeltaPair{})-8]
+	_ = [1]struct{}{}[unsafe.Sizeof(support.PIDExecInfo{})-16]
 )
 
 // batchInsert writes the 8-byte entries of the parts to the consecutive indexes of

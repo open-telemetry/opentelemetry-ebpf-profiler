@@ -39,6 +39,10 @@ var _ interpreter.EbpfHandler = &ebpfMapsCoredump{}
 func (emc *ebpfMapsCoredump) RemoveReportedPID(libpf.PID) {
 }
 
+func (emc *ebpfMapsCoredump) TakeExecInfo(libpf.PID) (pmebpf.ExecInfo, bool) {
+	return pmebpf.ExecInfo{}, false
+}
+
 func (emc *ebpfMapsCoredump) CollectMetrics() []metrics.Metric {
 	return []metrics.Metric{}
 }

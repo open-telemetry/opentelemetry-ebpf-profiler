@@ -92,6 +92,15 @@ struct pid_events_t {
   __uint(max_entries, 65536);
 } pid_events SEC(".maps");
 
+// pid_exec_info records the timestamp and kernel exec counter for recent PID events.
+// Userspace reads and deletes the entry when synchronizing the process.
+struct pid_exec_info_t {
+  __uint(type, BPF_MAP_TYPE_HASH);
+  __type(key, u32);
+  __type(value, PIDExecInfo);
+  __uint(max_entries, 65536);
+} pid_exec_info SEC(".maps");
+
 // The native unwinder needs to be able to determine how each mapping should be unwound.
 //
 // This map contains data to help the native unwinder translate from a virtual address in a given

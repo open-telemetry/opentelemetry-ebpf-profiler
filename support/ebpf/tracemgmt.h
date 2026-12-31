@@ -25,6 +25,12 @@ extern u32 task_stack_offset;
 // task_start_boottime_offset is declared in native_stack_trace.ebpf.c
 extern u32 task_start_boottime_offset;
 
+// task_self_exec_id_offset is declared in native_stack_trace.ebpf.c
+extern u32 task_self_exec_id_offset;
+
+// task_self_exec_id_size is declared in native_stack_trace.ebpf.c
+extern u8 task_self_exec_id_size;
+
 // stack_ptregs_offset is declared in native_stack_trace.ebpf.c
 extern u32 stack_ptregs_offset;
 
@@ -1202,6 +1208,39 @@ static inline EBPF_INLINE ErrorCode get_usermode_regs(struct pt_regs *ctx, Unwin
 
 #endif // TESTING_COREDUMP
 
+// get_self_exec_id reads task_struct.self_exec_id for the current task, or
+// returns 0 when unavailable.
+static inline EBPF_INLINE u64 get_self_exec_id(void)
+{
+  if (task_self_exec_id_size == 0) {
+    return 0;
+  }
+
+  u64 task = bpf_get_current_task();
+  if (task == 0) {
+    return 0;
+  }
+
+  void *ptr = (void *)(task + task_self_exec_id_offset);
+  if (task_self_exec_id_size == sizeof(u64)) {
+    u64 exec_id = 0;
+    if (bpf_probe_read_kernel(&exec_id, sizeof(exec_id), ptr)) {
+      DEBUG_PRINT("Failed to read self_exec_id");
+      return 0;
+    }
+    return exec_id;
+  }
+  if (task_self_exec_id_size == sizeof(u32)) {
+    u32 exec_id = 0;
+    if (bpf_probe_read_kernel(&exec_id, sizeof(exec_id), ptr)) {
+      DEBUG_PRINT("Failed to read self_exec_id");
+      return 0;
+    }
+    return exec_id;
+  }
+  return 0;
+}
+
 // prepare_trace resets the per-CPU record and fills in the trace header. It
 // returns NULL if the trace should be dropped. Callers must adopt the
 // returned claim with __free(record) so it is released on every return path.
@@ -1225,11 +1264,12 @@ prepare_trace(u16 origin, u32 pid, u32 tid, u64 group_leader, u64 trace_timestam
     return NULL;
   }
 
-  Trace *trace  = &record->trace;
-  trace->origin = origin;
-  trace->pid    = pid;
-  trace->tid    = tid;
-  trace->ktime  = trace_timestamp;
+  Trace *trace   = &record->trace;
+  trace->origin  = origin;
+  trace->pid     = pid;
+  trace->tid     = tid;
+  trace->ktime   = trace_timestamp;
+  trace->exec_id = get_self_exec_id();
   if (bpf_get_current_comm(&(trace->comm), sizeof(trace->comm)) < 0) {
     increment_metric(metricID_ErrBPFCurrentComm);
   }
@@ -1274,6 +1314,10 @@ unwind_trace(struct pt_regs *ctx, PerCPURecord *record, bool kernel_frames)
   if (!pidInfo) {
     u64 pid_tgid = (u64)pid << 32 | trace->tid;
     if (report_pid(ctx, pid_tgid, RATELIMIT_ACTION_DEFAULT)) {
+      if (trace->exec_id != 0) {
+        PIDExecInfo exec_info = {.exec_id = trace->exec_id};
+        bpf_map_update_elem(&pid_exec_info, &pid, &exec_info, BPF_NOEXIST);
+      }
       increment_metric(metricID_NumProcNew);
     }
     return 0;

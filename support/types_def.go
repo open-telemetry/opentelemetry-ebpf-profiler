@@ -130,6 +130,7 @@ const (
 
 type SpanID C.SpanID
 type TraceID C.TraceID
+type PIDExecInfo C.PIDExecInfo
 type Event C.Event
 type GolangLabel C.GolangLabel
 type OffsetRange C.OffsetRange
@@ -380,4 +381,5 @@ var MetricsTranslation = []metrics.MetricID{
 	C.metricID_NestedEventDrop:                            metrics.IDNestedEventDrop,
 	C.metricID_UnwindThreadContextNodeErrRead:             metrics.IDUnwindThreadContextNodeErrRead,
 	C.metricID_UnwindThreadContextNodeErrInvalid:          metrics.IDUnwindThreadContextNodeErrInvalid,
+	C.metricID_NumProcExec:                                metrics.IDNumProcExec,
 }

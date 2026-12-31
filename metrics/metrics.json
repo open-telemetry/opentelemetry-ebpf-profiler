@@ -2357,5 +2357,12 @@
     "name": "ThreadContextExportConflict",
     "field": "agent.threadctx.errors.export_conflict",
     "id": 321
+  },
+  {
+    "description": "Number of exec PID events (report_events)",
+    "type": "counter",
+    "name": "NumProcExec",
+    "field": "bpf.num_proc_exec",
+    "id": 322
   }
 ]

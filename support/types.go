@@ -64,7 +64,7 @@ const (
 )
 
 const (
-	MetricIDBeginCumulative = 0x77
+	MetricIDBeginCumulative = 0x78
 )
 
 const (
@@ -120,6 +120,10 @@ const (
 
 type SpanID [8]byte
 type TraceID [16]byte
+type PIDExecInfo struct {
+	Ktime uint64
+	Id    uint64
+}
 type Event struct {
 	Type uint32
 }
@@ -219,6 +223,7 @@ type Trace struct {
 	Pid               uint32
 	Tid               uint32
 	Ktime             uint64
+	Exec_id           uint64
 	Comm              [16]uint8
 	Span_id           [8]byte
 	Trace_id          [16]byte
@@ -398,8 +403,8 @@ type V8ProcInfo struct {
 
 const (
 	Sizeof_StackDelta    = 0x4
-	Sizeof_TraceHeader   = 0x50
-	Sizeof_TraceWithData = 0x50 + 0x6280
+	Sizeof_TraceHeader   = 0x58
+	Sizeof_TraceWithData = 0x58 + 0x6280
 	Sizeof_GolangLabel   = 0x40
 	Sizeof_NodeThreadCtx = 0x20
 
@@ -608,4 +613,5 @@ var MetricsTranslation = []metrics.MetricID{
 	0x74: metrics.IDNestedEventDrop,
 	0x75: metrics.IDUnwindThreadContextNodeErrRead,
 	0x76: metrics.IDUnwindThreadContextNodeErrInvalid,
+	0x77: metrics.IDNumProcExec,
 }

@@ -160,3 +160,60 @@ func TestCalculateFieldOffsetFindsAnonymousCompositeMembers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint(24), offset)
 }
+
+func TestParseSelfExecIDOffset(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		members    []btf.Member
+		wantOffset uint32
+		wantSize   uint8
+	}{
+		{
+			name: "u64 field (5.7+ kernels)",
+			members: []btf.Member{
+				{Name: "pad", Type: &btf.Int{Name: "u64", Size: 8}, Offset: btf.Bits(0)},
+				{Name: "self_exec_id", Type: &btf.Typedef{Name: "u64", Type: &btf.Int{Name: "unsigned long long", Size: 8}}, Offset: btf.Bits(64)},
+			},
+			wantOffset: 8,
+			wantSize:   8,
+		},
+		{
+			name: "u32 field (pre-5.7 kernels)",
+			members: []btf.Member{
+				{Name: "pad", Type: &btf.Int{Name: "u32", Size: 4}, Offset: btf.Bits(0)},
+				{Name: "self_exec_id", Type: &btf.Typedef{Name: "u32", Type: &btf.Int{Name: "unsigned int", Size: 4}}, Offset: btf.Bits(96)},
+			},
+			wantOffset: 12,
+			wantSize:   4,
+		},
+		{
+			name:       "missing field leaves zero",
+			members:    []btf.Member{{Name: "other", Type: &btf.Int{Name: "u64", Size: 8}, Offset: btf.Bits(0)}},
+			wantOffset: 0,
+			wantSize:   0,
+		},
+		{
+			name: "unexpected width leaves zero",
+			members: []btf.Member{
+				{Name: "self_exec_id", Type: &btf.Int{Name: "u16", Size: 2}, Offset: btf.Bits(32)},
+			},
+			wantOffset: 0,
+			wantSize:   0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := &btf.Builder{}
+			_, err := builder.Add(&btf.Struct{Name: "task_struct", Size: 32, Members: tt.members})
+			require.NoError(t, err)
+			spec, err := builder.Spec()
+			require.NoError(t, err)
+			var taskStruct *btf.Struct
+			require.NoError(t, spec.TypeByName("task_struct", &taskStruct))
+
+			var vars SysConfigVars
+			parseSelfExecIDOffset(taskStruct, &vars)
+			require.Equal(t, tt.wantOffset, vars.task_self_exec_id_offset)
+			require.Equal(t, tt.wantSize, vars.task_self_exec_id_size)
+		})
+	}
+}

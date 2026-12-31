@@ -47,6 +47,8 @@ type SysConfigVars struct {
 	vma_vm_flags_offset        uint32
 	task_group_leader_offset   uint32
 	task_start_boottime_offset uint32
+	task_self_exec_id_offset   uint32
+	task_self_exec_id_size     uint8
 	pid_ns_translation_mode    uint8
 	target_pid_ns_level        uint32
 	target_pid_ns_dev          uint64
@@ -127,6 +129,21 @@ func getTSDBaseFieldSpec() string {
 	default:
 		panic("not supported")
 	}
+}
+
+func parseSelfExecIDOffset(taskStruct *btf.Struct, vars *SysConfigVars) {
+	offset, typ, err := resolveBTFField(taskStruct, "self_exec_id")
+	if err != nil {
+		log.Debugf("Unable to resolve task_struct.self_exec_id from BTF: %v", err)
+		return
+	}
+	size, err := btf.Sizeof(typ)
+	if err != nil || (size != 4 && size != 8) {
+		log.Debugf("Unexpected task_struct.self_exec_id size %d: %v", size, err)
+		return
+	}
+	vars.task_self_exec_id_offset = uint32(offset)
+	vars.task_self_exec_id_size = uint8(size)
 }
 
 func parseVMAOffsets(spec *btf.Spec, vars *SysConfigVars) {
@@ -266,6 +283,7 @@ func parseBTF(vars *SysConfigVars, needTPBase, needProcessStartTime bool,
 		}
 	}
 	parseVMAOffsets(spec, vars)
+	parseSelfExecIDOffset(taskStruct, vars)
 
 	return nil
 }
@@ -458,7 +476,7 @@ func determineSysConfig(probes *systemAnalysisProbes,
 	}
 
 	log.Debugf(
-		"Found offsets: task stack %#x, pt_regs %#x, tpbase %#x, vma vm_file %#x, vma vm_flags %#x, group_leader %#x, start_boottime %#x, target_pid_ns_level %d",
+		"Found offsets: task stack %#x, pt_regs %#x, tpbase %#x, vma vm_file %#x, vma vm_flags %#x, group_leader %#x, start_boottime %#x, self_exec_id %#x (size %d), target_pid_ns_level %d",
 		vars.task_stack_offset,
 		vars.stack_ptregs_offset,
 		vars.tpbase_offset,
@@ -466,6 +484,8 @@ func determineSysConfig(probes *systemAnalysisProbes,
 		vars.vma_vm_flags_offset,
 		vars.task_group_leader_offset,
 		vars.task_start_boottime_offset,
+		vars.task_self_exec_id_offset,
+		vars.task_self_exec_id_size,
 		vars.target_pid_ns_level)
 
 	return nil
@@ -734,6 +754,12 @@ func loadRodataVars(coll *cebpf.CollectionSpec, kmod *kallsyms.Module, cfg *Conf
 	}
 	if err := coll.Variables["task_start_boottime_offset"].Set(rodataVars.task_start_boottime_offset); err != nil {
 		return fmt.Errorf("failed to set task_start_boottime_offset: %v", err)
+	}
+	if err := coll.Variables["task_self_exec_id_offset"].Set(rodataVars.task_self_exec_id_offset); err != nil {
+		return fmt.Errorf("failed to set task_self_exec_id_offset: %v", err)
+	}
+	if err := coll.Variables["task_self_exec_id_size"].Set(rodataVars.task_self_exec_id_size); err != nil {
+		return fmt.Errorf("failed to set task_self_exec_id_size: %v", err)
 	}
 
 	*out = rodataVars

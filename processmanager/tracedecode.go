@@ -9,6 +9,7 @@ import (
 
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/support"
+	"go.opentelemetry.io/ebpf-profiler/times"
 )
 
 // variableDataDecoder walks a record's variable data region; returned
@@ -59,6 +60,7 @@ func (pm *ProcessManager) decodeTrace(e *traceEvent) error {
 	e.TID = libpf.PID(ptr.Tid)
 	e.Origin = ptr.Origin
 	e.KTime = int64(ptr.Ktime)
+	e.ExecID = ptr.Exec_id
 	e.CpuID = ptr.Cpu_id
 	e.NumFrames = ptr.Num_frames
 
@@ -85,7 +87,7 @@ func (pm *ProcessManager) decodeTrace(e *traceEvent) error {
 		return err
 	}
 	if len(payload) > 0 {
-		decoder := pm.ThreadLabelDecoderForPID(e.PID)
+		decoder := pm.ThreadLabelDecoderForPID(e.PID, e.ExecID, times.KTime(e.KTime))
 		e.CustomLabels = pm.threadLabels.resolve(payload, decoder)
 	}
 	// Merge Go labels last so they take precedence on duplicate keys.

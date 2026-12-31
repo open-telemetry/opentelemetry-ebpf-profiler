@@ -123,6 +123,8 @@ func (c *ProbeContext) sysVarSetters() []sysVar {
 		{"vma_vm_flags_offset", sv.vma_vm_flags_offset},
 		{"task_group_leader_offset", sv.task_group_leader_offset},
 		{"task_start_boottime_offset", sv.task_start_boottime_offset},
+		{"task_self_exec_id_offset", sv.task_self_exec_id_offset},
+		{"task_self_exec_id_size", sv.task_self_exec_id_size},
 	}
 	return append(vars, sv.pidNamespaceVars()...)
 }

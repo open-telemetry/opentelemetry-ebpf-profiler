@@ -25,6 +25,8 @@ type TraceContext struct {
 	PID, TID libpf.PID
 	// KTime is the capture time in CLOCK_BOOTTIME nanoseconds, see times.KTime.
 	KTime times.KTime
+	// ExecID is task_struct.self_exec_id at capture, or 0 if unknown.
+	ExecID uint64
 	// Comm is the command name of the captured thread.
 	Comm libpf.Comm
 	// TraceID and SpanID identify the active span of the thread. Both are zero

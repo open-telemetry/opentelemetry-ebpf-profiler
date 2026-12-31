@@ -369,6 +369,9 @@ enum {
   // number of Node.js thread context walks stopped at an inconsistent V8 object
   metricID_UnwindThreadContextNodeErrInvalid,
 
+  // number of "process exec" PIDs written to maps/pid_events
+  metricID_NumProcExec,
+
   //
   // Metric IDs above are for counters (cumulative values)
   //
@@ -702,6 +705,8 @@ typedef struct Trace {
   // Capture time in nanoseconds on CLOCK_BOOTTIME (bpf_ktime_get_boot_ns). Unlike
   // CLOCK_MONOTONIC this clock keeps advancing while the system is suspended.
   u64 ktime;
+  // Per-process exec counter (task_struct.self_exec_id) at capture, or 0 if unknown.
+  u64 exec_id;
   // The current COMM of the thread of this Trace.
   u8 comm[COMM_LEN];
   // Span ID or all-zero if not present.
@@ -1183,6 +1188,12 @@ typedef struct SystemAnalysis {
   u64 address;
   u8 code[128];
 } SystemAnalysis;
+
+// PIDExecInfo records the timestamp and kernel exec counter for a PID.
+typedef struct PIDExecInfo {
+  u64 ktime;
+  u64 exec_id;
+} PIDExecInfo;
 
 // Event is the header for all events sent through the report_events
 // perf event output channel (event_send_trigger).

@@ -24,6 +24,15 @@ struct sched_process_free_ctx {
   int prio;
 };
 
+// See /sys/kernel/tracing/events/sched/sched_process_exec/format
+// for struct layout: 8-byte common header + 4-byte __data_loc filename.
+// This layout has been stable across kernel versions.
+struct sched_process_exec_ctx {
+  unsigned char skip[12];
+  u32 pid;
+  u32 old_pid;
+};
+
 static EBPF_INLINE int do_process_free(void *ctx, u32 pid)
 {
   if (pid_ns_translation_mode != PID_NS_TRANSLATION_MODE_NONE) {
@@ -60,4 +69,29 @@ SEC("tracepoint/sched/sched_process_free/v1")
 int tracepoint__sched_process_free_pre616(struct sched_process_free_ctx_pre616 *ctx)
 {
   return do_process_free(ctx, ctx->pid);
+}
+
+SEC("tracepoint/sched/sched_process_exec")
+int tracepoint__sched_process_exec(struct sched_process_exec_ctx *ctx)
+{
+  if (pid_ns_translation_mode != PID_NS_TRANSLATION_MODE_NONE) {
+    // See do_process_free: the tracepoint pid is in the root/init PID namespace.
+    return 0;
+  }
+
+  u32 pid = ctx->pid;
+  if (!bpf_map_lookup_elem(&reported_pids, &pid) && !pid_information_exists(pid)) {
+    return 0;
+  }
+
+  PIDExecInfo exec_info = {
+    .ktime   = bpf_ktime_get_boot_ns(),
+    .exec_id = get_self_exec_id(),
+  };
+  bpf_map_update_elem(&pid_exec_info, &pid, &exec_info, BPF_ANY);
+
+  if (report_pid(ctx, (u64)pid << 32 | pid, RATELIMIT_ACTION_RESET)) {
+    increment_metric(metricID_NumProcExec);
+  }
+  return 0;
 }

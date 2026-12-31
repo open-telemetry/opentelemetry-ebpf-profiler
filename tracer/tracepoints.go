@@ -9,6 +9,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 
+	"go.opentelemetry.io/ebpf-profiler/internal/log"
 	"go.opentelemetry.io/ebpf-profiler/libpf"
 	"go.opentelemetry.io/ebpf-profiler/rlimit"
 )
@@ -31,8 +32,9 @@ func (t *Tracer) attachToTracepoint(group, name string, prog *ebpf.Program) erro
 	return nil
 }
 
-// AttachSchedMonitor attaches a kprobe to the process scheduler. This hook detects the
-// exit of a process and enables us to clean up data we associated with this process.
+// AttachSchedMonitor attaches tracepoints to the process scheduler. sched_process_free
+// detects process exit so associated data can be cleaned up; sched_process_exec triggers
+// prompt resynchronization and records exec timestamps when PID namespace translation is off.
 func (t *Tracer) AttachSchedMonitor() error {
 	restoreRlimit, err := rlimit.MaximizeMemlock()
 	if err != nil {
@@ -41,7 +43,20 @@ func (t *Tracer) AttachSchedMonitor() error {
 
 	defer restoreRlimit()
 	name := schedProcessFreeHookName(libpf.MapKeysToSet(t.ebpfProgs))
-	return t.attachToTracepoint("sched", "sched_process_free", t.ebpfProgs[name])
+	if err := t.attachToTracepoint("sched", "sched_process_free", t.ebpfProgs[name]); err != nil {
+		return err
+	}
+
+	if t.sysConfigVars.pid_ns_translation_mode == ebpfPIDNSTranslationModeNone {
+		if prog, ok := t.ebpfProgs["tracepoint__sched_process_exec"]; ok {
+			if err := t.attachToTracepoint("sched", "sched_process_exec", prog); err != nil {
+				log.Warnf("Failed to attach sched_process_exec monitor: %v", err)
+			}
+		} else {
+			log.Warn("eBPF program tracepoint__sched_process_exec not found")
+		}
+	}
+	return nil
 }
 
 // AttachPrctlMonitor attaches a tracepoint on prctl() to detect when a process
