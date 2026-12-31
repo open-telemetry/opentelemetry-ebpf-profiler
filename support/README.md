@@ -51,7 +51,7 @@ tests, which need shared libraries unavailable in the QEMU initramfs.
 
 ## Requirements
 Linux with the project build dependencies, QEMU for the target architecture,
-and Docker for downloading kernels. On Debian or Ubuntu:
+and `crane` or the Go toolchain for downloading kernels. On Debian or Ubuntu:
 
 ```sh
 sudo apt-get install qemu-system-x86 qemu-system-arm ipxe-qemu
