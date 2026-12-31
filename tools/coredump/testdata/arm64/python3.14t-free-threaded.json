@@ -1,0 +1,106 @@
+{
+  "coredump-ref": "8aac2c61357fb9e1d7f2a561423a843ba3c635c0504b4486f781bfd7e76a878a",
+  "threads": [
+    {
+      "lwp": 13868,
+      "frames": [
+        "leaf+2 in /src/tools/coredump/testsources/python/free_threaded.py:10",
+        "worker+1 in /src/tools/coredump/testsources/python/free_threaded.py:14",
+        "<module>+23 in /src/tools/coredump/testsources/python/free_threaded.py:24",
+        "python3.14t+0x2369d4",
+        "python3.14t+0x2483ff",
+        "python3.14t+0x2484c7",
+        "python3.14t+0x2b6dd7",
+        "python3.14t+0x2b755b",
+        "python3.14t+0x2b764f",
+        "python3.14t+0x2b9f67",
+        "python3.14t+0x2ba3ef",
+        "python3.14t+0x2e73e3",
+        "python3.14t+0x2e78e3",
+        "python3.14t+0x2e7967",
+        "python3.14t+0x8a6b3",
+        "libc.so.6+0x2225b",
+        "libc.so.6+0x2233b",
+        "python3.14t+0x8a5af"
+      ]
+    },
+    {
+      "lwp": 13870,
+      "frames": [
+        "leaf+2 in /src/tools/coredump/testsources/python/free_threaded.py:10",
+        "worker+1 in /src/tools/coredump/testsources/python/free_threaded.py:14",
+        "Thread.run+11 in /tmp/Python-3.14.8/Lib/threading.py:1024",
+        "python3.14t+0x241830",
+        "python3.14t+0x2483ff",
+        "python3.14t+0xeae17",
+        "python3.14t+0xec343",
+        "python3.14t+0xee623",
+        "python3.14t+0x268113",
+        "python3.14t+0xfb8cf",
+        "python3.14t+0xeb1d7",
+        "Thread._bootstrap_inner+17 in /tmp/Python-3.14.8/Lib/threading.py:1082",
+        "Thread._bootstrap+14 in /tmp/Python-3.14.8/Lib/threading.py:1044",
+        "python3.14t+0x238633",
+        "python3.14t+0x2483ff",
+        "python3.14t+0xeae17",
+        "python3.14t+0xec343",
+        "python3.14t+0xee623",
+        "python3.14t+0xecd23",
+        "python3.14t+0xecec7",
+        "python3.14t+0xecf43",
+        "python3.14t+0x35b8bf",
+        "python3.14t+0x2d234b",
+        "libc.so.6+0x86257",
+        "libc.so.6+0xee16b"
+      ]
+    },
+    {
+      "lwp": 13871,
+      "frames": [
+        "leaf+2 in /src/tools/coredump/testsources/python/free_threaded.py:10",
+        "worker+1 in /src/tools/coredump/testsources/python/free_threaded.py:14",
+        "Thread.run+11 in /tmp/Python-3.14.8/Lib/threading.py:1024",
+        "python3.14t+0x2369d4",
+        "python3.14t+0x2483ff",
+        "python3.14t+0xeae17",
+        "python3.14t+0xec343",
+        "python3.14t+0xee623",
+        "python3.14t+0x268113",
+        "python3.14t+0xfb8cf",
+        "python3.14t+0xeb1d7",
+        "Thread._bootstrap_inner+17 in /tmp/Python-3.14.8/Lib/threading.py:1082",
+        "Thread._bootstrap+14 in /tmp/Python-3.14.8/Lib/threading.py:1044",
+        "python3.14t+0x238633",
+        "python3.14t+0x2483ff",
+        "python3.14t+0xeae17",
+        "python3.14t+0xec343",
+        "python3.14t+0xee623",
+        "python3.14t+0xecd23",
+        "python3.14t+0xecec7",
+        "python3.14t+0xecf43",
+        "python3.14t+0x35b8bf",
+        "python3.14t+0x2d234b",
+        "libc.so.6+0x86257",
+        "libc.so.6+0xee16b"
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "ref": "70535b4cd8da1846442c08fe3bdb7ecd62470c733a948f9464b6fafeaac8b372",
+      "local-path": "/tmp/Python-3.14.8/python3.14t"
+    },
+    {
+      "ref": "fc40e38df5df54fccfaa4fc3040dba6e299721a3d3e7b1024da8ae0ccd584170",
+      "local-path": "/usr/lib/aarch64-linux-gnu/libc.so.6"
+    },
+    {
+      "ref": "a8afb2d1f4a0c5e14c0fc82f794ec839eafe29738907aa92895410f57630bbe2",
+      "local-path": "/usr/lib/aarch64-linux-gnu/libm.so.6"
+    },
+    {
+      "ref": "e2fa552fc16cd677a7a2642944da3c00f8e53613d49d39ae6274c2e551d0fade",
+      "local-path": "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+    }
+  ]
+}
