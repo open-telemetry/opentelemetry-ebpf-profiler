@@ -772,6 +772,7 @@ func loadAllMaps(coll *cebpf.CollectionSpec, cfg *Config,
 		ringbufRate = DefaultSamplesPerSecond
 	}
 	ringbufSize := uint64(ringbufRate * len(onlineCPUs) * support.Sizeof_TraceWithData)
+	ringbufSize = max(ringbufSize, uint64(os.Getpagesize()))
 	adaption["trace_events"] = uint32(min(util.NextPowerOfTwo(ringbufSize), 1<<31))
 
 	adaption["exe_id_to_stack_deltas"] = 1 << uint32(exeIDToStackDeltasSize+cfg.MapScaleFactor)
