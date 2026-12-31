@@ -28,14 +28,14 @@ struct py_procs_t {
 
 // Record a Python frame
 static EBPF_INLINE ErrorCode
-push_python(UnwindState *state, Trace *trace, u64 file, u64 line, u64 instr)
+push_python(UnwindState *state, Trace *trace, u64 code_object, u64 index_and_object_id, u64 instr)
 {
   u64 *data = push_frame(state, trace, FRAME_MARKER_PYTHON, FRAME_FLAG_PID_SPECIFIC, instr, 2);
   if (!data) {
     return ERR_STACK_LENGTH_EXCEEDED;
   }
-  data[0] = file;
-  data[1] = line;
+  data[0] = code_object;
+  data[1] = index_and_object_id;
   return ERR_OK;
 }
 
