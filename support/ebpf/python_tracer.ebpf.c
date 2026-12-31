@@ -9,9 +9,9 @@
 
 // Number of loop iterations in unwind_python. Each iteration handles either
 // a Python or a native frame, so the name follows the *_FRAMES_PER_PROGRAM
-// convention of the other tracers even though it covers both. 10 fits the
-// 5.x / 6.0-6.5 verifier; the host agent bumps it to 15 on 6.6+.
-BPF_RODATA_VAR(u32, python_frames_per_program, 10)
+// convention of the other tracers even though it covers both. Higher values
+// gain little as the trace buffer fills up first.
+#define PYTHON_FRAMES_PER_PROGRAM 32
 
 // Forward declaration to avoid warnings like
 // "declaration of 'struct pt_regs' will not be visible outside of this function [-Wvisibility]".
@@ -365,7 +365,7 @@ static EBPF_INLINE int unwind_python(struct pt_regs *ctx)
   {
     void *py_frame = record->pythonUnwindState.py_frame;
 
-    for (u64 t = 0; t < python_frames_per_program; t++) {
+    for (u64 t = 0; t < PYTHON_FRAMES_PER_PROGRAM; t++) {
       // clang-format off
       switch (unwinder) {
       case PROG_UNWIND_PYTHON:
