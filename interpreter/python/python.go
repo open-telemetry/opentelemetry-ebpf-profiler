@@ -885,7 +885,7 @@ func (p *pythonData) parseDebugHeader(rm remotememory.RemoteMemory, runtime libp
 	if err := rm.Read(runtime, header); err != nil {
 		return fmt.Errorf("read CPython debug offsets: %w", err)
 	}
-	if string(header[:uint64Size]) != "xdebugpy" {
+	if pfunsafe.ToString(header[:uint64Size]) != "xdebugpy" {
 		return errors.New("invalid CPython debug cookie")
 	}
 	readUint64 := func(offset uint) uint64 { return npsr.Uint64(header, offset*uint64Size) }
