@@ -108,14 +108,11 @@ func (ee *elfExtractor) extractDebugDeltas() (err error) {
 }
 
 func isLibGenericRegsAllowed(elfFile *pfelf.File) bool {
-	if name, err := elfFile.DynString(elf.DT_SONAME); err == nil && len(name) == 1 {
-		// Allow generic register CFA for openssl libcrypto, glibc and musl
-		n := name[0]
-		return strings.HasPrefix(n, "libcrypto.so.") ||
-			strings.HasPrefix(n, "libc.so.") ||
-			strings.HasPrefix(n, "ld-linux-")
-	}
-	return false
+	// Allow generic register CFA for openssl libcrypto, glibc and musl
+	soname := elfFile.SoName()
+	return strings.HasPrefix(soname, "libcrypto.so.") ||
+		strings.HasPrefix(soname, "libc.so.") ||
+		strings.HasPrefix(soname, "ld-linux-")
 }
 
 // Extract takes the fs.FS path name of a modern ELF file in fsys and provides

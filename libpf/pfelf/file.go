@@ -123,7 +123,7 @@ type File struct {
 	// neededIndexes contains the string tab indexes for DT_NEEDED tags
 	neededIndexes []int64
 
-	// neededIndexes contains the string tab index for DT_SONAME tag (or 0)
+	// soNameIndex contains the string tab index for DT_SONAME tag (or 0)
 	soNameIndex int64
 
 	// elfHeader is the ELF file header
@@ -1359,28 +1359,26 @@ func (f *File) VisitDynamicSymbols(visitor func(libpf.Symbol) bool) error {
 	return nil
 }
 
-// DynString returns the strings listed for the given tag in the file's dynamic
-// program header.
-func (f *File) DynString(tag elf.DynTag) ([]string, error) {
-	var indexes []int64
-	switch tag {
-	case elf.DT_NEEDED:
-		indexes = f.neededIndexes
-	case elf.DT_SONAME:
-		indexes = []int64{f.soNameIndex}
-	case elf.DT_RPATH, elf.DT_RUNPATH:
-		return nil, fmt.Errorf("unsupported tag %v", tag)
-	default:
-		return nil, fmt.Errorf("non-string-valued tag %v", tag)
+// SoName returns the DT_SONAME of the file, or empty string if there is none.
+func (f *File) SoName() string {
+	if f.soNameIndex == 0 {
+		return ""
 	}
+	return f.dynString(f.soNameIndex)
+}
 
-	rm := f.GetRemoteMemory()
-	dynStrings := make([]string, 0, len(indexes))
-	for _, ndx := range indexes {
-		strAddr := libpf.Address(f.stringsAddr + ndx)
-		dynStrings = append(dynStrings, rm.String(strAddr))
+// Needed returns the DT_NEEDED library names of the file.
+func (f *File) Needed() []string {
+	needed := make([]string, 0, len(f.neededIndexes))
+	for _, ndx := range f.neededIndexes {
+		needed = append(needed, f.dynString(ndx))
 	}
-	return dynStrings, nil
+	return needed
+}
+
+// dynString reads the string at the given index of the dynamic string table.
+func (f *File) dynString(ndx int64) string {
+	return f.GetRemoteMemory().String(libpf.Address(f.stringsAddr + ndx))
 }
 
 // IsExecutable returns true if this ELF is an executable program (and not a shared library).

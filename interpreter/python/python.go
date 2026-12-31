@@ -846,17 +846,10 @@ func loader(ebpf interpreter.EbpfHandler, info *interpreter.LoaderInfo) (interpr
 		minor = uint16(minorFromSym)
 	}
 
-	if mainDSO {
-		var needed []string
-		needed, err = ef.DynString(elf.DT_NEEDED)
-		if err != nil {
-			return nil, err
-		}
-		if slices.ContainsFunc(needed, libpythonRegex.MatchString) {
-			// 'python' linked with 'libpython'. The beef is in the library,
-			// so do not try to inspect the shim main binary.
-			return nil, nil
-		}
+	if mainDSO && slices.ContainsFunc(ef.Needed(), libpythonRegex.MatchString) {
+		// 'python' linked with 'libpython'. The beef is in the library,
+		// so do not try to inspect the shim main binary.
+		return nil, nil
 	}
 
 	var pyruntimeAddr, autoTLSKey libpf.SymbolValue

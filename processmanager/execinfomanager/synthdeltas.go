@@ -24,11 +24,8 @@ const regLR = 30
 // synthesizeIntervalData creates synthetic stack deltas if possible.
 // Currently supported for ARM64 vDSO only.
 func synthesizeIntervalData(ef *pfelf.File) *sdtypes.IntervalData {
-	if ef.Machine == elf.EM_AARCH64 {
-		soname, err := ef.DynString(elf.DT_SONAME)
-		if err == nil && soname[0] == "linux-vdso.so.1" {
-			return createVDSOSyntheticRecordArm64(ef)
-		}
+	if ef.Machine == elf.EM_AARCH64 && ef.SoName() == "linux-vdso.so.1" {
+		return createVDSOSyntheticRecordArm64(ef)
 	}
 	return &sdtypes.IntervalData{}
 }

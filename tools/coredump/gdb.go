@@ -187,16 +187,5 @@ func readElfSoName(dsoPath string) string {
 		return ""
 	}
 
-	var soName []string
-	soName, err = ef.DynString(elf.DT_SONAME)
-	if err != nil {
-		log.Warnf("Failed to read DT_SONAME from %v: %v", dsoPath, err)
-		return ""
-	}
-	if len(soName) == 0 {
-		log.Warnf("DSO at %v doesn't specify an SONAME", dsoPath)
-		return ""
-	}
-
-	return soName[0]
+	return ef.SoName()
 }
