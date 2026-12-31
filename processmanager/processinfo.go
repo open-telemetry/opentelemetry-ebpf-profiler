@@ -622,8 +622,9 @@ func (pm *ProcessManager) replaceProcessImage(pid libpf.PID, old *processInfo,
 	meta process.Meta) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	if pm.pidToProcessInfo[pid] != old {
-		// Another synchronization already replaced or removed the image.
+	if _, exiting := pm.exitEvents[pid]; exiting || pm.pidToProcessInfo[pid] != old {
+		// The process exited, and processPIDExit already removed the image, or
+		// another synchronization replaced it.
 		return
 	}
 	pm.removeProcessImage(pid, old)
@@ -803,8 +804,9 @@ func (pm *ProcessManager) synchronizeProcess(pr process.Process) bool {
 		err = nil
 	}
 
-	// The error paths below keep the interpreters attached in the callback.
-	if collectAnonymousMappings != previousAnonymousMappingsWanted {
+	// The error paths below keep the interpreters attached in the callback,
+	// except an exec, which detaches them right away.
+	if !errors.Is(err, errExecDetected) && collectAnonymousMappings != previousAnonymousMappingsWanted {
 		if err := pm.updatePIDAnonymousMappingInterest(pid, collectAnonymousMappings); err != nil {
 			log.Debugf("Failed to update anonymous mapping interest for PID %d: %v", pid, err)
 		} else {

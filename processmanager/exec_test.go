@@ -455,3 +455,27 @@ func writeMinimalELF(t *testing.T) string {
 	require.NoError(t, os.WriteFile(path, buf[:], 0o600))
 	return path
 }
+
+// An exec detected after the process exited must not undo the exit cleanup:
+// processPIDExit already removed the image and processedUntil drops it.
+func TestReplaceProcessImageSkipsExitingProcess(t *testing.T) {
+	pm, maps, _, exe := newExecTestManager(t, nil)
+
+	const pid libpf.PID = 123
+	pm.SynchronizeProcess(execTestProcess(pid, "/bin/first", 1, exe))
+	pm.mu.RLock()
+	info := pm.pidToProcessInfo[pid]
+	pm.mu.RUnlock()
+	require.NotNil(t, info)
+
+	pm.processPIDExit(pid)
+	pm.replaceProcessImage(pid, info, process.Meta{})
+
+	pm.mu.RLock()
+	require.Same(t, info, pm.pidToProcessInfo[pid], "the exiting image was replaced")
+	pm.mu.RUnlock()
+
+	pm.processedUntil(times.GetKTime())
+	require.Empty(t, maps.entries)
+	require.Zero(t, maps.missingDeletes)
+}
