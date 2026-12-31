@@ -57,7 +57,8 @@ const (
 )
 
 const (
-	EventTypeGenericPID = 0x1
+	EventTypeGenericPID    = 0x1
+	EventTypeUncoveredFile = 0x2
 )
 
 const (
@@ -66,7 +67,7 @@ const (
 )
 
 const (
-	MetricIDBeginCumulative = 0x77
+	MetricIDBeginCumulative = 0x78
 )
 
 const (
@@ -124,6 +125,11 @@ type SpanID [8]byte
 type TraceID [16]byte
 type Event struct {
 	Type uint32
+}
+type UncoveredFileEvent struct {
+	Header Event
+	Pad    uint32
+	ExeID  uint64
 }
 type GolangLabel struct {
 	Key [16]uint8
@@ -449,6 +455,7 @@ const (
 	UnwindCommandFramePointer int32 = 0x4
 	UnwindCommandGoAsmcgocall int32 = 0x4005
 	UnwindCommandGoMorestack  int32 = 0x4006
+	UnwindCommandUncovered    int32 = 0x7
 
 	UnwindDerefMask       int32 = 0x7
 	UnwindDerefMultiplier int32 = 0x8
@@ -611,4 +618,5 @@ var MetricsTranslation = []metrics.MetricID{
 	0x74: metrics.IDNestedEventDrop,
 	0x75: metrics.IDUnwindThreadContextNodeErrRead,
 	0x76: metrics.IDUnwindThreadContextNodeErrInvalid,
+	0x77: metrics.IDUnwindNativeErrStackDeltaUncovered,
 }
