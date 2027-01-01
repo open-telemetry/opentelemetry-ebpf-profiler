@@ -239,7 +239,12 @@ func (s *tlsSlotScan) matchLoad(regs *Registers, op x86asm.Inst, res Reg) (bool,
 	// Pattern 2 & 3: access through the call result
 	// Example: MOV rax, [rax+0x8]
 	if s.called && res != 0 && regMappingFor(mem.Base).idx == res {
-		if mem.Index != 0 || (mem.Segment == x86asm.FS) != s.viaDescriptor {
+		segment := x86asm.Reg(0)
+		if s.viaDescriptor {
+			segment = x86asm.FS
+		}
+		// A 32-bit address would truncate the address __tls_get_addr returned.
+		if mem.Index != 0 || mem.Segment != segment || op.AddrSize != 64 {
 			return false, fmt.Errorf("unexpected access to TLS call result: %v", op)
 		}
 		s.disp += int64(int32(mem.Disp))
